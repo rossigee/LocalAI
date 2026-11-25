@@ -366,4 +366,36 @@ var _ = Describe("the attached lists of a manifest", func() {
 		Expect(got.Empty()).To(BeFalse())
 		Expect(projects.Defaults{}.Empty()).To(BeTrue())
 	})
+
+	Describe("access groups", func() {
+		It("parses access.groups from a manifest", func() {
+			b := []byte(`{"version":1,"id":"p-1","name":"P","access":{"groups":[{"name":"admins","mode":"write"},{"name":"viewers"}]}}`)
+			m, err := projects.ParseManifest(b)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(m.Access.Groups).To(HaveLen(2))
+			Expect(m.Access.Groups[0].Name).To(Equal("admins"))
+			Expect(m.Access.Groups[0].Mode).To(Equal("write"))
+			Expect(m.Access.Groups[1].Name).To(Equal("viewers"))
+			Expect(m.Access.Groups[1].Mode).To(Equal("read"))
+		})
+
+		It("rejects an empty group name", func() {
+			b := []byte(`{"version":1,"id":"p-1","name":"P","access":{"groups":[{"name":"   "}]}}`)
+			_, err := projects.ParseManifest(b)
+			Expect(err).To(MatchError(projects.ErrInvalid))
+		})
+
+		It("rejects an invalid mode", func() {
+			b := []byte(`{"version":1,"id":"p-1","name":"P","access":{"groups":[{"name":"g","mode":"admin"}]}}`)
+			_, err := projects.ParseManifest(b)
+			Expect(err).To(MatchError(projects.ErrInvalid))
+		})
+
+		It("deduplicates group names case-insensitively", func() {
+			b := []byte(`{"version":1,"id":"p-1","name":"P","access":{"groups":[{"name":"g"},{"name":"G"}]}}`)
+			m, err := projects.ParseManifest(b)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(m.Access.Groups).To(HaveLen(1))
+		})
+	})
 })
