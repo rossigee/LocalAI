@@ -333,6 +333,11 @@ jobs:
   backend-jobs-windows:
     needs: generate-matrix
     uses: ./.github/workflows/backend_build_windows.yml
+    # The reusable workflow signs Windows images with keyless cosign, so the
+    # caller must grant id-token: write even when no Windows backend changed.
+    permissions:
+      contents: read
+      id-token: write
     if: needs.generate-matrix.outputs.has-backends-windows == 'true'
     with:
       backend: ${{ matrix.backend }}
