@@ -34,7 +34,14 @@ type fileCall struct {
 // files checks that the workspace is on and the user has a home. On failure it
 // has written the response and returns false.
 func (h *Handlers) files(c echo.Context) (fileCall, bool) {
-	fc, ok := h.fileScope(c)
+	return h.filesFor(c, userID(c))
+}
+
+// filesFor is files with an explicit owner. Admin-only endpoints that honour
+// ?user_id= use auth.EffectiveUserID so they act on the target user's home
+// instead of the API key's own home.
+func (h *Handlers) filesFor(c echo.Context, user string) (fileCall, bool) {
+	fc, ok := h.fileScopeFor(c, user)
 	if !ok {
 		return fileCall{}, false
 	}
@@ -48,12 +55,17 @@ func (h *Handlers) files(c echo.Context) (fileCall, bool) {
 // fileScope resolves the authenticated actor without creating a home. Trash
 // reads must not acquire a workspace writer lock, even on a cold frontend.
 func (h *Handlers) fileScope(c echo.Context) (fileCall, bool) {
+	return h.fileScopeFor(c, userID(c))
+}
+
+// fileScopeFor is fileScope with an explicit owner.
+func (h *Handlers) fileScopeFor(c echo.Context, user string) (fileCall, bool) {
 	f := h.svc.Files()
 	if !f.Available() {
 		_ = fail(c, http.StatusConflict, "files_off", f.Unavailable())
 		return fileCall{}, false
 	}
-	p := h.svc.Principal(userID(c))
+	p := h.svc.Principal(user)
 	return fileCall{f: f, p: p, a: f.Actor(p)}, true
 }
 
