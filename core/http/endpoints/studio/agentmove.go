@@ -5,6 +5,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 
+	"github.com/mudler/LocalAI/core/http/auth"
 	"github.com/mudler/LocalAI/core/schema"
 	studiosvc "github.com/mudler/LocalAI/core/services/studio"
 )
@@ -13,6 +14,7 @@ import (
 // @Summary Move a saved agent to another project, or out of its project.
 // @Description The one way to change the project of an agent: a normal save (PUT /api/chats/agents/{id}) refuses a changed project. project_id is an active project of yours, or empty to leave the project. Into a project the agent gets the project's files folder (files_mode read or write, write by default) and the memory folder at read; the grant to write the project's memory is removed, and its waiting project notes are voided. Out of a project, folders (or whole_home true) are required, so the agent never gets all your files by accident. The agent's own notes start empty: the old ones are moved to Memory/Moved agent notes in your files, not deleted. Chats the agent already has keep their history but take no new turn (the answer is 409 agent_moved: start a new chat), and their loops end. The move is refused with 409 agent_move_blocked while a chat of the agent runs a turn, while the agent is shared and enters a project (revoke_shares true removes the grants), or while an enabled file trigger watches a folder outside the new folders (disable_triggers true switches it off). The answer also lists what the new project attaches (attached_new), what the old project attached and the new one does not (attached_old, these stop applying), and project_skills_switch, true when the skills of the old project stop and those of the new one start. With dry_run true nothing is written and the answer lists what the move touches, including the blockers.
 // @Tags chats
+// @Param user_id query string false "an administrator only: act on this user's agents"
 // @Param id path string true "the agent's id"
 // @Param request body schema.ChatsAgentMove true "the target project and the options"
 // @Success 200 {object} schema.ChatsAgentMoveReport "What the move did, or would do"
@@ -29,7 +31,7 @@ func (h *Handlers) MoveAgentProject(c echo.Context) error {
 	for _, f := range req.Folders {
 		folders = append(folders, studiosvc.AgentFolderWrite{Path: f.Path, Mode: f.Mode})
 	}
-	rep, err := h.svc.MoveAgentProject(c.Request().Context(), userID(c), c.Param("id"), studiosvc.AgentMove{
+	rep, err := h.svc.MoveAgentProject(c.Request().Context(), auth.EffectiveUserID(c), c.Param("id"), studiosvc.AgentMove{
 		ProjectID: req.ProjectID, DryRun: req.DryRun, FilesMode: req.FilesMode, Folders: folders, WholeHome: req.WholeHome,
 		RevokeShares: req.RevokeShares, DisableTriggers: req.DisableTriggers,
 	})
