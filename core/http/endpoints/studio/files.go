@@ -34,12 +34,19 @@ type fileCall struct {
 // files checks that the workspace is on and the user has a home. On failure it
 // has written the response and returns false.
 func (h *Handlers) files(c echo.Context) (fileCall, bool) {
+	return h.filesFor(c, userID(c))
+}
+
+// filesFor is files with an explicit owner. Admin-only endpoints that honour
+// ?user_id= use auth.EffectiveUserID so they act on the target user's home
+// instead of the API key's own home.
+func (h *Handlers) filesFor(c echo.Context, user string) (fileCall, bool) {
 	f := h.svc.Files()
 	if !f.Available() {
 		_ = fail(c, http.StatusConflict, "files_off", f.Unavailable())
 		return fileCall{}, false
 	}
-	p := h.svc.Principal(userID(c))
+	p := h.svc.Principal(user)
 	if err := f.EnsureHome(c.Request().Context(), p); err != nil {
 		_ = failFile(c, err)
 		return fileCall{}, false
