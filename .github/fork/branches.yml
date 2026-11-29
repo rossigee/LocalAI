@@ -22,3 +22,12 @@ branches:
   - name: feat/chat-message-timestamps
     description: "Show when each chat message was written."
     upstream_pr: null
+  - name: fix/addon-library-sources
+    description: "Show only add-on libraries in Find add-ons; clear a stale source filter."
+    upstream_pr: null
+  - name: feat/oidc-groups-project-access
+    description: "OIDC groups claim + project group access via workspace grants."
+    upstream_pr: null
+  - name: feat/agent-owner-scope-upstream
+    description: "Agent owner scope for admin impersonation in studio."
+    upstream_pr: null
