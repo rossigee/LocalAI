@@ -31,3 +31,6 @@ branches:
   - name: feat/agent-owner-scope-upstream
     description: "Agent owner scope for admin impersonation in studio."
     upstream_pr: null
+  - name: feat/studio-user-id-scope-clean
+    description: "Admin ?user_id= impersonation on skill endpoints and agent move, rebased on current upstream."
+    upstream_pr: null
