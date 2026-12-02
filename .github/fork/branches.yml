@@ -13,12 +13,6 @@ overlay: develop-ci
 
 # Each entry: name = local branch to merge (or origin/<name> if no local branch).
 branches:
-  - name: feat/otlp-trace-export-rebase
-    description: "OTLP request and inference tracing, plus tool-schema fixes."
-    upstream_pr: 13270
-  - name: fix/addon-refresh-error-cause
-    description: "Name the cause when an add-on library refresh fails."
-    upstream_pr: 13439
   - name: feat/chat-message-timestamps
     description: "Show when each chat message was written."
     upstream_pr: null
@@ -27,9 +21,6 @@ branches:
     upstream_pr: null
   - name: feat/oidc-groups-project-access
     description: "OIDC groups claim + project group access via workspace grants."
-    upstream_pr: null
-  - name: feat/agent-owner-scope-upstream
-    description: "Agent owner scope for admin impersonation in studio."
     upstream_pr: null
   - name: feat/studio-user-id-scope-clean
     description: "Admin ?user_id= impersonation on skill endpoints and agent move, rebased on current upstream."
