@@ -1897,7 +1897,7 @@ test-ui-unit: test-i18n
 	@set -e; for dir in addons/*/ui; do \
 		[ -f "$$dir/test/run.mjs" ] || continue; \
 		echo "== $$dir"; \
-		(cd "$$dir" && node test/run.mjs > /dev/null); \
+		(cd "$$dir" && node test/run.mjs); \
 	done
 
 ## Every locale must have every namespace and key of English, except the gaps
