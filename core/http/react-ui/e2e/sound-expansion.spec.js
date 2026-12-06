@@ -105,7 +105,25 @@ test('Advanced preserves all fields and never sends the remembered expansion mod
 // All published schema surfaces must describe the opt-in field consistently.
 test('published Sound schemas expose expansion_model as an optional string', () => {
   const read = name => readFileSync(new URL(`../../../../swagger/${name}`, import.meta.url), 'utf8')
-  const generated = read('docs.go').split('"schema.ElevenLabsSoundGenerationRequest":')[1].split('"schema.ErrorResponse":')[0].trim().replace(/,$/, '')
+  // The Go file embeds the generated JSON as text. Take the object by matching
+  // its braces, so the entry does not depend on which schema is sorted after it.
+  const objectOf = (text, key) => {
+    const start = text.indexOf(`"${key}":`) + key.length + 3
+    const open = text.indexOf('{', start)
+    let depth = 0
+    let inString = false
+    for (let i = open; i < text.length; i++) {
+      const c = text[i]
+      if (inString) {
+        if (c === '\\') i++
+        else if (c === '"') inString = false
+      } else if (c === '"') inString = true
+      else if (c === '{') depth++
+      else if (c === '}' && --depth === 0) return text.slice(open, i + 1)
+    }
+    throw new Error(`no object for ${key}`)
+  }
+  const generated = objectOf(read('docs.go'), 'schema.ElevenLabsSoundGenerationRequest')
   const schemas = [
     JSON.parse(read('swagger.json')),
     parseYaml(read('swagger.yaml')),
