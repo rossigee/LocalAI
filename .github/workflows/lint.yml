@@ -96,7 +96,16 @@ jobs:
         run: |
           mkdir -p core/http/react-ui/dist
           touch core/http/react-ui/dist/index.html
+      - name: fetch PR base for new-from-merge-base
+        # .golangci.yml defaults to origin/master. On this fork master is stale
+        # relative to develop, so PRs into develop would report the whole
+        # develop delta as new issues. Override to the PR base (or master on
+        # push). Makefile LINT_NEW_FROM wires --new-from-merge-base.
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags origin "${{ github.base_ref }}"
       - name: lint
+        env:
+          LINT_NEW_FROM: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
         run: make lint
 
   build-scripts:
