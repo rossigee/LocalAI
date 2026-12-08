@@ -28,8 +28,8 @@ func (h *Handlers) Conversion(c echo.Context) error {
 	}
 	out := schema.ChatsConversion{Done: ok, Items: []schema.ChatsConversionItem{}}
 	if ok {
-		own := rep.ForUser(userID(c))
-		if isAdmin(c) && userID(c) != "" {
+		own := rep.ForUser(effectiveUserID(c))
+		if isAdmin(c) && effectiveUserID(c) != "" {
 			// What had no owner when accounts were switched on belongs to nobody
 			// who could read it: the administrator gets it.
 			own.Items = append(own.Items, rep.ForUser("").Items...)

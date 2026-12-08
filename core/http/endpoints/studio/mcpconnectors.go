@@ -51,7 +51,7 @@ func (h *Handlers) ListMCPConnectors(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	list, err := host.List(c.Request().Context(), userID(c))
+	list, err := host.List(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failMCP(c, err)
 	}
@@ -79,7 +79,7 @@ func (h *Handlers) CreateMCPConnector(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "the body is not valid JSON")
 	}
-	m, err := host.Create(c.Request().Context(), userID(c), mcpIn(req))
+	m, err := host.Create(c.Request().Context(), effectiveUserID(c), mcpIn(req))
 	if err != nil {
 		return failMCP(c, err)
 	}
@@ -97,7 +97,7 @@ func (h *Handlers) GetMCPConnector(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	m, err := host.Get(c.Request().Context(), userID(c), c.Param("id"))
+	m, err := host.Get(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failMCP(c, err)
 	}
@@ -122,7 +122,7 @@ func (h *Handlers) UpdateMCPConnector(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "the body is not valid JSON")
 	}
-	m, err := host.Update(c.Request().Context(), userID(c), c.Param("id"), mcpIn(req))
+	m, err := host.Update(c.Request().Context(), effectiveUserID(c), c.Param("id"), mcpIn(req))
 	if err != nil {
 		return failMCP(c, err)
 	}
@@ -141,7 +141,7 @@ func (h *Handlers) DeleteMCPConnector(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := host.Delete(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := host.Delete(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failMCP(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -152,7 +152,7 @@ func (h *Handlers) setMCPEnabled(c echo.Context, on bool) error {
 	if !ok {
 		return nil
 	}
-	m, err := host.SetEnabled(c.Request().Context(), userID(c), c.Param("id"), on)
+	m, err := host.SetEnabled(c.Request().Context(), effectiveUserID(c), c.Param("id"), on)
 	if err != nil {
 		return failMCP(c, err)
 	}
@@ -188,7 +188,7 @@ func (h *Handlers) TestMCPConnector(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	p, err := host.Test(c.Request().Context(), userID(c), c.Param("id"))
+	p, err := host.Test(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failMCP(c, err)
 	}
@@ -204,7 +204,7 @@ func (h *Handlers) TestMCPConnector(c echo.Context) error {
 }
 
 func toolsPanel(c echo.Context, h *Handlers) error {
-	p, err := h.svc.Tools(c.Request().Context(), userID(c), c.Param("id"))
+	p, err := h.svc.Tools(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -269,11 +269,11 @@ func (h *Handlers) SetChatBuiltins(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "off is required")
 	}
-	if err := h.svc.SetBuiltinsOff(c.Request().Context(), userID(c), c.Param("id"), req.Off); err != nil {
+	if err := h.svc.SetBuiltinsOff(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Off); err != nil {
 		return failFor(c, err)
 	}
 	if req.On != nil {
-		if err := h.svc.SetBuiltinsOn(c.Request().Context(), userID(c), c.Param("id"), *req.On); err != nil {
+		if err := h.svc.SetBuiltinsOn(c.Request().Context(), effectiveUserID(c), c.Param("id"), *req.On); err != nil {
 			return failFor(c, err)
 		}
 	}
@@ -295,7 +295,7 @@ func (h *Handlers) SetChatMCP(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "off is required")
 	}
-	if err := h.svc.SetMcpOff(c.Request().Context(), userID(c), c.Param("id"), req.Off); err != nil {
+	if err := h.svc.SetMcpOff(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Off); err != nil {
 		return failFor(c, err)
 	}
 	return toolsPanel(c, h)
