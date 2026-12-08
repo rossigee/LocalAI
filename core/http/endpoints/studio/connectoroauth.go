@@ -347,7 +347,7 @@ func (h *Handlers) DisconnectConnectorOAuth(c echo.Context) error {
 // best effort; the delete follows whatever the answer.
 func (h *Handlers) revokeBeforeDelete(c echo.Context, host *studiosvc.Connectors) {
 	ctx := c.Request().Context()
-	i, err := host.GetConnector(ctx, userID(c), c.Param("id"))
+	i, err := host.GetConnector(ctx, effectiveUserID(c), c.Param("id"))
 	if err != nil || !i.UsesOAuth() || i.OAuth == nil || i.OAuth.State == studiosvc.OAuthNotConnected {
 		return
 	}

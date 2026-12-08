@@ -153,7 +153,7 @@ func (h *Handlers) ListWorkflows(c echo.Context) error {
 		return nil
 	}
 	ctx := c.Request().Context()
-	list, err := w.ListWorkflows(ctx, userID(c))
+	list, err := w.ListWorkflows(ctx, effectiveUserID(c))
 	if err != nil {
 		return failWorkflow(c, err)
 	}
@@ -203,7 +203,7 @@ func (h *Handlers) saveWorkflow(c echo.Context, id string, status int) error {
 	}
 	in := workflowIn(req)
 	in.ID = id
-	saved, ps, err := w.SaveWorkflow(c.Request().Context(), userID(c), in, req.Version)
+	saved, ps, err := w.SaveWorkflow(c.Request().Context(), effectiveUserID(c), in, req.Version)
 	if err != nil {
 		return failWorkflow(c, err)
 	}
@@ -231,7 +231,7 @@ func (h *Handlers) CheckWorkflow(c echo.Context) error {
 	in := workflowIn(req.ChatsWorkflowWrite)
 	in.ID = req.ID
 	ctx := c.Request().Context()
-	checked, ps, err := w.CheckWorkflow(ctx, userID(c), in)
+	checked, ps, err := w.CheckWorkflow(ctx, effectiveUserID(c), in)
 	if err != nil {
 		return failWorkflow(c, err)
 	}
@@ -250,7 +250,7 @@ func (h *Handlers) GetWorkflow(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	wf, ps, err := w.GetWorkflow(c.Request().Context(), userID(c), c.Param("id"))
+	wf, ps, err := w.GetWorkflow(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failWorkflow(c, err)
 	}
@@ -270,7 +270,7 @@ func (h *Handlers) DeleteWorkflow(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := w.DeleteWorkflow(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := w.DeleteWorkflow(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failWorkflow(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -302,7 +302,7 @@ func (h *Handlers) enableWorkflow(c echo.Context, on bool) error {
 	if !ok {
 		return nil
 	}
-	if err := w.EnableWorkflow(c.Request().Context(), userID(c), c.Param("id"), on); err != nil {
+	if err := w.EnableWorkflow(c.Request().Context(), effectiveUserID(c), c.Param("id"), on); err != nil {
 		return failWorkflow(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -330,7 +330,7 @@ func (h *Handlers) RunWorkflow(c echo.Context) error {
 			return fail(c, http.StatusBadRequest, typeInvalid, "the body is not valid JSON")
 		}
 	}
-	r, err := w.RunWorkflow(c.Request().Context(), userID(c), c.Param("id"), req.Input)
+	r, err := w.RunWorkflow(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Input)
 	if err != nil {
 		return failWorkflow(c, err)
 	}
@@ -363,7 +363,7 @@ func (h *Handlers) TestWorkflowStep(c echo.Context) error {
 	if req.Inputs != nil {
 		in = node.Values(req.Inputs)
 	}
-	res, err := w.TestWorkflowStep(c.Request().Context(), userID(c), c.Param("id"), c.Param("step"), in)
+	res, err := w.TestWorkflowStep(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("step"), in)
 	if err != nil {
 		return failWorkflow(c, err)
 	}
@@ -391,7 +391,7 @@ func (h *Handlers) WorkflowRuns(c echo.Context) error {
 	if v, err := strconv.Atoi(c.QueryParam("limit")); err == nil && v > 0 {
 		limit = min(v, 200)
 	}
-	runs, err := w.WorkflowRuns(c.Request().Context(), userID(c), c.Param("id"), limit)
+	runs, err := w.WorkflowRuns(c.Request().Context(), effectiveUserID(c), c.Param("id"), limit)
 	if err != nil {
 		return failWorkflow(c, err)
 	}
@@ -414,7 +414,7 @@ func (h *Handlers) GetWorkflowRun(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	r, steps, err := w.WorkflowRun(c.Request().Context(), userID(c), c.Param("rid"))
+	r, steps, err := w.WorkflowRun(c.Request().Context(), effectiveUserID(c), c.Param("rid"))
 	if err != nil {
 		return failWorkflow(c, err)
 	}
@@ -439,7 +439,7 @@ func (h *Handlers) StopWorkflowRun(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := w.StopWorkflowRun(c.Request().Context(), userID(c), c.Param("rid")); err != nil {
+	if err := w.StopWorkflowRun(c.Request().Context(), effectiveUserID(c), c.Param("rid")); err != nil {
 		return failWorkflow(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -467,7 +467,7 @@ func (h *Handlers) WorkflowRunEvents(c echo.Context) error {
 		return fail(c, http.StatusBadRequest, typeInvalid, "the resume point must be a number")
 	}
 	ctx := c.Request().Context()
-	f, err := w.FollowWorkflowRun(ctx, userID(c), c.Param("rid"), after)
+	f, err := w.FollowWorkflowRun(ctx, effectiveUserID(c), c.Param("rid"), after)
 	if err != nil {
 		return failWorkflow(c, err)
 	}
