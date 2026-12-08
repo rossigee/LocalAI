@@ -46,7 +46,7 @@ func parseContext(raw string) ([]schema.ChatsMCPRef, error) {
 // @Success 200 {object} schema.ChatsMCPPromptList "The prompts"
 // @Router /api/chats/{id}/mcp/prompts [get]
 func (h *Handlers) MCPPrompts(c echo.Context) error {
-	ps, err := h.svc.MCPPrompts(c.Request().Context(), userID(c), c.Param("id"))
+	ps, err := h.svc.MCPPrompts(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failMCPContent(c, err)
 	}
@@ -74,7 +74,7 @@ func (h *Handlers) MCPExpandPrompt(c echo.Context) error {
 	if err := c.Bind(&req); err != nil || req.Server == "" || req.Name == "" {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "server and name are required")
 	}
-	text, err := h.svc.MCPPrompt(c.Request().Context(), userID(c), c.Param("id"), req.Server, req.Name, req.Arguments)
+	text, err := h.svc.MCPPrompt(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Server, req.Name, req.Arguments)
 	if err != nil {
 		return failMCPContent(c, err)
 	}
@@ -89,7 +89,7 @@ func (h *Handlers) MCPExpandPrompt(c echo.Context) error {
 // @Success 200 {object} schema.ChatsMCPResourceList "The resources"
 // @Router /api/chats/{id}/mcp/resources [get]
 func (h *Handlers) MCPResources(c echo.Context) error {
-	rs, err := h.svc.MCPResources(c.Request().Context(), userID(c), c.Param("id"))
+	rs, err := h.svc.MCPResources(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failMCPContent(c, err)
 	}
@@ -113,7 +113,7 @@ func (h *Handlers) MCPReadResource(c echo.Context) error {
 	if err := c.Bind(&req); err != nil || req.Server == "" || req.URI == "" {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "server and uri are required")
 	}
-	text, err := h.svc.MCPResource(c.Request().Context(), userID(c), c.Param("id"), req.Server, req.URI)
+	text, err := h.svc.MCPResource(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Server, req.URI)
 	if err != nil {
 		return failMCPContent(c, err)
 	}

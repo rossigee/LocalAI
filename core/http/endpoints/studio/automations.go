@@ -31,7 +31,7 @@ func (h *Handlers) AutomationCatalog(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	cat, err := host.AutomationCatalog(c.Request().Context(), userID(c))
+	cat, err := host.AutomationCatalog(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -60,7 +60,7 @@ func (h *Handlers) DescribeAutomationEvent(c echo.Context) error {
 		return failTrigger(c, studiosvc.ErrBadTrigger)
 	}
 	lang := requestLanguage(c)
-	r, err := host.DescribeEvent(c.Request().Context(), userID(c), req.Addon, req.Type, req.Setup, lang)
+	r, err := host.DescribeEvent(c.Request().Context(), effectiveUserID(c), req.Addon, req.Type, req.Setup, lang)
 	if err != nil {
 		return failTrigger(c, err)
 	}
