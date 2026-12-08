@@ -117,7 +117,9 @@ func (h *Handlers) actor(c echo.Context) (plugins.Actor, bool) {
 		}
 		return plugins.Actor{ID: notify.AnonymousPrincipal, Admin: true, Via: string(changeorigin.Of(c).Source)}, true
 	}
-	return plugins.Actor{ID: u.ID, Admin: u.Role == auth.RoleAdmin, Via: string(changeorigin.Of(c).Source)}, true
+	// Admins may act as another user (?user_id=, admin only); the ID they get is
+	// the acting identity, the role stays their own.
+	return plugins.Actor{ID: auth.EffectiveUserID(c), Admin: u.Role == auth.RoleAdmin, Via: string(changeorigin.Of(c).Source)}, true
 }
 
 // prepare returns the service and the caller, or answers and returns false.

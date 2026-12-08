@@ -82,11 +82,10 @@ func bind(c echo.Context, v any) error {
 	return nil
 }
 
+// userID resolves the user the request acts as. Admins may pass ?user_id=
+// (see auth.EffectiveUserID); regular callers always get their own ID.
 func userID(c echo.Context) string {
-	if u := auth.GetUser(c); u != nil {
-		return u.ID
-	}
-	return ""
+	return auth.EffectiveUserID(c)
 }
 
 // StatusEndpoint reports the state of the P2P layer.

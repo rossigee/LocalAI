@@ -41,7 +41,7 @@ func memoryStateOut(m studiosvc.MemoryReason) schema.ChatsMemoryState {
 // @Success 200 {object} schema.ChatsMemorySettings "Your memory settings"
 // @Router /api/chats/memory [get]
 func (h *Handlers) GetMemory(c echo.Context) error {
-	m, err := h.svc.MemorySettings(c.Request().Context(), userID(c))
+	m, err := h.svc.MemorySettings(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failMemory(c, err)
 	}
@@ -63,7 +63,7 @@ func (h *Handlers) PutMemory(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	m, err := h.svc.SetMemory(c.Request().Context(), userID(c), studiosvc.MemoryUpdate{Enabled: req.Enabled, SaveMode: req.SaveMode, MessagingSave: req.MessagingSave})
+	m, err := h.svc.SetMemory(c.Request().Context(), effectiveUserID(c), studiosvc.MemoryUpdate{Enabled: req.Enabled, SaveMode: req.SaveMode, MessagingSave: req.MessagingSave})
 	if err != nil {
 		return failMemory(c, err)
 	}
@@ -82,7 +82,7 @@ func (h *Handlers) PutMemory(c echo.Context) error {
 // @Router /api/chats/memory/export [get]
 func (h *Handlers) ExportMemory(c echo.Context) error {
 	var buf bytes.Buffer
-	if _, err := h.svc.ExportMemory(c.Request().Context(), userID(c), &buf, c.QueryParam("scope"), c.QueryParam("key")); err != nil {
+	if _, err := h.svc.ExportMemory(c.Request().Context(), effectiveUserID(c), &buf, c.QueryParam("scope"), c.QueryParam("key")); err != nil {
 		return failMemory(c, err)
 	}
 	c.Response().Header().Set(echo.HeaderContentDisposition, `attachment; filename="memory-notes.zip"`)
@@ -103,7 +103,7 @@ func (h *Handlers) ExportMemory(c echo.Context) error {
 // @Failure 503 {object} schema.ErrorResponse "The provider is resting"
 // @Router /api/chats/memory [delete]
 func (h *Handlers) ForgetMemory(c echo.Context) error {
-	r, err := h.svc.ForgetMemory(c.Request().Context(), userID(c), c.QueryParam("scope"), c.QueryParam("key"), c.QueryParam("resource"))
+	r, err := h.svc.ForgetMemory(c.Request().Context(), effectiveUserID(c), c.QueryParam("scope"), c.QueryParam("key"), c.QueryParam("resource"))
 	if err != nil {
 		return failMemory(c, err)
 	}

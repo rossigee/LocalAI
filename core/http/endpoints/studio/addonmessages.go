@@ -46,7 +46,7 @@ func (h *Handlers) AnswerAddonAction(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	label, err := h.svc.AnswerAddonAction(c.Request().Context(), userID(c), c.Param("id"), req.Token)
+	label, err := h.svc.AnswerAddonAction(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Token)
 	if err != nil {
 		return failFor(c, err)
 	}

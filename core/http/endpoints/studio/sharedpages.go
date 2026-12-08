@@ -55,7 +55,7 @@ func sharedRef(c echo.Context) (int64, string, error) {
 func (h *Handlers) sharedJSON(c echo.Context, p pages.Page, consent string) schema.PagesPage {
 	out := pageJSON(p)
 	// Another account wrote it: "you" and "assistant" describe own pages only.
-	if out.Author, out.UpdatedBy = authorShared, authorShared; p.AuthorID == userID(c) {
+	if out.Author, out.UpdatedBy = authorShared, authorShared; p.AuthorID == effectiveUserID(c) {
 		out.Author, out.UpdatedBy = pages.AuthorYou, pages.AuthorYou
 	}
 	out.AuthorID, out.AuthorName = p.AuthorID, h.svc.UserName(c.Request().Context(), p.AuthorID)
@@ -66,7 +66,7 @@ func (h *Handlers) sharedJSON(c echo.Context, p pages.Page, consent string) sche
 		out.Folder, out.Path = "", ""
 		// The writer of the code is the owner or another grantee: the name
 		// says who, and the account ID of someone else stays on the server.
-		if p.AuthorID != userID(c) {
+		if p.AuthorID != effectiveUserID(c) {
 			out.AuthorID = ""
 		}
 		out.UserShared, out.Role, out.TurnedOff = true, p.Role, p.TurnedOff
@@ -368,7 +368,7 @@ func (h *Handlers) SendFromSharedPage(c echo.Context) error {
 	if text == "" || utf8.RuneCountInString(text) > maxPageMessage {
 		return fail(c, http.StatusBadRequest, typeInvalid, "text is required, at most 4000 characters")
 	}
-	ctx, user := c.Request().Context(), userID(c)
+	ctx, user := c.Request().Context(), effectiveUserID(c)
 	page, err := h.pages.GetShared(ctx, fc.p, folder, name)
 	if err != nil {
 		return failPage(c, err)

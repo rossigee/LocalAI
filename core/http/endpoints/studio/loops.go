@@ -211,11 +211,11 @@ func (h *Handlers) ListLoops(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	list, err := host.List(c.Request().Context(), userID(c), c.Param("id"))
+	list, err := host.List(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failLoop(c, err)
 	}
-	return c.JSON(http.StatusOK, schema.ChatsLoopList{Loops: loopsJSON(c.Request().Context(), host, list), Jobs: h.jobsOf(c, userID(c), c.Param("id"))})
+	return c.JSON(http.StatusOK, schema.ChatsLoopList{Loops: loopsJSON(c.Request().Context(), host, list), Jobs: h.jobsOf(c, effectiveUserID(c), c.Param("id"))})
 }
 
 // StartLoop starts a loop in a chat.
@@ -238,7 +238,7 @@ func (h *Handlers) StartLoop(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return fail(c, http.StatusBadRequest, typeInvalid, msgNotJSON)
 	}
-	l, err := host.Start(c.Request().Context(), userID(c), c.Param("id"), studiosvc.LoopInput{Interval: req.Interval, Prompt: req.Prompt})
+	l, err := host.Start(c.Request().Context(), effectiveUserID(c), c.Param("id"), studiosvc.LoopInput{Interval: req.Interval, Prompt: req.Prompt})
 	if err != nil {
 		return failLoop(c, err)
 	}
@@ -265,7 +265,7 @@ func (h *Handlers) SetLoopState(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return fail(c, http.StatusBadRequest, typeInvalid, msgNotJSON)
 	}
-	l, err := host.SetState(c.Request().Context(), userID(c), c.Param("id"), c.Param("loopId"), loops.State(req.State))
+	l, err := host.SetState(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("loopId"), loops.State(req.State))
 	if err != nil {
 		return failLoop(c, err)
 	}
@@ -286,7 +286,7 @@ func (h *Handlers) StopLoop(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := host.Remove(c.Request().Context(), userID(c), c.Param("id"), c.Param("loopId")); err != nil {
+	if err := host.Remove(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("loopId")); err != nil {
 		return failLoop(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"stopped": true})
@@ -304,7 +304,7 @@ func (h *Handlers) StopLoops(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	n, err := host.RemoveAll(c.Request().Context(), userID(c), c.Param("id"))
+	n, err := host.RemoveAll(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failLoop(c, err)
 	}
@@ -348,7 +348,7 @@ func (h *Handlers) jobsOf(c echo.Context, user, chat string) []schema.ChatsJob {
 // @Failure 409 {object} schema.ErrorResponse "The job has ended already"
 // @Router /api/chats/{id}/jobs/{job}/kill [post]
 func (h *Handlers) StopJob(c echo.Context) error {
-	v, err := h.svc.StopJob(c.Request().Context(), userID(c), c.Param("id"), c.Param("job"))
+	v, err := h.svc.StopJob(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("job"))
 	if err != nil {
 		return mapErr(c, err, jobRules, failFor)
 	}

@@ -155,7 +155,7 @@ func (h *Handlers) CreateTask(c echo.Context) error {
 	if h.refuseTaskModel(c, in.Model) {
 		return nil
 	}
-	t, err := host.CreateTask(c.Request().Context(), userID(c), in)
+	t, err := host.CreateTask(c.Request().Context(), effectiveUserID(c), in)
 	if err != nil {
 		return failJob(c, err)
 	}
@@ -190,7 +190,7 @@ func (h *Handlers) UpdateTask(c echo.Context) error {
 	if h.refuseTaskModel(c, in.Model) {
 		return nil
 	}
-	if _, err := host.UpdateTask(c.Request().Context(), userID(c), c.Param("id"), in); err != nil {
+	if _, err := host.UpdateTask(c.Request().Context(), effectiveUserID(c), c.Param("id"), in); err != nil {
 		return failJob(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]string{"message": "Task updated"})
@@ -210,7 +210,7 @@ func (h *Handlers) DeleteTask(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := host.DeleteTask(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := host.DeleteTask(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failJob(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]string{"message": "Task deleted"})
@@ -236,7 +236,7 @@ func (h *Handlers) ListTasks(c echo.Context) error {
 		return nil
 	}
 	ctx := c.Request().Context()
-	me := userID(c)
+	me := effectiveUserID(c)
 	mine, err := host.ListTasks(ctx, me)
 	if err != nil {
 		return failJob(c, err)
@@ -281,7 +281,7 @@ func (h *Handlers) GetTask(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	t, err := host.GetTask(c.Request().Context(), userID(c), c.Param("id"))
+	t, err := host.GetTask(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failJob(c, err)
 	}
@@ -323,7 +323,7 @@ func (h *Handlers) ExecuteJob(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return jobFail(c, http.StatusBadRequest, "Invalid request body: "+err.Error())
 	}
-	info, err := host.Execute(c.Request().Context(), userID(c), req.TaskID,
+	info, err := host.Execute(c.Request().Context(), effectiveUserID(c), req.TaskID,
 		studiosvc.RunRequest{Params: req.Parameters, Attachments: attachments(req), TriggeredBy: "api"})
 	if err != nil {
 		return failJob(c, err)
@@ -362,14 +362,14 @@ func (h *Handlers) ExecuteTaskByName(c echo.Context) error {
 			}
 		}
 	}
-	task, err := host.FindTask(ctx, userID(c), c.Param("name"))
+	task, err := host.FindTask(ctx, effectiveUserID(c), c.Param("name"))
 	if err != nil {
 		if errors.Is(err, jobs.ErrNotFound) {
 			return jobFail(c, http.StatusNotFound, "Task not found: "+c.Param("name"))
 		}
 		return failJob(c, err)
 	}
-	info, err := host.Execute(ctx, userID(c), task.ID, studiosvc.RunRequest{Params: params, TriggeredBy: "api"})
+	info, err := host.Execute(ctx, effectiveUserID(c), task.ID, studiosvc.RunRequest{Params: params, TriggeredBy: "api"})
 	if err != nil {
 		return failJob(c, err)
 	}
@@ -391,7 +391,7 @@ func (h *Handlers) GetJob(c echo.Context) error {
 		return nil
 	}
 	ctx := c.Request().Context()
-	info, err := host.GetJob(ctx, userID(c), c.Param("id"))
+	info, err := host.GetJob(ctx, effectiveUserID(c), c.Param("id"))
 	if errors.Is(err, jobs.ErrNotFound) && wantsAdminRead(c) {
 		info, err = host.AdminJob(ctx, c.Param("id"))
 	}
@@ -434,7 +434,7 @@ func (h *Handlers) ListJobs(c echo.Context) error {
 	ctx := c.Request().Context()
 	limit, _ := strconv.Atoi(c.QueryParam("limit"))
 	q := studiosvc.JobQuery{TaskID: c.QueryParam("task_id"), Status: studiosvc.JobStatus(c.QueryParam("status")), Limit: limit}
-	me := userID(c)
+	me := effectiveUserID(c)
 	mine, err := host.ListJobs(ctx, me, q)
 	if err != nil {
 		return failJob(c, err)
@@ -480,7 +480,7 @@ func (h *Handlers) CancelJob(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := host.CancelJob(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := host.CancelJob(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failJob(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]string{"message": "Job cancelled"})
@@ -500,7 +500,7 @@ func (h *Handlers) RerunJob(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	info, err := host.Rerun(c.Request().Context(), userID(c), c.Param("id"))
+	info, err := host.Rerun(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failJob(c, err)
 	}
@@ -521,7 +521,7 @@ func (h *Handlers) DeleteJob(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := host.DeleteJob(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := host.DeleteJob(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failJob(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]string{"message": "Job deleted"})

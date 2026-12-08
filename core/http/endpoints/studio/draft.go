@@ -57,9 +57,9 @@ func (h *Handlers) DraftTools(c echo.Context) error {
 	var p studiosvc.ToolsPanel
 	var err error
 	if c.QueryParam("for") == "agent" {
-		p, err = h.svc.AgentFormTools(c.Request().Context(), userID(c), model, draftSwitches(c))
+		p, err = h.svc.AgentFormTools(c.Request().Context(), effectiveUserID(c), model, draftSwitches(c))
 	} else {
-		p, err = h.svc.DraftTools(c.Request().Context(), userID(c), model, agentID, draftSwitches(c))
+		p, err = h.svc.DraftTools(c.Request().Context(), effectiveUserID(c), model, agentID, draftSwitches(c))
 	}
 	if err != nil {
 		return failFor(c, err)
@@ -83,7 +83,7 @@ func (h *Handlers) DraftEgress(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	v, err := h.svc.DraftEgress(c.Request().Context(), userID(c), model, agentID)
+	v, err := h.svc.DraftEgress(c.Request().Context(), effectiveUserID(c), model, agentID)
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -109,7 +109,7 @@ func (h *Handlers) DraftAddons(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	list, cmds, err := h.svc.DraftAddons(c.Request().Context(), userID(c), model, agentID, draftSwitches(c))
+	list, cmds, err := h.svc.DraftAddons(c.Request().Context(), effectiveUserID(c), model, agentID, draftSwitches(c))
 	if err != nil {
 		return failFor(c, err)
 	}

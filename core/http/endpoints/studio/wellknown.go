@@ -264,7 +264,7 @@ func (h *Handlers) WellKnownVersions(c echo.Context) error {
 		if v.ChatID != "" {
 			if _, seen := titles[v.ChatID]; !seen {
 				titles[v.ChatID] = ""
-				if rec, gerr := h.svc.Get(ctx, userID(c), v.ChatID); gerr == nil {
+				if rec, gerr := h.svc.Get(ctx, effectiveUserID(c), v.ChatID); gerr == nil {
 					titles[v.ChatID] = rec.Title
 				}
 			}

@@ -41,7 +41,7 @@ func (h *Handlers) GetMCPAppResource(c echo.Context) error {
 	if server == "" || uri == "" {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "server and uri are required")
 	}
-	res, err := h.svc.MCPAppResource(c.Request().Context(), userID(c), c.Param("id"), server, uri)
+	res, err := h.svc.MCPAppResource(c.Request().Context(), effectiveUserID(c), c.Param("id"), server, uri)
 	if err != nil {
 		return failApp(c, err)
 	}
@@ -71,7 +71,7 @@ func (h *Handlers) CallMCPAppTool(c echo.Context) error {
 	if req.Server == "" || req.Tool == "" {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "server and tool are required")
 	}
-	out, err := h.svc.MCPAppCall(c.Request().Context(), userID(c), c.Param("id"), req.Server, req.Tool, req.Arguments)
+	out, err := h.svc.MCPAppCall(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Server, req.Tool, req.Arguments)
 	if err != nil {
 		return failApp(c, err)
 	}

@@ -420,7 +420,7 @@ func (h *Handlers) SendFromPage(c echo.Context) error {
 	if text == "" || utf8.RuneCountInString(text) > maxPageMessage {
 		return fail(c, http.StatusBadRequest, typeInvalid, "text is required, at most 4000 characters")
 	}
-	ctx, name, user := c.Request().Context(), c.Param("name"), userID(c)
+	ctx, name, user := c.Request().Context(), c.Param("name"), effectiveUserID(c)
 	page, err := h.pages.Get(ctx, fc.p, name)
 	if err != nil {
 		return failPage(c, err)

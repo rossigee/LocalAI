@@ -76,7 +76,7 @@ func (h *Handlers) Update(c echo.Context) error {
 		set := settingsFrom(*req.Settings)
 		in.Settings = &set
 	}
-	user := userID(c)
+	user := effectiveUserID(c)
 	rec, err := h.svc.Update(c.Request().Context(), user, c.Param("id"), in)
 	if err != nil {
 		return failFor(c, err)
@@ -97,7 +97,7 @@ func (h *Handlers) Update(c echo.Context) error {
 // @Success 200 {object} schema.ChatsSendResponse "The new turn started"
 // @Router /api/chats/{id}/regenerate [post]
 func (h *Handlers) Regenerate(c echo.Context) error {
-	res, err := h.svc.Regenerate(c.Request().Context(), userID(c), c.Param("id"))
+	res, err := h.svc.Regenerate(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -112,7 +112,7 @@ func (h *Handlers) Regenerate(c echo.Context) error {
 // @Success 200 {object} schema.ChatsSendResponse "Whether a turn started"
 // @Router /api/chats/{id}/resume [post]
 func (h *Handlers) Resume(c echo.Context) error {
-	res, err := h.svc.Resume(c.Request().Context(), userID(c), c.Param("id"))
+	res, err := h.svc.Resume(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -137,7 +137,7 @@ func (h *Handlers) EditMessage(c echo.Context) error {
 	if err := c.Bind(&req); err != nil || strings.TrimSpace(req.Text) == "" {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "text is required")
 	}
-	res, err := h.svc.EditAndRerun(c.Request().Context(), userID(c), c.Param("id"), seq, req.Text)
+	res, err := h.svc.EditAndRerun(c.Request().Context(), effectiveUserID(c), c.Param("id"), seq, req.Text)
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -162,7 +162,7 @@ func (h *Handlers) Fork(c echo.Context) error {
 	if req.FromSeq < 0 {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "from_seq must not be negative")
 	}
-	user := userID(c)
+	user := effectiveUserID(c)
 	rec, err := h.svc.Fork(c.Request().Context(), user, c.Param("id"), req.FromSeq, req.Title)
 	if err != nil {
 		return failFor(c, err)
@@ -238,7 +238,7 @@ func (h *Handlers) Search(c echo.Context) error {
 			return fail(c, http.StatusBadRequest, "invalid_request_error", "until must be YYYY-MM-DD or an RFC 3339 time")
 		}
 	}
-	user := userID(c)
+	user := effectiveUserID(c)
 	res, err := h.svc.SearchChats(c.Request().Context(), user, o)
 	if err != nil {
 		return failFor(c, err)
@@ -302,7 +302,7 @@ func (h *Handlers) Export(c echo.Context) error {
 	if format != "" && format != "markdown" && format != "json" {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "format must be markdown or json")
 	}
-	exp, err := h.svc.Export(c.Request().Context(), userID(c), c.Param("id"))
+	exp, err := h.svc.Export(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -327,7 +327,7 @@ func (h *Handlers) Export(c echo.Context) error {
 func (h *Handlers) Trace(c echo.Context) error {
 	// Prompts and tool results must not stay in a browser or a proxy.
 	c.Response().Header().Set("Cache-Control", "no-store")
-	head, turns, err := h.svc.Trace(c.Request().Context(), userID(c), c.Param("id"))
+	head, turns, err := h.svc.Trace(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -384,7 +384,7 @@ func (h *Handlers) Import(c echo.Context) error {
 	if err := h.checkModel(c, model); err != nil || c.Response().Committed {
 		return err
 	}
-	user := userID(c)
+	user := effectiveUserID(c)
 	rec, err := h.svc.ImportExport(c.Request().Context(), user, exportFrom(req.Chat), model)
 	if err != nil {
 		return failFor(c, err)

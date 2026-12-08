@@ -42,7 +42,7 @@ func failProvider(c echo.Context, err error) error { return mapErr(c, err, provi
 // @Success 200 {object} schema.ChatsProviderSlots "The slots and their providers"
 // @Router /api/chats/providers [get]
 func (h *Handlers) ListProviders(c echo.Context) error {
-	slots, err := h.svc.ProviderSlots(c.Request().Context(), userID(c))
+	slots, err := h.svc.ProviderSlots(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failProvider(c, err)
 	}
@@ -61,7 +61,7 @@ func (h *Handlers) ListProviders(c echo.Context) error {
 // @Failure 404 {object} schema.ErrorResponse "Unknown slot"
 // @Router /api/chats/providers/{slot} [get]
 func (h *Handlers) GetProvider(c echo.Context) error {
-	v, err := h.svc.ProviderSlot(c.Request().Context(), userID(c), c.Param("slot"))
+	v, err := h.svc.ProviderSlot(c.Request().Context(), effectiveUserID(c), c.Param("slot"))
 	if err != nil {
 		return failProvider(c, err)
 	}
@@ -86,7 +86,7 @@ func (h *Handlers) PutProvider(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	v, err := h.svc.SelectProvider(c.Request().Context(), userID(c), c.Param("slot"), req.Provider)
+	v, err := h.svc.SelectProvider(c.Request().Context(), effectiveUserID(c), c.Param("slot"), req.Provider)
 	if err != nil {
 		return failProvider(c, err)
 	}

@@ -41,7 +41,7 @@ func (h *Handlers) ListAutomations(c echo.Context) error {
 		return nil
 	}
 	ctx := c.Request().Context()
-	list, err := host.ListTriggers(ctx, userID(c))
+	list, err := host.ListTriggers(ctx, effectiveUserID(c))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -51,7 +51,7 @@ func (h *Handlers) ListAutomations(c echo.Context) error {
 	off := map[string]bool{}
 	if wh := h.svc.Workflows(); wh != nil {
 		out.ApprovalsOff = wh.ApprovalsOff()
-		wfs, err := wh.ListWorkflows(ctx, userID(c))
+		wfs, err := wh.ListWorkflows(ctx, effectiveUserID(c))
 		if err != nil {
 			return failWorkflow(c, err)
 		}
@@ -98,7 +98,7 @@ func (h *Handlers) StartTriggerSample(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	t, err := host.StartCapture(c.Request().Context(), userID(c), c.Param("id"))
+	t, err := host.StartCapture(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -117,7 +117,7 @@ func (h *Handlers) GetTriggerSample(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	got, err := host.Capture(c.Request().Context(), userID(c), c.Param("id"))
+	got, err := host.Capture(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -137,7 +137,7 @@ func (h *Handlers) StopTriggerSample(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := host.StopCapture(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := host.StopCapture(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failTrigger(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)

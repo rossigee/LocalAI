@@ -27,7 +27,7 @@ func (h *Handlers) goalJSON(g *session.Goal) *schema.ChatsGoal {
 // @Failure 404 {object} schema.ErrorResponse "No such conversation, or it is another user's"
 // @Router /api/chats/{id}/goal [get]
 func (h *Handlers) GetGoal(c echo.Context) error {
-	g, err := h.svc.Goal(c.Request().Context(), userID(c), c.Param("id"))
+	g, err := h.svc.Goal(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -50,7 +50,7 @@ func (h *Handlers) PutGoal(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return fail(c, http.StatusBadRequest, typeInvalid, "the body must be JSON {text}")
 	}
-	prev, cur, err := h.svc.SetGoal(c.Request().Context(), userID(c), c.Param("id"), req.Text)
+	prev, cur, err := h.svc.SetGoal(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Text)
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -66,7 +66,7 @@ func (h *Handlers) PutGoal(c echo.Context) error {
 // @Failure 404 {object} schema.ErrorResponse "No such conversation, or it is another user's"
 // @Router /api/chats/{id}/goal [delete]
 func (h *Handlers) DeleteGoal(c echo.Context) error {
-	prev, err := h.svc.ClearGoal(c.Request().Context(), userID(c), c.Param("id"))
+	prev, err := h.svc.ClearGoal(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -83,7 +83,7 @@ func (h *Handlers) DeleteGoal(c echo.Context) error {
 // @Failure 409 {object} schema.ErrorResponse "The goal is reached, or this chat cannot have a goal"
 // @Router /api/chats/{id}/goal/resume [post]
 func (h *Handlers) ResumeGoal(c echo.Context) error {
-	g, err := h.svc.ResumeGoal(c.Request().Context(), userID(c), c.Param("id"))
+	g, err := h.svc.ResumeGoal(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
