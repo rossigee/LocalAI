@@ -21,7 +21,7 @@ import (
 // @Failure 404 {object} schema.ErrorResponse "No such conversation, or it is another user's"
 // @Router /api/chats/{id}/egress [get]
 func (h *Handlers) GetEgress(c echo.Context) error {
-	v, err := h.svc.Egress(c.Request().Context(), userID(c), c.Param("id"))
+	v, err := h.svc.Egress(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -44,10 +44,10 @@ func (h *Handlers) PutEgress(c echo.Context) error {
 		return fail(c, http.StatusBadRequest, typeInvalid, "the body must be {preset}")
 	}
 	ctx := c.Request().Context()
-	if err := h.svc.SetEgressPreset(ctx, userID(c), c.Param("id"), egress.Preset(in.Preset)); err != nil {
+	if err := h.svc.SetEgressPreset(ctx, effectiveUserID(c), c.Param("id"), egress.Preset(in.Preset)); err != nil {
 		return failFor(c, err)
 	}
-	v, err := h.svc.Egress(ctx, userID(c), c.Param("id"))
+	v, err := h.svc.Egress(ctx, effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -72,7 +72,7 @@ func (h *Handlers) DenyDestination(c echo.Context) error {
 	if !contract.ValidAddonID(provider) {
 		return fail(c, http.StatusBadRequest, typeInvalid, "a valid provider is required")
 	}
-	if err := h.svc.DenyDestination(c.Request().Context(), userID(c), c.Param("id"), c.Param("host"), port, provider); err != nil {
+	if err := h.svc.DenyDestination(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("host"), port, provider); err != nil {
 		return failFor(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -113,7 +113,7 @@ func (h *Handlers) deleteRule(c echo.Context, destination bool) error {
 			return fail(c, http.StatusBadRequest, typeInvalid, "a valid provider is required")
 		}
 	}
-	if err := h.svc.DeleteEgressRule(c.Request().Context(), userID(c), c.Param("id"), c.Param("host"), port, provider); err != nil {
+	if err := h.svc.DeleteEgressRule(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("host"), port, provider); err != nil {
 		return failFor(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -126,7 +126,7 @@ func (h *Handlers) deleteRule(c echo.Context, destination bool) error {
 // @Success 200 {object} schema.ChatsEgressAdmin "The settings in force"
 // @Router /api/chats/admin/egress [get]
 func (h *Handlers) AdminEgress(c echo.Context) error {
-	v, err := h.svc.AdminEgress(c.Request().Context(), userID(c))
+	v, err := h.svc.AdminEgress(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -171,7 +171,7 @@ func (h *Handlers) EgressConsent(c echo.Context) error {
 	if err := c.Bind(&in); err != nil {
 		return fail(c, http.StatusBadRequest, typeInvalid, "the body must be {id, decision}")
 	}
-	if err := h.svc.EgressDecide(c.Request().Context(), userID(c), c.Param("id"), in.ID, in.Decision); err != nil {
+	if err := h.svc.EgressDecide(c.Request().Context(), effectiveUserID(c), c.Param("id"), in.ID, in.Decision); err != nil {
 		return failFor(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
