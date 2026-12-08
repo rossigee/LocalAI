@@ -2167,7 +2167,8 @@
           "gives each attempt an operation of the host, where what the add-on reports is one hop further",
           "records the chain of reactions of an ordinary call",
           "sends the key of the call to an add-on of feature level 21, and to no older one",
-          "replaces a key that the caller put in the request"
+          "replaces a key that the caller put in the request",
+          "carries the egress permission only when the administrator allowed it"
         ]
       },
       {
@@ -5242,7 +5243,8 @@
           "gives each attempt an operation of the host, where what the add-on reports is one hop further",
           "records the chain of reactions of an ordinary call",
           "sends the key of the call to an add-on of feature level 21, and to no older one",
-          "replaces a key that the caller put in the request"
+          "replaces a key that the caller put in the request",
+          "carries the egress permission only when the administrator allowed it"
         ]
       },
       {
