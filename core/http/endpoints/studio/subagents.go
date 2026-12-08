@@ -21,7 +21,7 @@ import (
 // @Success 200 {object} schema.ChatsSubAgentList "The sub-agent runs"
 // @Router /api/chats/{id}/agents [get]
 func (h *Handlers) SubAgents(c echo.Context) error {
-	runs, err := h.svc.SubAgents(c.Request().Context(), userID(c), c.Param("id"))
+	runs, err := h.svc.SubAgents(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -55,11 +55,11 @@ func (h *Handlers) SubAgents(c echo.Context) error {
 // @Router /api/chats/{id}/agents/{agent_id}/messages [get]
 func (h *Handlers) SubAgentMessages(c echo.Context) error {
 	after, _ := strconv.ParseInt(c.QueryParam("after"), 10, 64)
-	entries, err := h.svc.SubAgentMessages(c.Request().Context(), userID(c), c.Param("id"), c.Param("agent_id"), after, intParam(c, "limit", defaultMessages, maxMessages))
+	entries, err := h.svc.SubAgentMessages(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("agent_id"), after, intParam(c, "limit", defaultMessages, maxMessages))
 	if err != nil {
 		return failFor(c, err)
 	}
-	return c.JSON(http.StatusOK, messageList(h.svc.Principal(userID(c)), entries))
+	return c.JSON(http.StatusOK, messageList(h.svc.Principal(effectiveUserID(c)), entries))
 }
 
 // StopSubAgent stops a sub-agent run.
@@ -71,7 +71,7 @@ func (h *Handlers) SubAgentMessages(c echo.Context) error {
 // @Success 200 {object} map[string]bool "stopped"
 // @Router /api/chats/{id}/agents/{agent_id}/stop [post]
 func (h *Handlers) StopSubAgent(c echo.Context) error {
-	if err := h.svc.StopSubAgent(c.Request().Context(), userID(c), c.Param("id"), c.Param("agent_id")); err != nil {
+	if err := h.svc.StopSubAgent(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("agent_id")); err != nil {
 		return failFor(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"stopped": true})

@@ -34,7 +34,7 @@ type fileCall struct {
 // files checks that the workspace is on and the user has a home. On failure it
 // has written the response and returns false.
 func (h *Handlers) files(c echo.Context) (fileCall, bool) {
-	return h.filesFor(c, userID(c))
+	return h.filesFor(c, effectiveUserID(c))
 }
 
 // filesFor is files with an explicit owner. Admin-only endpoints that honour
@@ -55,7 +55,7 @@ func (h *Handlers) filesFor(c echo.Context, user string) (fileCall, bool) {
 // fileScope resolves the authenticated actor without creating a home. Trash
 // reads must not acquire a workspace writer lock, even on a cold frontend.
 func (h *Handlers) fileScope(c echo.Context) (fileCall, bool) {
-	return h.fileScopeFor(c, userID(c))
+	return h.fileScopeFor(c, effectiveUserID(c))
 }
 
 // fileScopeFor is fileScope with an explicit owner.

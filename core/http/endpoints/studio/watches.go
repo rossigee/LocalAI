@@ -53,7 +53,7 @@ func (h *Handlers) WatchSources(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	srcs, err := host.WatchSources(c.Request().Context(), userID(c))
+	srcs, err := host.WatchSources(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -88,7 +88,7 @@ func (h *Handlers) WatchReminders(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	list, err := host.Reminders(c.Request().Context(), userID(c), c.Param("id"))
+	list, err := host.Reminders(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -126,7 +126,7 @@ func (h *Handlers) PatchWatchReminder(c echo.Context) error {
 		off := time.Duration(*req.OffsetMinutes) * time.Minute
 		p.Offset = &off
 	}
-	v, err := host.PatchReminder(c.Request().Context(), userID(c), c.Param("id"), c.Param("rid"), p)
+	v, err := host.PatchReminder(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("rid"), p)
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -146,7 +146,7 @@ func (h *Handlers) DeleteWatchReminder(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := host.DeleteReminder(c.Request().Context(), userID(c), c.Param("id"), c.Param("rid")); err != nil {
+	if err := host.DeleteReminder(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("rid")); err != nil {
 		return failTrigger(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -165,7 +165,7 @@ func (h *Handlers) SourceReminders(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	list, err := host.SourceReminders(c.Request().Context(), userID(c), c.QueryParam("source"))
+	list, err := host.SourceReminders(c.Request().Context(), effectiveUserID(c), c.QueryParam("source"))
 	if err != nil {
 		return failTrigger(c, err)
 	}
