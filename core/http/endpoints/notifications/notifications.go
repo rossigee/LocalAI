@@ -41,8 +41,8 @@ func New(n *notify.Service, p *notify.Pusher) *Handlers {
 // principal is the owner of the caller's rows: the user id, or the anonymous
 // owner when authentication is off.
 func principal(c echo.Context) string {
-	if u := auth.GetUser(c); u != nil && u.ID != "" {
-		return u.ID
+	if id := auth.EffectiveUserID(c); id != "" {
+		return id
 	}
 	return notify.AnonymousPrincipal
 }

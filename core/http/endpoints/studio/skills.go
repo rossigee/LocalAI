@@ -77,14 +77,14 @@ func (h *Handlers) ListSkills(c echo.Context) error {
 	if c.QueryParam("layer") == string(skills.LayerProject) {
 		return h.listProjectSkills(c, fc)
 	}
-	list, notes, err := h.svc.Skills(c.Request().Context(), userID(c), c.QueryParam("chat"))
+	list, notes, err := h.svc.Skills(c.Request().Context(), effectiveUserID(c), c.QueryParam("chat"))
 	if err != nil {
 		return failFor(c, err)
 	}
 	// The Skills page asks for the skills of the saved agents too. A chat's
 	// own list already has the layer of its agent.
 	if c.QueryParam("agents") == "true" && c.QueryParam("chat") == "" {
-		more, err := h.svc.AgentSkills(c.Request().Context(), userID(c))
+		more, err := h.svc.AgentSkills(c.Request().Context(), effectiveUserID(c))
 		if err != nil {
 			return failFor(c, err)
 		}
@@ -114,7 +114,7 @@ func (h *Handlers) skillList(c echo.Context, fc fileCall, list []skills.Skill, n
 // listProjectSkills lists the skills of one project of the caller, for the
 // project page.
 func (h *Handlers) listProjectSkills(c echo.Context, fc fileCall) error {
-	list, blocked, err := h.svc.ProjectSkills(c.Request().Context(), userID(c), c.QueryParam("project"))
+	list, blocked, err := h.svc.ProjectSkills(c.Request().Context(), effectiveUserID(c), c.QueryParam("project"))
 	if err != nil {
 		return failProject(c, err)
 	}
@@ -131,7 +131,7 @@ func (h *Handlers) listProjectSkills(c echo.Context, fc fileCall) error {
 // skills live under. It is the caller's own project: a project of another
 // person, shared or not, is not found. On failure it has written the response.
 func (h *Handlers) projectSkillDir(c echo.Context, id string, write bool) (string, bool) {
-	dir, err := h.svc.ProjectSkillDir(c.Request().Context(), userID(c), id, write)
+	dir, err := h.svc.ProjectSkillDir(c.Request().Context(), effectiveUserID(c), id, write)
 	if err != nil {
 		_ = failProject(c, err)
 		return "", false
@@ -341,10 +341,10 @@ func (h *Handlers) SetChatSkills(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "off is required")
 	}
-	if err := h.svc.SetSkillsOff(c.Request().Context(), userID(c), c.Param("id"), req.Off); err != nil {
+	if err := h.svc.SetSkillsOff(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Off); err != nil {
 		return failFor(c, err)
 	}
-	rec, err := h.svc.Get(c.Request().Context(), userID(c), c.Param("id"))
+	rec, err := h.svc.Get(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}

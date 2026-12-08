@@ -773,7 +773,7 @@ func (h *Handlers) resolveShared(c echo.Context, host *projects.Service) (projec
 			ref = u
 		}
 	}
-	sh, err := host.ResolveSharedRef(c.Request().Context(), h.svc.Principal(userID(c)), ref)
+	sh, err := host.ResolveSharedRef(c.Request().Context(), h.svc.Principal(effectiveUserID(c)), ref)
 	if errors.Is(err, projects.ErrInvalid) && sh.Ref != "" {
 		return sh, nil
 	}
@@ -792,7 +792,7 @@ func (h *Handlers) ListSharedProjects(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	list, err := host.SharedWith(c.Request().Context(), h.svc.Principal(userID(c)))
+	list, err := host.SharedWith(c.Request().Context(), h.svc.Principal(effectiveUserID(c)))
 	if err != nil {
 		return failProject(c, err)
 	}
@@ -843,7 +843,7 @@ func (h *Handlers) GetSharedProjectMemory(c echo.Context) error {
 		return failProject(c, err)
 	}
 	ctx := c.Request().Context()
-	viewer := h.svc.Principal(userID(c))
+	viewer := h.svc.Principal(effectiveUserID(c))
 	f := h.svc.Files()
 	// An archived or broken project is listed but not available: its memory
 	// is the same 404 as for an unknown one.

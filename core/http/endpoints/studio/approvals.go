@@ -47,7 +47,7 @@ func (h *Handlers) ListApprovals(c echo.Context) error {
 		return nil
 	}
 	ctx := c.Request().Context()
-	list, err := w.PendingApprovals(ctx, userID(c))
+	list, err := w.PendingApprovals(ctx, effectiveUserID(c))
 	if err != nil {
 		return failApproval(c, err)
 	}
@@ -105,7 +105,7 @@ func (h *Handlers) answerApproval(c echo.Context, approve bool) error {
 		}
 	}
 	ctx := c.Request().Context()
-	v, err := w.AnswerApproval(ctx, userID(c), c.Param("id"), approve, edited)
+	v, err := w.AnswerApproval(ctx, effectiveUserID(c), c.Param("id"), approve, edited)
 	if err != nil {
 		return failApproval(c, err)
 	}
