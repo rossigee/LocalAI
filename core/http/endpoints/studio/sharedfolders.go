@@ -51,7 +51,7 @@ func memberParam(c echo.Context) string {
 }
 
 // by is the audit actor of an administrator's change.
-func (h *Handlers) by(c echo.Context) string { return h.svc.Principal(userID(c)) }
+func (h *Handlers) by(c echo.Context) string { return h.svc.Principal(effectiveUserID(c)) }
 
 // ListMySharedFolders lists the folders shared with the caller.
 // @Summary List the folders shared with you.

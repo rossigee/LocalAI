@@ -36,22 +36,22 @@ Acting goes back to read-only by itself after 15 minutes without input. Reload a
 
 Each change you make while you act is logged on the server with you as the actor and the person as the account. See [Act for another user](/features/chats-and-agents/projects-reference/#act-for-another-user).
 
-## Which pages follow
+## Which routes follow
 
 A page that **follows** View as shows the data of the person. It has a chip next to its title ("*name*'s data"), and its entry in the sidebar has a round mark. A line under the recent chats explains the mark.
 
 | Page | Follows | Server routes that read `user_id` |
 |---|---|---|
-| Projects, and one project (its overview, chats, agents, connections, triggers, loops and memory) | Yes | `/api/chats/projects` and `/api/chats/projects/{id}` with its sub-routes, except `/api/chats/projects/shared`. The handlers resolve the owner with `projectOwner` (`core/http/endpoints/studio/projects.go`), which uses `auth.CanImpersonate`. |
+| Projects, and one project (its overview, chats, agents, connections, triggers, loops and memory) | Yes | `/api/chats/projects` and `/api/chats/projects/{id}` with its sub-routes, except `/api/chats/projects/shared`. |
 | Every other page | No | |
 
-The saved-agent routes (`/api/chats/agents` and its sub-routes) also read `user_id`, with the same rules, but the Agents page does not follow View as.
+Every route that acts on a resource an individual person can own reads `user_id`: projects and their sub-routes, chats, agents, skills, files, collections, triggers, loops, jobs, memory, notifications, voice profiles, plugin pins and the other per-user stores. As administrator you may pass `user_id=<id>` to act as that person; without the parameter, and for everyone who is not an administrator, the parameter is ignored. The role that decides what you are allowed to do (administrator or not, model permissions, add-on access) is always your own — impersonation changes which person the request acts as, never which capabilities the caller has.
 
 A page that does not follow shows a notice: "This page shows your own data, not *name*'s." This includes every Administration page, Chats, Files, Agents, Skills and Models.
 
 Some things on a project page still open your own data: the project's folder in Files, its skills and the chat that **Start chat** creates. These are not project routes.
 
-The Knowledge page (collections) does not follow. The collection routes of a single collection read `user_id`, but the list and the create routes read the caller only, so the page could not show the other person's collections. The page already lets an administrator open the collections of other people from the list of users.
+The Knowledge page follows as of this change: the collection routes, including the list and the create routes, read `user_id` like every other owned-resource route.
 
 The list of routes and pages is in one file, `core/http/react-ui/src/utils/viewAsRoutes.js`. The request guard, the marks and the notice all read it.
 

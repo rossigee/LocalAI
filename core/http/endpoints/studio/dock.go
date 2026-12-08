@@ -30,7 +30,7 @@ func dockJSON(d *session.Dock) *schema.ChatsDock {
 // @Failure 404 {object} schema.ErrorResponse "No such conversation, or it is another user's"
 // @Router /api/chats/{id}/dock [get]
 func (h *Handlers) GetDock(c echo.Context) error {
-	d, err := h.svc.Dock(c.Request().Context(), userID(c), c.Param("id"))
+	d, err := h.svc.Dock(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -57,7 +57,7 @@ func (h *Handlers) PutDock(c echo.Context) error {
 	for _, t := range req.Tabs {
 		in.Tabs = append(in.Tabs, session.DockTab{Page: t.Page, Folder: t.Folder})
 	}
-	d, err := h.svc.SetDock(c.Request().Context(), userID(c), c.Param("id"), in)
+	d, err := h.svc.SetDock(c.Request().Context(), effectiveUserID(c), c.Param("id"), in)
 	if err != nil {
 		return failFor(c, err)
 	}

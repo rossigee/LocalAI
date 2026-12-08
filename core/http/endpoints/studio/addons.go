@@ -10,11 +10,11 @@ import (
 )
 
 func addonList(c echo.Context, h *Handlers) error {
-	list, err := h.svc.Addons(c.Request().Context(), userID(c), c.Param("id"))
+	list, err := h.svc.Addons(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
-	cmds, err := h.svc.CommandRunner(c.Request().Context(), userID(c), c.Param("id"))
+	cmds, err := h.svc.CommandRunner(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -107,7 +107,7 @@ func resourceNouns(c echo.Context, r studiosvc.ResourceLabel) (noun, plural, lan
 // @Failure 404 {object} schema.ErrorResponse "No such add-on, or it has no resources to give to an agent"
 // @Router /api/chats/agents/addons/{addon}/resources [get]
 func (h *Handlers) ListAgentResourceChoices(c echo.Context) error {
-	choices, err := h.svc.AgentResourceChoices(c.Request().Context(), userID(c), c.Param("addon"))
+	choices, err := h.svc.AgentResourceChoices(c.Request().Context(), effectiveUserID(c), c.Param("addon"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -147,7 +147,7 @@ func (h *Handlers) SetChatAddons(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := h.svc.SetAddonsOff(c.Request().Context(), userID(c), c.Param("id"), req.Off); err != nil {
+	if err := h.svc.SetAddonsOff(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Off); err != nil {
 		return failFor(c, err)
 	}
 	return addonList(c, h)
@@ -172,7 +172,7 @@ func (h *Handlers) SetChatConnection(c echo.Context) error {
 	if len(ids) == 0 && req.Connection != "" {
 		ids = []string{req.Connection}
 	}
-	if err := h.svc.SetConnections(c.Request().Context(), userID(c), c.Param("id"), req.Addon, ids); err != nil {
+	if err := h.svc.SetConnections(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Addon, ids); err != nil {
 		return failFor(c, err)
 	}
 	return addonList(c, h)

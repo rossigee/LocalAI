@@ -18,7 +18,7 @@ import (
 // @Success 200 {object} schema.ChatsChatFileList "The files of the chat"
 // @Router /api/chats/{id}/files [get]
 func (h *Handlers) ChatFiles(c echo.Context) error {
-	cf, err := h.svc.ChatFiles(c.Request().Context(), userID(c), c.Param("id"))
+	cf, err := h.svc.ChatFiles(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -57,7 +57,7 @@ func homePath(guest string) string {
 // @Router /api/chats/{id}/output/{file}/{name} [get]
 func (h *Handlers) ChatOutput(c echo.Context) error {
 	ctx := c.Request().Context()
-	x, err := h.svc.ChatAccess(ctx, userID(c), c.Param("id"))
+	x, err := h.svc.ChatAccess(ctx, effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}

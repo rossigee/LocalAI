@@ -43,3 +43,17 @@ func EffectiveUserID(c echo.Context) string {
 	}
 	return callerID
 }
+
+// EffectiveStorageUserID is the storage-scope analogue of EffectiveUserID.
+// Without an ?user_id= it keeps whatever the middleware computed for the
+// caller (including the legacy-owner mapping of an empty storage root). When
+// an admin impersonates another user the storage scope is exactly the
+// impersonated user's own ID — the legacy-owner mapping does not follow the
+// target, since it is a property of the caller's own account, not of the
+// acting administrator.
+func EffectiveStorageUserID(c echo.Context) string {
+	if c.QueryParam(UserIDQueryParam) == "" {
+		return GetStorageUserID(c)
+	}
+	return EffectiveUserID(c)
+}

@@ -17,7 +17,7 @@ import (
 // @Failure 404 {object} schema.ErrorResponse "No such conversation, or it is another user's"
 // @Router /api/chats/{id}/reach [get]
 func (h *Handlers) GetReach(c echo.Context) error {
-	r, err := h.svc.Reach(c.Request().Context(), userID(c), c.Param("id"))
+	r, err := h.svc.Reach(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -45,7 +45,7 @@ func (h *Handlers) DraftReach(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	r, err := h.svc.DraftReach(c.Request().Context(), userID(c), model, agentID, draftSwitches(c))
+	r, err := h.svc.DraftReach(c.Request().Context(), effectiveUserID(c), model, agentID, draftSwitches(c))
 	if err != nil {
 		return failFor(c, err)
 	}

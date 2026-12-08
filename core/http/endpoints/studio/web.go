@@ -30,7 +30,7 @@ func (h *Handlers) AdminTestWebSearch(c echo.Context) error {
 	if q == "" {
 		q = "LocalAI"
 	}
-	provider, host, results, attempts, err := h.svc.TestWebSearch(c.Request().Context(), userID(c), q)
+	provider, host, results, attempts, err := h.svc.TestWebSearch(c.Request().Context(), effectiveUserID(c), q)
 	if errors.Is(err, studiosvc.ErrWebOff) {
 		return fail(c, http.StatusServiceUnavailable, "unavailable", "the built-in web tools are not available on this instance")
 	}
