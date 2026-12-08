@@ -19,7 +19,7 @@ import (
 // @Failure 409 {object} schema.ErrorResponse "A turn is running"
 // @Router /api/chats/{id}/compact [post]
 func (h *Handlers) Compact(c echo.Context) error {
-	before, after, err := h.svc.Compact(c.Request().Context(), userID(c), c.Param("id"))
+	before, after, err := h.svc.Compact(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -37,7 +37,7 @@ func (h *Handlers) Compact(c echo.Context) error {
 // @Failure 409 {object} schema.ErrorResponse "A turn is running"
 // @Router /api/chats/{id}/clear [post]
 func (h *Handlers) Clear(c echo.Context) error {
-	if err := h.svc.Clear(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := h.svc.Clear(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failFor(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"cleared": true})

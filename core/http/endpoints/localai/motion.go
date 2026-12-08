@@ -92,8 +92,8 @@ func NewMotionEndpoints(app *application.Application) *MotionEndpoints {
 	return m
 }
 func motionOwner(c echo.Context) string {
-	if u := auth.GetUser(c); u != nil {
-		return u.ID
+	if id := auth.EffectiveUserID(c); id != "" {
+		return id
 	}
 	return "unauthenticated"
 }

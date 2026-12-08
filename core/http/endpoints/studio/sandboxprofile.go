@@ -58,7 +58,7 @@ func sandboxViewJSON(v studiosvc.SandboxProfileView) schema.ChatsSandboxProfileV
 // @Failure 404 {object} schema.ErrorResponse "No such conversation, or it is another user's"
 // @Router /api/chats/{id}/sandbox-profile [get]
 func (h *Handlers) GetSandboxProfile(c echo.Context) error {
-	v, err := h.svc.SandboxProfiles(c.Request().Context(), userID(c), c.Param("id"))
+	v, err := h.svc.SandboxProfiles(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -82,10 +82,10 @@ func (h *Handlers) PutSandboxProfile(c echo.Context) error {
 		return fail(c, http.StatusBadRequest, typeInvalid, "the body must be {profile}")
 	}
 	ctx := c.Request().Context()
-	if err := h.svc.SetSandboxProfile(ctx, userID(c), c.Param("id"), in.Profile); err != nil {
+	if err := h.svc.SetSandboxProfile(ctx, effectiveUserID(c), c.Param("id"), in.Profile); err != nil {
 		return failFor(c, err)
 	}
-	v, err := h.svc.SandboxProfiles(ctx, userID(c), c.Param("id"))
+	v, err := h.svc.SandboxProfiles(ctx, effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -99,7 +99,7 @@ func (h *Handlers) PutSandboxProfile(c echo.Context) error {
 // @Success 200 {object} schema.ChatsSandboxProfileChoices "The profiles"
 // @Router /api/chats/sandbox-profiles [get]
 func (h *Handlers) SandboxProfileChoices(c echo.Context) error {
-	addon, list, def, err := h.svc.SandboxProfileChoices(c.Request().Context(), userID(c))
+	addon, list, def, err := h.svc.SandboxProfileChoices(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -113,7 +113,7 @@ func (h *Handlers) SandboxProfileChoices(c echo.Context) error {
 // @Success 200 {object} schema.ChatsSandboxProfilesAdmin "The profiles"
 // @Router /api/chats/admin/sandbox-profiles [get]
 func (h *Handlers) AdminSandboxProfiles(c echo.Context) error {
-	addon, list, custom, err := h.svc.AdminSandboxProfiles(c.Request().Context(), userID(c))
+	addon, list, custom, err := h.svc.AdminSandboxProfiles(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -131,7 +131,7 @@ func (h *Handlers) AdminSandboxProfiles(c echo.Context) error {
 // @Failure 409 {object} schema.ErrorResponse "No sandbox that takes custom profiles"
 // @Router /api/chats/admin/sandbox-profiles/{profile}/prepare [post]
 func (h *Handlers) PrepareSandboxProfile(c echo.Context) error {
-	if err := h.svc.PrepareSandboxProfile(c.Request().Context(), userID(c), c.Param("profile")); err != nil {
+	if err := h.svc.PrepareSandboxProfile(c.Request().Context(), effectiveUserID(c), c.Param("profile")); err != nil {
 		// The shared text of this error speaks of a chat, and there is none here.
 		if errors.Is(err, studiosvc.ErrNoSandboxProfiles) {
 			return fail(c, http.StatusConflict, "no_sandbox_profiles", "no sandbox here can prepare custom profiles")
