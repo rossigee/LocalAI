@@ -19,7 +19,10 @@
     "trashCount_other": "Çöp Kutusu'nda {{count}} öğe"
   },
   "trash": {
-    "empty": "Çöp Kutusu boş.",
+    "loadMore": "Daha fazla yükle",
+    "previewFailed": "Silme önizlemesi yüklenemedi.",
+    "empty": "Geri yüklenecek öğe yok.",
+    "nothingToPurge": "Kalıcı olarak silinecek öğe yok.",
     "restore": "Geri yükle",
     "emptyAll": "Çöp Kutusu'nu boşalt",
     "purge": "Kalıcı olarak sil",

@@ -26,7 +26,7 @@ func (h *Handlers) HostExecConsent(c echo.Context) error {
 	if err := c.Bind(&in); err != nil {
 		return fail(c, http.StatusBadRequest, typeInvalid, "the body must be {id, decision}")
 	}
-	if err := h.svc.HostExecDecide(c.Request().Context(), userID(c), c.Param("id"), in.ID, in.Decision); err != nil {
+	if err := h.svc.HostExecDecide(c.Request().Context(), effectiveUserID(c), c.Param("id"), in.ID, in.Decision); err != nil {
 		return failFor(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -60,7 +60,7 @@ func (h *Handlers) AdminHostExecEvents(c echo.Context) error {
 // @Success 200 {object} schema.ChatsBuiltinToolList "The built-in tools, by ID"
 // @Router /api/chats/admin/tools [get]
 func (h *Handlers) AdminBuiltinTools(c echo.Context) error {
-	list, err := h.svc.AdminBuiltinTools(c.Request().Context(), userID(c))
+	list, err := h.svc.AdminBuiltinTools(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -79,7 +79,7 @@ func (h *Handlers) AdminBuiltinTools(c echo.Context) error {
 			Titles: t.Titles, Stopped: t.Stopped, Note: t.Note, Mode: t.Mode, Unavailable: t.Unavailable})
 	}
 	out.Skills = []schema.ChatsBuiltinSkill{}
-	skills, err := h.svc.AdminBuiltinSkills(c.Request().Context(), userID(c))
+	skills, err := h.svc.AdminBuiltinSkills(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failFor(c, err)
 	}

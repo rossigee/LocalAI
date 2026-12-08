@@ -1432,5 +1432,62 @@
   "setupPage": {
     "bar": "Questa è la pagina di configurazione di questo server {{appName}}. Puoi uscire e finire più tardi.",
     "skip": "Salta per ora"
+  },
+  "delegation": {
+    "title": "Le tue scelte per questo add-on",
+    "intro": "Questo add-on chiede di agire per te quando non lo stai usando. Scegli cosa può usare. Vede solo i nomi, e puoi fermarlo in qualsiasi momento.",
+    "connection": "Connessione su cui può scriverti",
+    "model": "Modello che può usare per te",
+    "none": "Nessuno",
+    "noConnections": "Non hai ancora connessioni. Aggiungine una in Chat > Connessioni.",
+    "modelNote": "Le sue chiamate contano sul tuo uso e sulla tua quota.",
+    "agent": "Agente che può eseguire per te",
+    "agentTools": "Strumenti che può usare in queste esecuzioni",
+    "agentToolsNote": "Vengono eseguiti solo gli strumenti che spunti. Gli strumenti che leggono soltanto partono spuntati; uno strumento che può scrivere, inviare o spendere resta spento finché non lo spunti. Uno strumento aggiunto in seguito all'agente resta spento finché non lo spunti qui.",
+    "toolWrites": "può scrivere o agire",
+    "noTools": "Questo agente non ha strumenti.",
+    "noAgents": "Non hai ancora agenti salvati. Creane uno in Agenti.",
+    "agentGone": "L'agente scelto non esiste più, quindi le sue esecuzioni vengono rifiutate. Scegline un altro o nessuno.",
+    "reconfirm": "Qualcosa è cambiato dalla tua scelta: gli strumenti dell'agente o ciò che può fare. Le sue esecuzioni tengono solo ciò che hai confermato. Controlla gli strumenti e salva di nuovo.",
+    "toolsChanged": "Questi strumenti sono cambiati e ora sono spenti:",
+    "stale": "L'agente è cambiato mentre questa pagina era aperta: i suoi strumenti o ciò che può fare. Non è stato salvato nulla. Controlla gli strumenti e salva di nuovo.",
+    "agentNote": "Viene eseguito come te, con il modello e le istruzioni dell'agente. Le esecuzioni contano sul tuo utilizzo e sulla tua quota e compaiono nella cronologia dell'agente, dove puoi fermarle.",
+    "save": "Salva",
+    "stop": "Ferma",
+    "saved": "Salvato.",
+    "loadFailed": "Impossibile caricare le tue scelte.",
+    "saveFailed": "Impossibile salvare le tue scelte.",
+    "ownSession": "Apri questa pagina nella tua sessione del browser per cambiare le tue scelte.",
+    "note": {
+      "off": "Questa connessione è spenta: i messaggi aspettano finché non la accendi.",
+      "noChat": "Questa connessione non ha ancora una chat per le notifiche: impostane una prima che l'add-on possa scriverti."
+    }
+  },
+  "blocked": {
+    "label": "Condivisioni in componenti aggiuntivi che non puoi usare",
+    "shared_one": "{{count}} elemento condiviso con te da {{owner}}.",
+    "shared_other": "{{count}} elementi condivisi con te da {{owner}}.",
+    "someone": "un’altra persona",
+    "fix": "Non hai accesso a questo componente aggiuntivo; chiedi a un amministratore."
+  },
+  "manual": {
+    "title": "Editore non verificato",
+    "question": "Non ci sono voci verificate nel registro di trasparenza. Consentire solo questo file?",
+    "metadata": "ID e versione indicati nel file",
+    "expires": "Scadenza della revisione",
+    "required": "obbligatorio",
+    "optional": "facoltativo",
+    "hosts": "Host per cui sono richieste le credenziali",
+    "approve": "Approva questi permessi",
+    "install": "Conferma installazione",
+    "cancel": "Annulla",
+    "allow": "Consenti questo file una sola volta",
+    "installed": "Il file è già installato.",
+    "cancelled": "Revisione annullata.",
+    "missing": "L’esito di questa revisione non è più disponibile. Controlla i componenti aggiuntivi installati prima di procedere.",
+    "unknown": "L’esito non è confermato. Consulta lo stato della revisione senza inviare di nuovo la richiesta.",
+    "stale": "Questa revisione non è più valida. Esamina di nuovo il file.",
+    "strict": "I criteri di distribuzione richiedono un editore verificato.",
+    "refused": "Non è stato possibile verificare questo file."
   }
 }

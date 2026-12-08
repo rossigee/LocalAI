@@ -44,6 +44,7 @@ type Policy struct {
 	Ports               string               `json:"chats_egress_ports"`
 	ExtraRegistries     string               `json:"chats_egress_extra_registries"`
 	AllowedHosts        string               `json:"chats_egress_allowed_hosts"`
+	AllowedDestinations map[string]string    `json:"chats_egress_allowed_destinations,omitempty"`
 	ToolProviders       map[string]string    `json:"chats_tool_providers"`
 	AutoUpgradeAddons   bool                 `json:"auto_upgrade_addons"`
 	// ConnectorFilesCeiling is the largest file, in bytes, that a connector
@@ -61,6 +62,35 @@ type Policy struct {
 	// written only when there are some, so a document that does not use them
 	// stays readable by an older LocalAI.
 	SandboxCustomProfiles []sandboxpolicy.CustomProfile `json:"sandbox_custom_profiles,omitempty"`
+}
+
+// DestinationGrants validates the complete owner setting. Bounds apply across providers,
+// not separately to each provider's list.
+func (p Policy) DestinationGrants() (map[string][]egresspolicy.EgressAllowedHost, error) {
+	if len(p.AllowedDestinations) == 0 {
+		return nil, nil
+	}
+	if len(p.AllowedDestinations) > egresspolicy.MaxEgressAllowedHosts {
+		return nil, fmt.Errorf("too many destination providers")
+	}
+	out := make(map[string][]egresspolicy.EgressAllowedHost, len(p.AllowedDestinations))
+	size, count := 0, 0
+	for id, raw := range p.AllowedDestinations {
+		size += len(id) + len(raw)
+		if !contract.ValidAddonID(id) || size > 8192 {
+			return nil, fmt.Errorf("invalid destination provider or setting size")
+		}
+		entries, err := egresspolicy.ParseAllowedDestinations(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", id, err)
+		}
+		count += len(entries)
+		if len(entries) == 0 || count > egresspolicy.MaxEgressAllowedHosts {
+			return nil, fmt.Errorf("empty or oversized destination list")
+		}
+		out[id] = entries
+	}
+	return out, nil
 }
 
 // SandboxPolicy is the sandbox profile policy in effect.
@@ -116,6 +146,7 @@ type Patch struct {
 	Ports               *string               `json:"chats_egress_ports,omitempty"`
 	ExtraRegistries     *string               `json:"chats_egress_extra_registries,omitempty"`
 	AllowedHosts        *string               `json:"chats_egress_allowed_hosts,omitempty"`
+	AllowedDestinations *map[string]string    `json:"chats_egress_allowed_destinations,omitempty"`
 	ToolProviders       map[string]*string    `json:"chats_tool_providers,omitempty"`
 	AutoUpgradeAddons   *bool                 `json:"auto_upgrade_addons,omitempty"`
 	// ConnectorFilesCeiling changes the host ceiling of connector files; zero
@@ -294,6 +325,7 @@ type Snapshot struct {
 
 func clone(s Snapshot) Snapshot {
 	s.Policy.PreparationDefaults = slices.Clone(s.Policy.PreparationDefaults)
+	s.Policy.AllowedDestinations = maps.Clone(s.Policy.AllowedDestinations)
 	s.Policy.ToolProviders = maps.Clone(s.Policy.ToolProviders)
 	s.Policy.SandboxProfiles.Access = maps.Clone(s.Policy.SandboxProfiles.Access)
 	s.Policy.SandboxProfiles.PinPrevious = slices.Clone(s.Policy.SandboxProfiles.PinPrevious)
@@ -349,6 +381,9 @@ func validate(p Policy) error {
 	if _, err := egresspolicy.ParseEgressAllowedHosts(p.AllowedHosts, p.AllowPrivate); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
+	if _, err := p.DestinationGrants(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
 	if c := p.ConnectorFilesCeiling; c != 0 && (c < MinFilesCeiling || c > contract.MaxDeclaredFileBytes) {
 		return fmt.Errorf("%w: connector_files_ceiling_bytes must be 0 or %d to %d", ErrInvalid, MinFilesCeiling, contract.MaxDeclaredFileBytes)
 	}
@@ -375,6 +410,9 @@ func confirmedPrivate(phrase *string) bool {
 
 func apply(s Snapshot, p Patch) (Snapshot, error) {
 	s = clone(s)
+	if p.AllowedDestinations != nil {
+		s.Policy.AllowedDestinations = maps.Clone(*p.AllowedDestinations)
+	}
 	if p.PreparationDefaults != nil {
 		s.Policy.PreparationDefaults = slices.Clone(*p.PreparationDefaults)
 	}

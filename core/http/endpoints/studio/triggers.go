@@ -3,6 +3,7 @@ package studio
 import (
 	"context"
 	"fmt"
+	"github.com/mudler/LocalAI/core/services/addons/gateway"
 	"net/http"
 	"slices"
 	"time"
@@ -134,6 +135,7 @@ func triggerIn(req schema.ChatsTriggerWrite) (studiosvc.TriggerInput, error) {
 }
 
 var triggerRules = []errRule{
+	fixed(http.StatusServiceUnavailable, typeServerError, "the add-ons cannot be checked now; try again later", gateway.ErrUnavailable),
 	fixed(http.StatusNotFound, typeNotFound, "trigger not found", triggers.ErrNotFound),
 	fixed(http.StatusConflict, typeConflict, "the reminder changed meanwhile; try again", triggers.ErrConflict),
 	verbatim(http.StatusBadRequest, typeInvalid, studiosvc.ErrBadTrigger.Error()+": ", studiosvc.ErrBadTrigger),
@@ -144,7 +146,7 @@ var triggerRules = []errRule{
 	verbatim(http.StatusConflict, typeTriggersOff, "", studiosvc.ErrTriggersOff),
 	fixed(http.StatusServiceUnavailable, typeServerError, "the server is shutting down", studiosvc.ErrTriggersClosed),
 	fixed(http.StatusConflict, typeConflict, "this event needs a connection and cannot be described yet", studiosvc.ErrDescribeUnavailable),
-	fixed(http.StatusServiceUnavailable, typeServerError, "the add-on did not answer", studiosvc.ErrAddonUnavailable),
+	fixed(http.StatusServiceUnavailable, typeServerError, "the add-on did not answer", studiosvc.ErrAddonUnavailable, gateway.ErrUnavailable),
 }
 
 // failTrigger maps the errors of the trigger service.
@@ -161,7 +163,7 @@ func (h *Handlers) ListTriggers(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	list, err := host.ListTriggers(c.Request().Context(), userID(c))
+	list, err := host.ListTriggers(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -193,7 +195,7 @@ func (h *Handlers) CreateTrigger(c echo.Context) error {
 	if err != nil {
 		return failTrigger(c, err)
 	}
-	t, err := host.CreateTrigger(c.Request().Context(), userID(c), in)
+	t, err := host.CreateTrigger(c.Request().Context(), effectiveUserID(c), in)
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -218,7 +220,7 @@ func (h *Handlers) TriggerDestinations(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	d, err := host.Destinations(c.Request().Context(), userID(c), c.QueryParam("agent_id"), c.QueryParam("trigger"))
+	d, err := host.Destinations(c.Request().Context(), effectiveUserID(c), c.QueryParam("agent_id"), c.QueryParam("trigger"))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -256,7 +258,7 @@ func (h *Handlers) RotateTriggerSecret(c echo.Context) error {
 			return fail(c, http.StatusBadRequest, "invalid_request_error", "the body is not valid JSON")
 		}
 	}
-	secret, err := host.RotateSecret(c.Request().Context(), userID(c), c.Param("id"), req.Secret)
+	secret, err := host.RotateSecret(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Secret)
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -275,7 +277,7 @@ func (h *Handlers) GetTrigger(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	t, err := host.GetTrigger(c.Request().Context(), userID(c), c.Param("id"))
+	t, err := host.GetTrigger(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -304,7 +306,7 @@ func (h *Handlers) UpdateTrigger(c echo.Context) error {
 	if err != nil {
 		return failTrigger(c, err)
 	}
-	t, err := host.UpdateTrigger(c.Request().Context(), userID(c), c.Param("id"), in)
+	t, err := host.UpdateTrigger(c.Request().Context(), effectiveUserID(c), c.Param("id"), in)
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -323,7 +325,7 @@ func (h *Handlers) DeleteTrigger(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := host.DeleteTrigger(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := host.DeleteTrigger(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failTrigger(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -334,7 +336,7 @@ func (h *Handlers) setEnabled(c echo.Context, on bool) error {
 	if !ok {
 		return nil
 	}
-	t, err := host.SetTriggerEnabled(c.Request().Context(), userID(c), c.Param("id"), on)
+	t, err := host.SetTriggerEnabled(c.Request().Context(), effectiveUserID(c), c.Param("id"), on)
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -369,11 +371,11 @@ func (h *Handlers) RunTrigger(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	run, err := host.RunTrigger(c.Request().Context(), userID(c), c.Param("id"))
+	run, err := host.RunTrigger(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failTrigger(c, err)
 	}
-	return c.JSON(http.StatusAccepted, runOut(host, userID(c), run))
+	return c.JSON(http.StatusAccepted, runOut(host, effectiveUserID(c), run))
 }
 
 // TriggerRuns lists the runs of a trigger.
@@ -388,13 +390,13 @@ func (h *Handlers) TriggerRuns(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	runs, err := host.TriggerRuns(c.Request().Context(), userID(c), c.Param("id"), intParam(c, "limit", 20, 200))
+	runs, err := host.TriggerRuns(c.Request().Context(), effectiveUserID(c), c.Param("id"), intParam(c, "limit", 20, 200))
 	if err != nil {
 		return failTrigger(c, err)
 	}
 	out := schema.ChatsTriggerRunList{Runs: make([]schema.ChatsTriggerRun, 0, len(runs))}
 	for _, r := range runs {
-		out.Runs = append(out.Runs, runOut(host, userID(c), r))
+		out.Runs = append(out.Runs, runOut(host, effectiveUserID(c), r))
 	}
 	return c.JSON(http.StatusOK, out)
 }
@@ -437,7 +439,7 @@ func (h *Handlers) ListTriggerProposals(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	list, err := host.Proposals(c.Request().Context(), userID(c))
+	list, err := host.Proposals(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -467,7 +469,7 @@ func (h *Handlers) ConfirmTriggerProposal(c echo.Context) error {
 	}
 	var req schema.ChatsTriggerConfirm
 	_ = c.Bind(&req)
-	t, err := host.ConfirmProposal(c.Request().Context(), userID(c), c.Param("id"), req.TimeZone)
+	t, err := host.ConfirmProposal(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.TimeZone)
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -498,7 +500,7 @@ func (h *Handlers) EditTriggerProposal(c echo.Context) error {
 	if err != nil {
 		return failTrigger(c, err)
 	}
-	t, err := host.EditProposal(c.Request().Context(), userID(c), c.Param("id"), in)
+	t, err := host.EditProposal(c.Request().Context(), effectiveUserID(c), c.Param("id"), in)
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -517,7 +519,7 @@ func (h *Handlers) DismissTriggerProposal(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := host.DismissProposal(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := host.DismissProposal(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failTrigger(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -540,7 +542,7 @@ func (h *Handlers) GetTriggerProposal(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	v, err := host.ProposalStatus(c.Request().Context(), userID(c), c.Param("id"))
+	v, err := host.ProposalStatus(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -559,7 +561,7 @@ func (h *Handlers) UndoTriggerProposal(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if _, err := host.UndoProposal(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if _, err := host.UndoProposal(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failTrigger(c, err)
 	}
 	return h.GetTriggerProposal(c)
@@ -576,7 +578,7 @@ func (h *Handlers) ReopenTriggerProposal(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if _, err := host.ReopenProposal(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if _, err := host.ReopenProposal(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failTrigger(c, err)
 	}
 	return h.GetTriggerProposal(c)
@@ -623,7 +625,7 @@ func (h *Handlers) GetTriggerChange(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	v, err := host.ChangeStatus(c.Request().Context(), userID(c), c.Param("id"))
+	v, err := host.ChangeStatus(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -643,7 +645,7 @@ func (h *Handlers) ApplyTriggerChange(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if _, err := host.ApplyChange(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if _, err := host.ApplyChange(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failTrigger(c, err)
 	}
 	return h.GetTriggerChange(c)
@@ -661,7 +663,7 @@ func (h *Handlers) DismissTriggerChange(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := host.DismissChange(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := host.DismissChange(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failTrigger(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -680,7 +682,7 @@ func (h *Handlers) UndoTriggerChange(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if _, err := host.UndoChange(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if _, err := host.UndoChange(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failTrigger(c, err)
 	}
 	return h.GetTriggerChange(c)

@@ -701,7 +701,10 @@
     "trashCount_other": "{{count}} item di Sampah"
   },
   "trash": {
-    "empty": "Tempat sampah kosong.",
+    "loadMore": "Muat lebih banyak",
+    "previewFailed": "Pratinjau penghapusan tidak dapat dimuat.",
+    "empty": "Tidak ada item untuk dipulihkan.",
+    "nothingToPurge": "Tidak ada yang perlu dihapus secara permanen.",
     "restore": "Pulihkan",
     "emptyAll": "Kosongkan tempat sampah",
     "purge": "Hapus permanen",

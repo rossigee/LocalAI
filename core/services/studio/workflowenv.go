@@ -62,13 +62,21 @@ func (s workflowStart) Fields(owner, triggerID string) ([]fields.Field, bool) {
 	if h.o.Catalog == nil {
 		return webhookFields(t.Fields), true
 	}
-	srcs, err := h.o.Catalog(ctx)
+	srcs, err := h.catalogFor(ctx, owner)
 	if err != nil {
 		return nil, false
 	}
 	for _, src := range srcs {
 		if !strings.EqualFold(src.ID, t.Source) {
 			continue
+		}
+		// An add-on the owner may not use is answered as one that is not
+		// installed: its declared fields stay hidden.
+		switch err := h.addonAccess(ctx, owner, src.ID); {
+		case errors.Is(err, connectors.ErrForbidden):
+			return webhookFields(t.Fields), true
+		case err != nil:
+			return nil, false
 		}
 		d, ok := contract.Capabilities{Events: src.Events}.FindEvent(t.EventType)
 		if !ok {
@@ -259,10 +267,10 @@ type workflowAddons struct{ w *Workflows }
 // may not use.
 func (a workflowAddons) Tool(owner, addonID, name string) (node.AddonTool, bool) {
 	h := a.w.svc.triggers
-	if h == nil || h.o.Catalog == nil || !h.addonAllowed(context.Background(), owner, addonID) {
+	if h == nil || h.o.Catalog == nil || h.addonAccess(context.Background(), owner, addonID) != nil {
 		return node.AddonTool{}, false
 	}
-	srcs, err := h.o.Catalog(context.Background())
+	srcs, err := h.catalogFor(context.Background(), owner)
 	if err != nil {
 		return node.AddonTool{}, false
 	}

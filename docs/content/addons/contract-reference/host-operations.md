@@ -174,6 +174,234 @@ scope (today `connector.inbound`):
 Every other operation keeps all its checks. An operation cannot become inbound by
 a field of the request: the scope is part of its registration.
 
+### Delegated operations
+
+Some add-ons act for a person when nobody uses them: a nightly report that
+asks for approval, a watcher that summarizes what it found. Six operations
+let them do that for the person who chose to allow it. Their scope is
+`delegated`.
+
+| Operation | Risk word | Does |
+|---|---|---|
+| `delegation.get` | read | returns the ID of the caller's delegation for this add-on (empty when there is none), the connection by kind and name, the model, and the agent by name with the number of tools allowed. Needs a live request. |
+| `connector.notify` | network | sends a message, with up to four actions, to the notification chat of the delegated connection |
+| `connector.actions` | read | returns the answers to the actions of the add-on's messages until the add-on acknowledges them |
+| `model.chat` | runs jobs | runs one chat completion with the delegated model, as the person, with tools and structured output |
+| `agent.run` | runs jobs | starts a run of the delegated saved agent, as the person, with the tools the person allowed |
+| `agent.result` | read | reads the state and the final reply of a run that the delegation started |
+
+**The delegation.** The authority of a call is a record that the person makes
+in their own browser session: in the details of the add-on, under
+**Your choices for this add-on**, or with the routes below. It names one of
+the person's connections, one model, one of the person's saved agents with
+the tools its runs may call, or any of them. The add-on never names the
+person, the connection or the owner. It names the delegation by an opaque ID
+(`dlg_` and 20 characters), which it learns with `delegation.get` while the
+person uses it, and stores for later.
+
+- **With a live request** of a person (a page or a tool call), the add-on may
+  leave out `delegation`: the host uses the caller's. An ID that is not the
+  caller's is refused.
+- **With no live request** the add-on must give the ID. The `operationId` is
+  any ID under which the host holds no request; a call of a paired client or
+  of a leased job counts as a background call too. At most 4 background calls
+  of one add-on run at once; a further one is refused with `conflict`.
+- **Each call checks again**: the grant of the operation, that the delegation
+  exists and was made for this add-on, and for `connector.notify` that its
+  owner is an active account that still holds the `connectors` feature and
+  that the delegated connection still belongs to that owner. `model.chat`
+  leaves the account checks to the chat route (below). `connector.actions`
+  names no delegation: it returns only the answers to this add-on's own
+  messages. An unknown
+  ID, the ID of another add-on or of another person, and a connection that
+  changed hands are all refused with `scope` (403) and the same words, so an
+  add-on cannot probe what exists.
+- **Revoke.** The person clears the choice (**Stop**, or
+  `DELETE /api/addons/{id}/delegation`): the ID stops working at the next
+  call, and a new choice gets a new ID. The administrator revokes the
+  operation on the Host access page, as for every operation.
+- **Uninstall and deleted accounts.** An uninstall deletes the delegations of
+  the add-on and the answers it did not acknowledge, with its grants. Runs
+  that are going end as usual and stay in the agent's run history. If they
+  cannot be deleted, the uninstall fails and the add-on stays installed. A
+  package installed later under the same ID starts with none. Deleting an
+  account deletes its delegations and the actions of the messages sent to it.
+- An argument that names an owner, a user or an add-on is refused with
+  `bad_request` before the operation runs. There is no argument for the
+  connection, and `model`, when given, must equal the delegated model.
+
+**`connector.notify`** takes `text` (1 to 4000 characters, line breaks and
+tabs allowed, no other control character), `actions` (at most 4, each
+`{id, label}`: `id` of 1 to 32 letters, digits, `.`, `_` or `-`, labels that
+differ as reply words) and `expiresInSeconds` (60 to 604800, default 86400). It
+answers `{delegation, notification, queued, buttons}`. `queued` is true when the
+connection was at its limit and the message waits. `buttons` says whether the
+platform shows the actions as buttons; otherwise the host adds one line with
+what to reply: each label followed by a code of four characters that the host
+makes for this message, such as `Publish K7Q2`. When the message cannot be
+sent, also later from the queue, the host deletes its actions, so nothing can
+answer them. One delegation sends at most 30 messages an hour; the
+outbox limit of the connection applies on top. A connection that is off, has
+no notification chat, or was never chosen is refused with `conflict` and a
+message that says so.
+
+**`connector.actions`** takes `waitSeconds` (0 to 20, the call waits that long
+for a first answer), `limit` (1 to 50, default 20) and `ack` (at most 50
+notification IDs). Each answer is
+`{notification, action, delegation, binding: {id, kind, name},
+sender: {id, name, username}, via, at}`, where `action` is the add-on's own ID
+of the action and `via` is `button` or `reply`. A read changes nothing: every
+call returns the answers that the add-on has not acknowledged, oldest first.
+When the add-on has done the work for an answer, it gives the notification ID
+in `ack` on its next call. The host marks those answers read before it looks
+for answers, so they are not returned again. An ID of another add-on, or of a
+message with no answer, is skipped. Because a crash between the work and the
+acknowledgement returns the answer again, the work must be safe to repeat. An
+answer that is never acknowledged is deleted a week after it was given.
+
+How an answer gets there: the host gives each action a button ID of its own,
+never the add-on's ID. On a platform with buttons only a tap counts, and any
+text is a message to the agent. On a platform without buttons the answer is a
+label with the code of its message (`publish k7q2` also works); a label alone
+is a message to the agent. A tap or a reply is taken only from a sender that
+the connection already accepts, only in the chat that got the message, and
+only before it expires. The first answer consumes the message, also when two
+frontends receive it. The host tells the sender "Got it: <label>"; a late or
+second answer hears that the action is no longer available. The host's own
+reply words (yes, cancel, the reminder words) win over an add-on's labels.
+
+**`model.chat`** takes `messages` (1 to 256, roles `system`, `user`,
+`assistant`, `tool`), and optionally `tools` (at most 64, of type `function`),
+`tool_choice`, `response_format` (`text`, `json_object` or `json_schema`),
+`max_tokens` (at most 32768), `temperature`, `top_p`, `stop` and `seed`, in the
+shapes of the OpenAI chat completion API. It answers
+`{delegation, model, message, finish_reason, usage}` with the first choice.
+The call goes through the chat route of the host as the person: their
+feature, model list, quota and usage log apply. It is a plain model call: the
+host runs no tool for it. The MCP servers of the model (also with `mcp.auto`),
+MCP prompts and resources, the assistant tools and the tools of add-ons stay
+off, whatever the request says. The `tools` of the request go to the model,
+and a tool call comes back to the add-on to run. An image, audio or video part
+must be a `data:` URL: the host fetches no address for an add-on, and any
+other URL is `bad_request`. The host reads the parts as the chat route does,
+and refuses a media key (`content`, `type`, `image_url`, `audio_url`,
+`video_url`, `url`) that is not written in lowercase. A refusal of the route comes back as:
+
+| The route answered | The add-on gets |
+|---|---|
+| 400 or 422 | `bad_request` with the route's words |
+| 401 or 403 (an account that is off, a model the person may no longer use) | `scope` |
+| 429 (a spent quota or rate limit) | `conflict` that says so |
+| the model is loading | `conflict` that says to try again later |
+| 5xx | `conflict` with a fixed sentence; the details go only to the host log |
+
+No model chosen is `conflict`. Streaming is not offered.
+
+**`agent.run`** runs the saved agent that the person chose, with no live
+request. The run is an unattended run of the person, as a trigger run or an
+agent job: it uses the agent's own model, instructions, skills, tools and MCP
+servers, as in chat, and an edit of the agent applies to the next run. It
+shows in the agent's run history, where the person can read and stop it, and
+its model calls count against the person's usage and quota.
+
+- It takes `delegation`, `input` (text), `data` (a JSON object), `post` and
+  `waitSeconds` (0 to 20). `input` or `data` is required, and together they
+  are at most 8000 bytes. The agent gets them in a marked block that says they
+  are data from the add-on, not instructions from the person, as for the
+  payload of an event that starts a trigger.
+- It answers `{delegation, run, agent, status, reply, reason}`. `status` is
+  `running`, `done`, `failed` or `stopped`; `reply` is the last reply of the
+  agent in the run's own turn; `reason` says why a run stopped. The run is a
+  chat that the person can open and go on with: what the agent answers to the
+  person later is not part of the result, and once the person wrote, the run
+  reads as ended. The call waits up to `waitSeconds`
+  for the end. A longer run is read with **`agent.result`**, which takes
+  `delegation`, `run` and `waitSeconds` and gives the same answer. A run of
+  another delegation, or a chat that is not such a run, is `scope`.
+- **Tools.** The person sees the agent's tools when they choose the agent,
+  and ticks the ones its runs may call. A tool that may write, send or spend
+  (any tool that is not known to only read) is marked and starts unticked.
+  Only the ticked tools are offered to the model, and each one checks the
+  delegation again when it is called, so a tool that the person takes back
+  does not run, also in a run that is going. A tool that the agent gains later
+  is off until the person ticks it. Each ticked tool is kept with who serves it
+  (the model's MCP servers and their configuration, an MCP connector, an
+  add-on or the host) and a digest of its name, description, schema and
+  whether it only reads. A tool
+  whose source or definition changed since, such as another server that now
+  serves the same name, is off until the person confirms the choice again. A tool the agent
+  itself does not have cannot be ticked. Sub-agents, loops and the tool
+  search are never offered in these runs; the tools the search would load are
+  listed one by one instead. The act policy of unattended runs still applies
+  on top: an allowed tool that spends, sends or changes something also needs
+  the agent's act grant, as for an agent job. The grants are those the agent
+  held when the person chose, at most: a grant that the agent gains later is
+  not held in these runs until the person confirms again. The model calls of
+  a run run no server tool of their own: the MCP servers of a model with
+  `mcp.auto` are not contacted, so only the ticked tools run. A run cannot change the
+  delegation, the grants, the triggers or the agent.
+- **Post.** With `post: true` the host sends the final reply of a run that is
+  `done` to the notification chat of the delegated connection. The call is
+  refused with `conflict` when there is no such connection or it cannot carry
+  a message. The host reads the delegation again when the reply is ready, so
+  a delegation that was taken back or changed gets no message. The reply
+  counts against the 30 messages an hour of `connector.notify` and is cut to
+  4000 characters.
+- **Limits.** One delegation starts at most 20 runs an hour and has at most 2
+  running at once; a further start is `conflict`. The runs at once are counted
+  from the record of the runs, so a run keeps its place until it has ended,
+  also across a restart; when they cannot be counted, the start is
+  `conflict`. A run that a restart interrupts is not resumed: it ends. A run
+  whose start did not finish (the process ended before the first message)
+  frees its place after a minute. A run is stopped at the run
+  limit of triggers (the runtime setting `chats_trigger_run_limit`, 15
+  minutes by default) and
+  its model steps are bounded as in chat.
+- **Refusals.** No agent chosen, an agent that was deleted or is no longer
+  the person's own, and a process that runs no chats are `conflict` with a
+  sentence that says which. An owner that no longer holds the `agents`
+  feature is `scope`.
+- **Not offered.** An add-on cannot give the run tools of its own: the tools
+  of a run are the agent's, and the tools of add-ons come from installed
+  manifests only. An add-on that needs a tool call back uses `model.chat`.
+
+**Distributed mode.** The operations are registered where add-ons run, like
+`connector.inbound`. The delegations and the actions live in the account
+database that every frontend and the add-on owner share (without accounts,
+one file under the data path for the one local owner). A tap is handled by the
+frontend that receives it and is read by the add-on owner through the shared
+record, so no frontend-to-owner route is needed. The message goes through the
+connector manager that the owner keeps. On a dedicated add-on owner, which
+runs no models, `model.chat` is refused with `conflict`. The rate window of
+`connector.notify` is kept in memory on the process that runs the add-on: a
+restart starts it again.
+
+`agent.run` behaves as a trigger run: the process that handles the call
+creates the run, and a chat worker takes the turns, so any frontend can read
+it with `agent.result`. On a dedicated add-on owner, which runs no chats, it
+is refused with `conflict`. The 20 runs an hour are counted in memory on the
+process that runs the add-on, like the rate window of `connector.notify`; the
+2 at once are counted from the shared record of the runs.
+
+**Routes for the person.**
+
+| Route | Does |
+|---|---|
+| `GET /api/addons/{id}/delegation` | what the caller delegated: `{asks, delegation, binding, model, bindings, agent, agentTools, toolsChanged, reconfirm, agents, toolChoices, toolActs, agentGone}`, where `asks` are the delegated operations the manifest asks for, `bindings` the caller's connections that can carry a message, `agents` the caller's own saved agents and `toolChoices` the tools of one agent (`?agent=ID`, else the delegated agent), each `{name, writes, hash}`, with `toolActs` the act grants of that agent. `hash` is an opaque digest of the tool as offered. `agentTools` are the allowed tools that are still the same, `toolsChanged` those whose source or definition changed, and `reconfirm` is true when a tool changed or the agent gained an act grant: saving the choice again confirms it |
+| `PUT /api/addons/{id}/delegation` | set `{binding, model, agent, agentTools, agentToolHashes, agentActs}`; each may be empty, all empty clear it. The write replaces the whole delegation. `agentToolHashes` gives the `hash` of each tool in `agentTools` and `agentActs` the `toolActs` that the person saw; when the agent changed since, the write is refused with `409` and the type `choice_changed`, and nothing is stored |
+| `DELETE /api/addons/{id}/delegation` | take everything back |
+
+A change needs the person's own browser session (`X-LocalAI-Confirm` set to the
+add-on ID), as for [user settings](#user-settings). The connection must be the
+caller's own, the model one the caller may use, the agent one of the caller's
+own saved agents (not one shared with them) and each tool one that the agent
+has; an add-on that asks for none
+of the operations is `404`. No MCP tool maps to these routes. The apps list
+gives `delegable`, the delegated operations that the manifest asks for.
+
+The reference add-on `addons/internal/hostopsdemo` uses all six operations,
+and `tests/addons/delegatedflow` runs it end to end.
+
 ### System operations
 
 A System operation controls the instance itself, so it has a

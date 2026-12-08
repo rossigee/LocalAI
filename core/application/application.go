@@ -31,6 +31,7 @@ import (
 	"github.com/mudler/LocalAI/core/services/addons/backendlib"
 	"github.com/mudler/LocalAI/core/services/addons/brandlayer"
 	"github.com/mudler/LocalAI/core/services/addons/catalog"
+	"github.com/mudler/LocalAI/core/services/addons/delegations"
 	"github.com/mudler/LocalAI/core/services/addons/gateway"
 	"github.com/mudler/LocalAI/core/services/addons/hostops"
 	"github.com/mudler/LocalAI/core/services/addons/hostsettings"
@@ -163,6 +164,12 @@ type Application struct {
 	addonSetup   *setupstate.Manager
 	addonManager *addons.Manager
 	addonHostOps *addonruntime.HostOps
+	// installedAddons lists the installed add-ons for the revocation of a
+	// user's access; nil reads the manager (see listInstalledAddons).
+	installedAddons func(context.Context) ([]string, error)
+	// bindingsOff switches off a user's connector bindings of an add-on;
+	// nil uses the connector service (see switchOffBindings).
+	bindingsOff func(ctx context.Context, userID, addonID string) error
 	// addonDeliveries bounds the deliveries of events to each subscriber.
 	addonDeliveries deliveryLimiter
 	// addonDeliveryRuns are the deliveries that run.
@@ -195,6 +202,12 @@ type Application struct {
 	modelSearchHost       *modelsearch.Host
 	addonUserSettings     usersettings.Store
 	addonUserSettingsErr  error
+
+	// The delegations of add-ons are built once: the routes, the host
+	// operations and the connector manager share the store.
+	addonDelegationsOnce sync.Once
+	addonDelegations     delegations.Store
+	addonDelegationsErr  error
 
 	// The pin store is built once so the routes and the retention sweep share it.
 	addonPinStoreOnce    sync.Once
@@ -1079,6 +1092,9 @@ func (a *Application) start() (startErr error) {
 		return nil
 	}
 	assistantClient.Chats = a.StudioService
+	assistantClient.AuthDB = a.AuthDB
+	assistantClient.AddonMetas = a.InstalledAddonMeta
+	assistantClient.SaveUserAddons = a.SaveUserAddons
 	// The Plugins service starts after the assistant; the tool reads it at
 	// each call. An install it queues shows in /api/operations like one
 	// from the REST API.
@@ -1329,6 +1345,9 @@ func (a *Application) startAddons() error {
 	if err != nil {
 		return err
 	}
+	if c.RequireVerifiedManualFiles {
+		m.RequireVerifiedFiles()
+	}
 	started := false
 	defer func() {
 		if !started {
@@ -1350,9 +1369,21 @@ func (a *Application) startAddons() error {
 		a.openAddonHostGrants(c.Root)
 		a.addonGrants.bind(m)
 	}
+	// Without an account database there are no users to restrict.
+	if a.authDB != nil {
+		m.SetAccessOf(auth.NewManagerAddonAccessOf(a.authDB, mode))
+	}
 	m.SetHostOps(a.applicationConfig.AddonHostOps)
 	m.SetAuthority(a.addonAuthority())
 	m.SetGrantStore(a.addonGrantStore)
+	// What people delegated to an add-on goes with its grants at uninstall.
+	if c.InstanceID == c.OwnerID {
+		if store, derr := a.AddonDelegationsStore(); derr == nil {
+			m.SetAddonRecords(store)
+		} else {
+			xlog.Warn("Add-on delegations are not removed at uninstall: the store cannot be opened", "error", derr)
+		}
+	}
 	a.openAddonCredentials(m, cat.Sources)
 	if c.InstanceID == c.OwnerID {
 		// Data recovery sits beside the manager: an upgrade of an add-on that
@@ -1410,7 +1441,7 @@ func (a *Application) startAddons() error {
 			return err
 		}
 		a.addonDataRoot = filepath.Join(c.Root, "data")
-		supervisor, err := addonruntime.NewSupervisor(addonruntime.Config{StateRoot: filepath.Join(c.Root, "runtime"), DataRoot: filepath.Join(c.Root, "data"), Limits: limits, ReadyTimeout: limits.ReadTimeout, StableHealth: limits.BackoffMax, HostOps: a.addonHostOps, Preparation: a.addonHostSettings.PreparationHint, WSL: addonWSL(c.WSLDistro)})
+		supervisor, err := addonruntime.NewSupervisor(addonruntime.Config{StateRoot: filepath.Join(c.Root, "runtime"), DataRoot: filepath.Join(c.Root, "data"), Limits: limits, ReadyTimeout: limits.ReadTimeout, StableHealth: limits.BackoffMax, HostOps: a.addonHostOps, Preparation: a.addonHostSettings.PreparationHint, WSL: addonWSL(c.WSLDistro), EgressAllowPrivate: a.applicationConfig.ChatsEgressAllowPrivate})
 		if err != nil {
 			return err
 		}

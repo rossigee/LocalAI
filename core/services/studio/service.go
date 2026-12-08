@@ -99,6 +99,13 @@ type Deps struct {
 	// run, so an owner whose permission was taken away stops running, not only
 	// stops creating. Nil: everyone may.
 	Allowed func(user *auth.User, feature string) bool
+	// AddonRunPolicy reads what the owner delegated to an add-on for its
+	// agent runs (see addonrun.go), by delegation ID. ok is false when the
+	// delegation is gone. Nil: an add-on run has no tool.
+	AddonRunPolicy func(ctx context.Context, owner, delegationID string) (AddonRunPolicy, bool, error)
+	// AddonRunLimit bounds an agent run that an add-on started, read at each
+	// run so a runtime change applies. Nil or zero: DefaultRunLimit.
+	AddonRunLimit func() time.Duration
 	// Connectors holds the MCP servers the users defined. Nil: none.
 	Connectors ConnectorTools
 	// MCPConnectors is the same service with its management calls, for the
@@ -544,6 +551,8 @@ type Service struct {
 	// refusedActs holds, for each chat of an unattended run, the first grant a
 	// refused action lacked, until the run ends and its status is set.
 	refusedActs sync.Map
+	// addonRunsState keeps why the add-on runs this process watched ended.
+	addonRunsState addonRuns
 
 	shared *sharedfolders.Service // the folders an administrator shares
 
@@ -2035,6 +2044,10 @@ func (s *Service) llmFor(a workspace.Actor) (nibharness.Model, error) {
 		Privacy: s.incognito.Level(a.ChatID),
 		// A chat a person waits on goes before work that runs on its own.
 		Priority: chatPriority(rec),
+		// An add-on run reaches only the tools the person allowed: the route
+		// adds no server tool (an mcp.auto model's MCP servers included) to
+		// any of its requests. The origin is stored with the chat, so the
+		// process that takes a turn, a chat worker too, reads it the same way.
 	}
 	m := nibharness.Model{
 		LLM: s.d.Provider.LLMWith(user, rec.Model, params), Name: rec.Model,

@@ -401,6 +401,10 @@ type ChatsConversation struct {
 	AgentID  string `json:"agent_id,omitempty"`
 	Origin   string `json:"origin,omitempty"`
 	OriginID string `json:"origin_id,omitempty"`
+	// OriginAddon is the add-on that started an agent run (origin addon,
+	// where OriginID is the delegation). Empty when the person took the
+	// delegation back.
+	OriginAddon string `json:"origin_addon,omitempty"`
 	// Assistant is true for a chat that has the LocalAI management tools.
 	Assistant bool `json:"assistant,omitempty"`
 	// ProjectID is the project the chat belongs to; PulledProjects are the
@@ -1228,12 +1232,26 @@ type ChatsUndoResponse struct {
 	Conflicts []ChatsFileConflict `json:"conflicts,omitempty"`
 }
 
-// ChatsTrashEntry is a deletion that can be undone.
-type ChatsTrashEntry struct {
+// ChatsTrashPageEntry describes one visible deletion without sizing it.
+type ChatsTrashPageEntry struct {
 	Rev   int64     `json:"rev"`
 	Title string    `json:"title"`
 	At    time.Time `json:"at"`
 	Paths []string  `json:"paths"`
+}
+
+type ChatsTrashPage struct {
+	Entries    []ChatsTrashPageEntry `json:"entries"`
+	NextCursor *int64                `json:"next_cursor"`
+}
+
+type ChatsTrashCount struct {
+	Count int64 `json:"count"`
+}
+
+// ChatsTrashEntry includes sizes for the original, unpaged response.
+type ChatsTrashEntry struct {
+	ChatsTrashPageEntry
 	// Files, Folders and Bytes say what deleting the entry for good removes.
 	Files   int   `json:"files"`
 	Folders int   `json:"folders"`
@@ -3490,12 +3508,14 @@ type ChatsWellKnownError struct {
 
 // ChatsEgressRule is one allow or deny rule of a chat's Sandbox network.
 type ChatsEgressRule struct {
-	Host  string    `json:"host"`
-	Port  int       `json:"port"`
-	Allow bool      `json:"allow"`
-	By    string    `json:"by,omitempty"`
-	Admin bool      `json:"admin,omitempty"`
-	At    time.Time `json:"at"`
+	Provider        string    `json:"provider,omitempty"`
+	DestinationDeny bool      `json:"destination_deny,omitempty"`
+	Host            string    `json:"host"`
+	Port            int       `json:"port"`
+	Allow           bool      `json:"allow"`
+	By              string    `json:"by,omitempty"`
+	Admin           bool      `json:"admin,omitempty"`
+	At              time.Time `json:"at"`
 	// AboveLimit says the ceiling no longer admits the host, so the rule
 	// does not apply until an administrator raises it.
 	AboveLimit bool `json:"above_limit,omitempty"`
@@ -3548,9 +3568,10 @@ type ChatsEgress struct {
 	// AllowedHosts is the administrator's always-allowed list (host or
 	// host:port), read only here: it applies when the effective preset is
 	// registries or all.
-	AllowedHosts []string          `json:"allowed_hosts"`
-	Rules        []ChatsEgressRule `json:"rules"`
-	Cards        []ChatsEgressCard `json:"cards"`
+	AllowedHosts        []string          `json:"allowed_hosts"`
+	AllowedDestinations []string          `json:"allowed_destinations,omitempty"`
+	Rules               []ChatsEgressRule `json:"rules"`
+	Cards               []ChatsEgressCard `json:"cards"`
 }
 
 // ChatsEgressNetwork is the network of the add-on that runs the commands, as

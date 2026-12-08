@@ -197,7 +197,6 @@
     "defaultMissing": "Votre modèle par défaut {{model}} n'est pas installé. Choisissez un modèle.",
     "empty": "Aucun modèle disponible",
     "add": "Ajouter un modèle",
-    "remove": "Retirer {{name}}",
     "clear": "Effacer"
   },
   "remoteSetup": {
@@ -220,5 +219,8 @@
   "strip": {
     "allNodes": "Tous les nœuds",
     "nodeDown": "Défaillant"
+  },
+  "library": {
+    "connect": "Connecter des applications"
   }
 }

@@ -170,7 +170,6 @@
     "defaultMissing": "Tu modelo predeterminado {{model}} no está instalado. Elige un modelo.",
     "empty": "No hay modelos disponibles",
     "add": "Añadir un modelo",
-    "remove": "Quitar {{name}}",
     "clear": "Borrar"
   },
   "starters": {
@@ -232,5 +231,8 @@
   "strip": {
     "allNodes": "Todos los nodos",
     "nodeDown": "No disponible"
+  },
+  "library": {
+    "connect": "Conectar aplicaciones"
   }
 }

@@ -701,7 +701,10 @@
     "trashCount_other": "{{count}} elementi nel Cestino"
   },
   "trash": {
-    "empty": "Il cestino è vuoto.",
+    "loadMore": "Carica altri",
+    "previewFailed": "Impossibile caricare l’anteprima dell’eliminazione.",
+    "empty": "Nessun elemento da ripristinare.",
+    "nothingToPurge": "Nessun elemento da eliminare definitivamente.",
     "restore": "Ripristina",
     "emptyAll": "Svuota il cestino",
     "purge": "Elimina definitivamente",

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mudler/LocalAI/core/services/notify"
+	"github.com/mudler/LocalAI/core/services/studio/connectors"
 	"github.com/mudler/LocalAI/core/services/studio/triggers"
 	"github.com/mudler/LocalAI/pkg/addons/contract"
 )
@@ -308,8 +309,20 @@ func (h *Triggers) poll(ctx context.Context, src *polledSource, cursor string) (
 	} else if err != nil {
 		return none, err
 	}
-	if !h.addonAllowed(ctx, src.owner, src.addon) {
+	if h.o.AddonAccess != nil {
+		allowed, err := h.o.AddonAccess(ctx, src.owner)
+		if err != nil {
+			return none, err
+		}
+		if !allowed[src.addon] {
+			return none, &triggers.SkipError{Reason: "the owner may not use the add-on"}
+		}
+	}
+	switch err := h.addonAccess(ctx, src.owner, src.addon); {
+	case errors.Is(err, connectors.ErrForbidden):
 		return none, &triggers.SkipError{Reason: "the owner may not use the add-on"}
+	case err != nil:
+		return none, err // unavailable: nothing is asked, and the poll is tried again
 	}
 	// A resource chosen at the start can stop being the owner's (a share
 	// ends): it is checked at each poll, so that its events stop with it.

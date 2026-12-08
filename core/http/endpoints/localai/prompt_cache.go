@@ -93,8 +93,8 @@ func PromptCacheClearEndpoint(app *application.Application) echo.HandlerFunc {
 func PromptCacheClearMineEndpoint(app *application.Application) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		namespaces := []string{middleware.PromptCacheNamespace(c)}
-		if u := auth.GetUser(c); u != nil && u.ID != "" {
-			namespaces = auth.UserPromptCacheNamespaces(app.AuthDB(), u.ID)
+		if uid := auth.EffectiveUserID(c); uid != "" {
+			namespaces = auth.UserPromptCacheNamespaces(app.AuthDB(), uid)
 		}
 		res, err := app.PromptCacheNodes().Purge(c.Request().Context(), promptcachesvc.NamespaceScope(namespaces...))
 		if err != nil && !errors.Is(err, promptcachesvc.ErrNoScope) {

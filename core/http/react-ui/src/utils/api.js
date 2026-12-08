@@ -421,7 +421,9 @@ export const filesApi = {
   mkdir: (path) => postJSON(API_CONFIG.endpoints.filesFolders, { path }),
   move: (from, to) => postJSON(API_CONFIG.endpoints.filesMove, { from, to }),
   remove: (path) => fetchJSON(API_CONFIG.endpoints.files + q({ path }), { method: 'DELETE' }),
-  trash: () => fetchJSON(API_CONFIG.endpoints.filesTrash),
+  trashCount: () => fetchJSON(`${API_CONFIG.endpoints.filesTrash}/count`),
+  trashEntries: (before) => fetchJSON(`${API_CONFIG.endpoints.filesTrash}/entries` + q({ before, limit: 50 })),
+  trashPreview: (rev) => fetchJSON(`${API_CONFIG.endpoints.filesTrash}/preview` + q({ rev })),
   // Deletes for good: everything in the Trash, or the one entry of a revision.
   // Neither can be undone. Both answer { files, folders, bytes }.
   emptyTrash: () => fetchJSON(API_CONFIG.endpoints.filesTrash, { method: 'DELETE' }),
@@ -430,7 +432,7 @@ export const filesApi = {
   // Answers { dest, rev, files, folders, bytes, skipped, skipped_count, conflicts }.
   extract: (path, dest) => postJSON(API_CONFIG.endpoints.filesExtract, dest ? { path, dest } : { path }),
   undo: (rev, skipConflicts = false) => postJSON(API_CONFIG.endpoints.filesUndo, { rev, skip_conflicts: skipConflicts }),
-  history: (path = '/') => fetchJSON(API_CONFIG.endpoints.filesHistory + q({ path })),
+  history: (path = '/', limit) => fetchJSON(API_CONFIG.endpoints.filesHistory + q({ path, limit })),
   search: (query, path = '/') => fetchJSON(API_CONFIG.endpoints.filesSearch + q({ q: query, path })),
 }
 
@@ -594,10 +596,15 @@ export const chatHostExecApi = {
 
 // The network of a chat's isolated commands: its preset, rules and cards, for
 // the chat's owner; the settings and the audit, for administrators.
+const destinationDenialPath = (chat, host, port, provider) =>
+  `/api/chats/${enc2(chat)}/egress/destination-denials/${enc2(host)}/${enc2(String(port))}?provider=${enc2(provider)}`
+
 export const chatEgressApi = {
   get: (chat) => fetchJSON(`/api/chats/${enc2(chat)}/egress`),
   draft: (model, agentId) => fetchJSON(`/api/chats/draft/egress${draftQuery(model, agentId)}`),
   setPreset: (chat, preset) => fetchJSON(`/api/chats/${enc2(chat)}/egress`, { method: 'PUT', body: JSON.stringify({ preset }) }),
+  denyDestination: (chat, host, port, provider) => fetchJSON(destinationDenialPath(chat, host, port, provider), { method: 'PUT' }),
+  removeDestinationDenial: (chat, host, port, provider) => fetchJSON(destinationDenialPath(chat, host, port, provider), { method: 'DELETE' }),
   deleteRule: (chat, host, port) => fetchJSON(`/api/chats/${enc2(chat)}/egress/rules/${enc2(host)}/${enc2(String(port))}`, { method: 'DELETE' }),
   consent: (chat, id, decision) => fetchJSON(`/api/chats/${enc2(chat)}/egress/consent`, { method: 'POST', body: JSON.stringify({ id, decision }) }),
   admin: () => fetchJSON('/api/chats/admin/egress'),
@@ -1350,6 +1357,11 @@ export const adminUsersApi = {
     method: 'PUT', body: JSON.stringify({ enabled }), headers: { 'Content-Type': 'application/json' },
   }),
   setModels: (id, allowlist) => fetchJSON(`/api/auth/admin/users/${encodeURIComponent(id)}/models`, {
+    method: 'PUT', body: JSON.stringify(allowlist), headers: { 'Content-Type': 'application/json' },
+  }),
+  // The answer may carry `warning`: the access is saved, but taking away what
+  // it removed did not finish.
+  setAddons: (id, allowlist) => fetchJSON(`/api/auth/admin/users/${encodeURIComponent(id)}/addons`, {
     method: 'PUT', body: JSON.stringify(allowlist), headers: { 'Content-Type': 'application/json' },
   }),
   getQuotas: (id) => fetchJSON(`/api/auth/admin/users/${encodeURIComponent(id)}/quotas`),

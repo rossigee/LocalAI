@@ -17,11 +17,10 @@ import (
 
 // searchUser is the person a search runs for: the signed-in user, or empty when
 // authentication is off.
+// searchUser is the owner key for the caller's saved searches. Admins may
+// pass user_id to act as another user (auth.EffectiveUserID).
 func searchUser(c echo.Context) string {
-	if u := auth.GetUser(c); u != nil {
-		return u.ID
-	}
-	return ""
+	return auth.EffectiveUserID(c)
 }
 
 // parseSourceFilters reads the filters.<source>.<id>=value parameters.

@@ -1432,5 +1432,62 @@
   "setupPage": {
     "bar": "This is the setup page of this {{appName}} server. You can leave it and finish later.",
     "skip": "Skip for now"
+  },
+  "delegation": {
+    "title": "Your choices for this add-on",
+    "intro": "This add-on asks to act for you when you are not using it. Choose what it may use. It sees only the names, and you can stop it at any time.",
+    "connection": "Connection it may message you on",
+    "model": "Model it may run for you",
+    "none": "None",
+    "noConnections": "You have no connections yet. Add one in Chats > Connections.",
+    "modelNote": "Its calls count against your usage and quota.",
+    "agent": "Agent it may run for you",
+    "agentTools": "Tools it may use in these runs",
+    "agentToolsNote": "Only the tools you tick run. Tools that only read start ticked; a tool that may write, send or spend stays off until you tick it. A tool you add to the agent later stays off until you tick it here.",
+    "toolWrites": "may write or act",
+    "noTools": "This agent has no tools.",
+    "noAgents": "You have no saved agents yet. Create one in Agents.",
+    "agentGone": "The agent you chose no longer exists, so its runs are refused. Choose another or none.",
+    "reconfirm": "Something changed since you chose: the agent's tools or what it is allowed to do. Its runs keep only what you confirmed. Check the tools and save again.",
+    "toolsChanged": "These tools changed and are off now:",
+    "stale": "The agent changed while this page was open: its tools or what it is allowed to do. Nothing was saved. Review the tools and save again.",
+    "agentNote": "It runs as you, with the agent's own model and instructions. Its runs count against your usage and quota and show in the agent's run history, where you can stop them.",
+    "save": "Save",
+    "stop": "Stop",
+    "saved": "Saved.",
+    "loadFailed": "Could not load your choices.",
+    "saveFailed": "Could not save your choices.",
+    "ownSession": "Open this page in your own browser session to change your choices.",
+    "note": {
+      "off": "This connection is off: messages wait until you turn it on.",
+      "noChat": "This connection has no chat for notifications yet: set one before the add-on can message you."
+    }
+  },
+  "blocked": {
+    "label": "Shared with you in add-ons you cannot use",
+    "shared_one": "{{owner}} shared {{count}} item with you.",
+    "shared_other": "{{owner}} shared {{count}} items with you.",
+    "someone": "Someone",
+    "fix": "You do not have access to this add-on; ask an administrator."
+  },
+  "manual": {
+    "title": "Publisher unverified",
+    "question": "There is no verified transparency entry. Allow only this file?",
+    "metadata": "File-supplied ID and version",
+    "expires": "Review expires",
+    "required": "required",
+    "optional": "optional",
+    "hosts": "Requested credential hosts",
+    "approve": "Approve these permissions",
+    "install": "Confirm install",
+    "cancel": "Cancel",
+    "allow": "Allow this file once",
+    "installed": "File already installed.",
+    "cancelled": "Review cancelled.",
+    "missing": "This review outcome is no longer available. Check installed add-ons before taking any action.",
+    "unknown": "The outcome is not confirmed. Read the review status; do not resubmit.",
+    "stale": "This review is no longer valid. Review the file again.",
+    "strict": "Deployment policy requires a verified publisher.",
+    "refused": "This file could not be verified."
   }
 }

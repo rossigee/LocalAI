@@ -20,6 +20,7 @@ import (
 	"github.com/mudler/LocalAI/core/http/auth"
 	mcpTools "github.com/mudler/LocalAI/core/http/endpoints/mcp"
 	"github.com/mudler/LocalAI/core/services/addons"
+	"github.com/mudler/LocalAI/core/services/addons/apps"
 	"github.com/mudler/LocalAI/core/services/addons/artifacts"
 	"github.com/mudler/LocalAI/core/services/addons/backendlib"
 	"github.com/mudler/LocalAI/core/services/addons/gateway"
@@ -50,15 +51,35 @@ func (a *Application) AddonToolProvider() *mcpTools.AddonToolProvider {
 	if a.addonGateway == nil {
 		return nil
 	}
-	p := mcpTools.NewAddonToolProvider(addontools.NewToolAdapter(a.addonGateway).WithToolLimit(a.addonToolLimit), a.AddonOwnershipMode())
-	if db := a.AuthDB(); db != nil {
-		has := addonFeatureCheck(db)
-		authority := a.addonAuthority()
-		p = p.WithHidden(func(actor contract.Actor) map[string]bool {
-			return addonsWithoutFeature(authority, a.installedAddonIDs(), has, actor)
-		})
+	return mcpTools.NewAddonToolProvider(addontools.NewToolAdapter(a.addonToolBackend()).WithToolLimit(a.addonToolLimit), a.AddonOwnershipMode())
+}
+
+// Keep dispatch, selection and confirmation on the gateway. Only discovery
+// is narrowed: admin visibility of an installed app is not access to its tools.
+type addonToolBackend struct {
+	*gateway.Gateway
+	discovery gateway.Discovery
+}
+
+func (a *Application) addonToolBackend() addonToolBackend {
+	return addonToolBackend{a.addonGateway, a.addonDiscovery()}
+}
+
+func (b addonToolBackend) Apps(ctx context.Context, actor contract.Actor) (apps.List, error) {
+	if b.discovery == nil {
+		return apps.List{}, gateway.ErrUnavailable
 	}
-	return p
+	list, err := b.discovery.Apps(ctx, actor)
+	if err != nil {
+		return apps.List{}, err
+	}
+	var visible []apps.App
+	for _, app := range list.Apps {
+		if list.ToolAccess[app.ID] {
+			visible = append(visible, app)
+		}
+	}
+	return apps.List{Apps: visible}, nil
 }
 
 // AddonHostOps is the host operation channel of the add-on supervisor, or nil
@@ -353,16 +374,23 @@ type addonStatus interface {
 	Status(ctx context.Context, id string) (addons.Status, error)
 }
 
-// addonCreateAuthority lets an actor create a resource only for an addon that
-// is installed and enabled on the owner, with no lifecycle change in flight.
-// A manager that cannot answer is unavailable, never a grant.
-func addonCreateAuthority(status addonStatus, revalidate func(context.Context, contract.Actor) error) func(context.Context, contract.Actor, string) error {
+// addonCreateAuthority lets an actor create a resource only for an addon the
+// actor may use (access, nil for everyone) that is installed and enabled on the
+// owner, with no lifecycle change in flight. The access check comes first, so a
+// refused add-on answers like one that is not there. A manager or a check that
+// cannot answer is unavailable, never a grant.
+func addonCreateAuthority(status addonStatus, revalidate func(context.Context, contract.Actor) error, access auth.AddonAccess) func(context.Context, contract.Actor, string) error {
 	return func(ctx context.Context, actor contract.Actor, addonID string) error {
 		if status == nil || revalidate == nil {
 			return gateway.ErrForbidden
 		}
 		if err := revalidate(ctx, actor); err != nil {
 			return err
+		}
+		if access != nil {
+			if err := access(ctx, actor, addonID); err != nil {
+				return gateway.ClassifyCheck(err)
+			}
 		}
 		s, err := status.Status(ctx, addonID)
 		if err != nil {
@@ -440,6 +468,16 @@ func (a *Application) startAddonGateway() error {
 		go a.runLibraryRefresh(a.applicationConfig.Context)
 		go a.runModelsProbe(a.applicationConfig.Context)
 		return nil
+	}
+	g.AllowAppTools = addonToolPolicy(a.addonAuthority(), account)
+	// The per-user add-on check runs here, on the owner, for the calls of
+	// every frontend: a frontend forwards and never asks it.
+	access := auth.NewAddonAccess(a.authDB, mode)
+	g.Access = access
+	// A change of a user's add-ons, saved on any frontend, stops the user's
+	// work here, where it runs. Only named accounts have such a list.
+	if a.authDB != nil && mode == auth.AddonModeNamedUser {
+		g.AccessRevoker = addonAccessRevoker{db: a.authDB, stop: a.stopUserAddon}
 	}
 	g.HostSettings = a.addonHostSettings
 	g.Credentials = credentialSource{a}
@@ -526,7 +564,8 @@ func (a *Application) startAddonGateway() error {
 	p := policy.New(store, policy.Options{
 		Revalidate:      g.Revalidate,
 		Account:         account,
-		CreateAuthority: addonCreateAuthority(a.addonManager, g.Revalidate),
+		CreateAuthority: addonCreateAuthority(a.addonManager, g.Revalidate, access),
+		Access:          access,
 		Proposals:       broker,
 	})
 	broker.Attach(p)
@@ -596,7 +635,13 @@ func (a *Application) startAddonGateway() error {
 		return errors.Join(e, addons.ErrRecoveryRequired)
 	}
 	resourceOpts := resources.Options{Policy: p, Broker: broker, Users: auth.NewAddonUsers(a.authDB), Selections: selections, BackingConfirmed: confirmed, Limits: contract.DefaultLimits()}
+	if a.authDB != nil {
+		resourceOpts.Access = func(ctx context.Context, userID, addonID string) error {
+			return auth.AddonAllowedUser(ctx, a.authDB, userID, addonID)
+		}
+	}
 	if a.addonManager != nil {
+		g.BlockedShares = addonBlockedShares(p.RefusedShares, a.addonManager.EnabledApps, auth.NewAddonUsers(a.authDB).Lookup)
 		resourceOpts.Runtime, resourceOpts.Capabilities, resourceOpts.Tools = a.addonManager, a.addonManager, a.addonManager
 	}
 	manage := resources.New(resourceOpts)
@@ -652,6 +697,7 @@ func (a *Application) startAddonGateway() error {
 			Policy:  p,
 			Runtime: a.addonManager,
 			Addon:   artifactAddonState(a.addonManager),
+			Access:  access,
 			Limits:  artifacts.DefaultLimits().WithExpiry(cfg.ArtifactExpiry),
 		})
 		if e != nil {
@@ -751,11 +797,7 @@ func (a *Application) StudioAddonTools() studio.AddonTools {
 	if a.addonGateway == nil {
 		return nil
 	}
-	var has func(userID, feature string) bool
-	if db := a.AuthDB(); db != nil {
-		has = addonFeatureCheck(db)
-	}
-	return &studioAddons{gw: a.addonGateway, adapter: addontools.NewChatToolAdapter(a.addonGateway).WithConnectionNames(a.chatConnectionName).WithToolLimit(a.addonToolLimit), mode: a.AddonOwnershipMode(), hostOps: a.addonAuthority(), ids: a.installedAddonIDs, has: has, startFailure: a.addonStartFailure}
+	return &studioAddons{gw: a.addonGateway, adapter: addontools.NewChatToolAdapter(a.addonToolBackend()).WithConnectionNames(a.chatConnectionName).WithToolLimit(a.addonToolLimit), mode: a.AddonOwnershipMode(), hostOps: a.addonAuthority(), startFailure: a.addonStartFailure}
 }
 
 // addonToolLimit is the cap on add-on tools one chat is offered now
@@ -960,10 +1002,6 @@ type studioAddons struct {
 	// hostOps says which host operations an add-on may call. An add-on that may
 	// call the workspace operations needs the Files workspace.
 	hostOps hostops.Authority
-	// ids lists the installed add-ons, for the rules that name add-ons.
-	ids func() []string
-	// has answers whether a user holds a host feature. Nil offers every tool.
-	has func(userID, feature string) bool
 	// startFailure says why an enabled add-on did not start, when the owner of
 	// this process knows a reason for people (see Manager.StartFailure). Nil
 	// or "" says nothing.
@@ -982,7 +1020,11 @@ func (s *studioAddons) mayUse(ctx context.Context, db *gorm.DB, user, addonID st
 			return false
 		}
 	}
-	return !addonsWithoutFeature(s.hostOps, []string{addonID}, s.has, actor)[addonID]
+	if s.adapter == nil {
+		return false
+	}
+	list, err := s.adapter.Listings(ctx, actor)
+	return err == nil && slices.ContainsFunc(list, func(app addontools.AddonListing) bool { return app.AddonID == addonID })
 }
 
 // hostOpFeatures maps the prefix of a host operation to the feature the host
@@ -990,23 +1032,39 @@ func (s *studioAddons) mayUse(ctx context.Context, db *gorm.DB, user, addonID st
 // does nothing for a person without the feature, so its tools are not offered.
 var hostOpFeatures = map[string]string{"finetune.": auth.FeatureFineTuning, "quantize.": auth.FeatureQuantization}
 
-// addonsWithoutFeature names the add-ons whose host operations need a feature
-// the actor does not hold. Local-owner mode has no accounts and hides none.
-func addonsWithoutFeature(authority hostops.Authority, ids []string, has func(userID, feature string) bool, actor contract.Actor) map[string]bool {
-	if has == nil || actor.Mode == auth.AddonModeLocalOwner || authority == nil {
-		return nil
-	}
-	denied := map[string]bool{}
-	for _, addon := range ids {
-		for _, p := range heldOperations(authority, addon) {
-			for family, f := range hostOpFeatures {
-				if strings.HasPrefix(p, family) && !has(actor.UserID, f) {
-					denied[addon] = true
-				}
+// addonToolPolicy runs only on the owner, after actor revalidation. Use the
+// credential-aware account check: a permission-store outage is not a denial.
+func addonToolPolicy(authority hostops.Authority, account func(context.Context, contract.Actor, string) error) func(context.Context, contract.Actor, string) (bool, error) {
+	return func(ctx context.Context, actor contract.Actor, id string) (bool, error) {
+		if actor.Mode == auth.AddonModeLocalOwner {
+			return true, nil
+		}
+		if actor.Mode != auth.AddonModeNamedUser || actor.UserID == "" {
+			return false, nil
+		}
+		if account == nil || authority == nil {
+			return false, gateway.ErrUnavailable
+		}
+		operations := heldOperations(authority, id)
+		// A broken grant store returns an empty snapshot to its boolean callers.
+		// Do not mistake that for an app that needs no feature.
+		if grants, ok := authority.(failClosed); ok && grants.broken() {
+			return false, gateway.ErrUnavailable
+		}
+		for family, feature := range hostOpFeatures {
+			if !slices.ContainsFunc(operations, func(op string) bool { return strings.HasPrefix(op, family) }) {
+				continue
+			}
+			switch gateway.ClassifyCheck(account(ctx, actor, feature)) {
+			case nil:
+			case gateway.ErrForbidden:
+				return false, nil
+			default:
+				return false, gateway.ErrUnavailable
 			}
 		}
+		return true, nil
 	}
-	return denied
 }
 
 // heldOperations lists the operation prefixes and names an add-on holds now.
@@ -1018,27 +1076,6 @@ func heldOperations(authority hostops.Authority, addonID string) []string {
 	return append(slices.Clone(set.Prefixes), set.Operations...)
 }
 
-// filterByFeature drops the tools of the add-ons whose host operations need a
-// feature the actor does not hold, so a model is not offered a tool that can
-// only answer "no permission". Local-owner mode has no accounts and keeps all.
-func filterByFeature(tools []studio.AddonTool, hostOps hostops.Authority, has func(userID, feature string) bool, actor contract.Actor) []studio.AddonTool {
-	ids := make([]string, 0, len(tools))
-	for _, t := range tools {
-		ids = append(ids, t.AddonID)
-	}
-	denied := addonsWithoutFeature(hostOps, ids, has, actor)
-	if len(denied) == 0 {
-		return tools
-	}
-	out := make([]studio.AddonTool, 0, len(tools))
-	for _, t := range tools {
-		if !denied[t.AddonID] {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
 // addonStartFailure is why an enabled add-on of the owner in this process did
 // not start, when there is a reason for people. A frontend has no owner here
 // and says nothing.
@@ -1047,14 +1084,6 @@ func (a *Application) addonStartFailure(id string) string {
 		return ""
 	}
 	return a.addonManager.StartFailure(id)
-}
-
-// installed lists the installed add-ons, or none when no list is wired.
-func (s *studioAddons) installed() []string {
-	if s.ids == nil {
-		return nil
-	}
-	return s.ids()
 }
 
 // needsWorkspace says whether the add-on works on the files of the user.
@@ -1126,7 +1155,7 @@ func (s *studioAddons) Network(ctx context.Context, user, addonID string) (studi
 	if err != nil || !ok {
 		return studio.AddonNetwork{}, false
 	}
-	return studio.AddonNetwork{Title: v.Title, Presets: v.Presets}, true
+	return studio.AddonNetwork{ExactDestinations: v.ExactDestinations, Title: v.Title, Presets: v.Presets}, true
 }
 
 func (s *studioAddons) actor(user string) (contract.Actor, error) {
@@ -1158,12 +1187,7 @@ func (s *studioAddons) ToolsScoped(ctx context.Context, user string, excluded fu
 	if err != nil {
 		return nil, nil, nil
 	}
-	denied := addonsWithoutFeature(s.hostOps, s.installed(), s.has, actor)
-	skip := func(id string) bool { return denied[id] || (excluded != nil && excluded(id)) }
-	if len(denied) == 0 && excluded == nil {
-		skip = nil
-	}
-	defs, report, err := s.adapter.DiscoverWithReport(ctx, actor, skip)
+	defs, report, err := s.adapter.DiscoverWithReport(ctx, actor, excluded)
 	if errors.Is(err, gateway.ErrForbidden) {
 		// A user without the add-ons feature has no add-on tools. The chat
 		// and its tools panel still work.
@@ -1181,7 +1205,6 @@ func (s *studioAddons) ToolsScoped(ctx context.Context, user string, excluded fu
 		out = append(out, studio.AddonTool{Name: d.Name, AddonID: d.AddonID, Description: d.Description, Schema: raw, Action: d.Kind != contract.ToolKindRead,
 			Shadows: d.Shadows, Execution: d.Execution, InstalledAt: d.InstalledAt, Permission: d.Permission, Credentialed: d.Credentialed, OwnerData: d.OwnerData, ApprovalOverridable: d.ApprovalOverridable, Tool: d.Tool, ResourceScoped: d.ResourceScoped, Deferred: d.Deferred, Effects: d.Effects, ChatFiles: d.ChatFiles})
 	}
-	out = filterByFeature(out, s.hostOps, s.has, actor)
 	if !report.Truncated() {
 		return out, nil, nil
 	}
@@ -1207,12 +1230,8 @@ func (s *studioAddons) AddonSkills(ctx context.Context, user string) ([]studio.A
 	if err != nil {
 		return nil, err
 	}
-	denied := addonsWithoutFeature(s.hostOps, s.installed(), s.has, actor)
 	out := make([]studio.AddonSkillSet, 0, len(list))
 	for _, a := range list {
-		if denied[a.AddonID] {
-			continue
-		}
 		out = append(out, studio.AddonSkillSet{AddonID: a.AddonID, Title: a.Title, InstalledAt: a.InstalledAt, Skills: contract.SkillNames(a.Skills), Isolated: a.Isolated,
 			Shadows: contract.ShadowedSkills(a.Skills), Slots: a.Slots, Running: a.Running})
 	}
@@ -1234,12 +1253,8 @@ func (s *studioAddons) AddonContextFiles(ctx context.Context, user string) ([]st
 	if err != nil {
 		return nil, err
 	}
-	denied := addonsWithoutFeature(s.hostOps, s.installed(), s.has, actor)
 	out := make([]studio.AddonContextSet, 0, len(list))
 	for _, a := range list {
-		if denied[a.AddonID] {
-			continue
-		}
 		out = append(out, studio.AddonContextSet{AddonID: a.AddonID, Files: a.Files, Running: a.Running})
 	}
 	return out, nil
@@ -1260,12 +1275,8 @@ func (s *studioAddons) AddonProviders(ctx context.Context, user string) ([]studi
 	if err != nil {
 		return nil, err
 	}
-	denied := addonsWithoutFeature(s.hostOps, s.installed(), s.has, actor)
 	out := make([]studio.AddonProviderSet, 0, len(list))
 	for _, a := range list {
-		if denied[a.AddonID] {
-			continue
-		}
 		out = append(out, studio.AddonProviderSet{AddonID: a.AddonID, Title: a.Title, Description: a.Description, Provides: a.Provides, ModelSearch: a.ModelSearch, Running: a.Running})
 	}
 	return out, nil
@@ -1355,12 +1366,8 @@ func (s *studioAddons) AddonShadowers(ctx context.Context, user string) ([]studi
 	if err != nil {
 		return nil, err
 	}
-	denied := addonsWithoutFeature(s.hostOps, s.installed(), s.has, actor)
 	out := make([]studio.AddonShadower, 0, len(list))
 	for _, a := range list {
-		if denied[a.AddonID] {
-			continue
-		}
 		out = append(out, studio.AddonShadower{AddonID: a.AddonID, Title: a.Title, InstalledAt: a.InstalledAt, Tools: a.Tools, Running: a.Running})
 	}
 	return out, nil
@@ -1639,6 +1646,9 @@ func (c credentialSource) answer(addonID string, grant studio.CredentialGrant, e
 		}
 	}
 	switch {
+	case errors.Is(err, connectors.ErrForbidden):
+		// The answer of an unknown add-on.
+		return gateway.CredentialGrant{}, gateway.ErrForbidden
 	case err == nil:
 		return gateway.CredentialGrant{Credential: grant.Secret, ResourceKey: grant.Resource.Key, ResourceID: grant.Resource.ID, WriteMode: grant.WriteMode,
 			GrantedScopes: grant.Scopes, Version: grant.Version, BindingID: grant.BindingID, BindingName: grant.BindingName, Hold: sharedHold(grant.Hold)}, nil

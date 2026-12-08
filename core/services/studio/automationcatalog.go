@@ -46,13 +46,16 @@ var ErrAddonUnavailable = errors.New("studio: the add-on did not answer")
 func (h *Triggers) AutomationCatalog(ctx context.Context, user string) (AutomationCatalog, error) {
 	var out AutomationCatalog
 	if h.o.Catalog != nil {
-		srcs, err := h.o.Catalog(ctx)
+		srcs, err := h.catalogFor(ctx, user)
 		if err != nil {
 			return out, err
 		}
 		for _, s := range srcs {
-			if h.addonAllowed(ctx, user, s.ID) {
+			switch err := h.addonAccess(ctx, user, s.ID); {
+			case err == nil:
 				out.Sources = append(out.Sources, h.withResources(ctx, user, h.withConnections(ctx, user, s)))
+			case !errors.Is(err, connectors.ErrForbidden):
+				return AutomationCatalog{}, err
 			}
 		}
 	}
@@ -64,9 +67,31 @@ func (h *Triggers) AutomationCatalog(ctx context.Context, user string) (Automati
 	return out, nil
 }
 
-// addonAllowed says whether user may use the add-on.
-func (h *Triggers) addonAllowed(ctx context.Context, user, addonID string) bool {
-	return h.o.AddonAllowed == nil || h.o.AddonAllowed(ctx, user, addonID)
+// The scheduler needs the complete declaration set to group polls and retain
+// cursors. Only principal-scoped consumers intersect declarations with access.
+func (h *Triggers) catalogFor(ctx context.Context, user string) ([]CatalogSource, error) {
+	sources, err := h.o.Catalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return permittedSources(ctx, user, h.o.AddonAccess, sources, func(s CatalogSource) string { return s.ID })
+}
+
+func permittedSources[T any](ctx context.Context, user string, access func(context.Context, string) (map[string]bool, error), sources []T, id func(T) string) ([]T, error) {
+	if len(sources) == 0 || access == nil {
+		return sources, nil
+	}
+	allowed, err := access(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	var out []T
+	for _, s := range sources {
+		if allowed[id(s)] {
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 
 // withConnections lists the person's connections of the add-on as the values
@@ -210,13 +235,20 @@ func (h *Triggers) catalogEvent(ctx context.Context, user, addonID, typ string) 
 	if h.o.Catalog == nil {
 		return none, false, false, nil
 	}
-	srcs, err := h.o.Catalog(ctx)
+	srcs, err := h.catalogFor(ctx, user)
 	if err != nil {
 		return none, false, false, err
 	}
 	i := slices.IndexFunc(srcs, func(s CatalogSource) bool { return s.ID == addonID })
-	if i < 0 || !h.addonAllowed(ctx, user, addonID) {
+	if i < 0 {
 		return none, false, false, nil
+	}
+	// A refused add-on is answered as one that is not installed.
+	switch err := h.addonAccess(ctx, user, addonID); {
+	case errors.Is(err, connectors.ErrForbidden):
+		return none, false, false, nil
+	case err != nil:
+		return none, false, false, err
 	}
 	d, ok := contract.Capabilities{Events: srcs[i].Events}.FindEvent(typ)
 	return d, true, ok, nil

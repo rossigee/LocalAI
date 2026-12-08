@@ -212,7 +212,6 @@
     "useTyped": "使用 \"{{name}}\"",
     "empty": "没有可用模型",
     "add": "添加模型",
-    "remove": "移除 {{name}}",
     "clear": "清除"
   },
   "slash": {
@@ -335,7 +334,8 @@
     "setupSkip": "暂时跳过"
   },
   "library": {
-    "label": "资源库"
+    "label": "资源库",
+    "connect": "连接应用"
   },
   "remoteSetup": {
     "where": {

@@ -701,7 +701,10 @@
     "trashCount_other": "{{count}} Elemente im Papierkorb"
   },
   "trash": {
-    "empty": "Der Papierkorb ist leer.",
+    "loadMore": "Mehr laden",
+    "previewFailed": "Die Löschvorschau konnte nicht geladen werden.",
+    "empty": "Keine Elemente zum Wiederherstellen.",
+    "nothingToPurge": "Keine Elemente zum endgültigen Löschen.",
     "restore": "Wiederherstellen",
     "emptyAll": "Papierkorb leeren",
     "purge": "Endgültig löschen",

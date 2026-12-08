@@ -1432,5 +1432,62 @@
   "setupPage": {
     "bar": "Dies ist die Einrichtungsseite dieses {{appName}}-Servers. Sie können sie verlassen und später fertigstellen.",
     "skip": "Vorerst überspringen"
+  },
+  "delegation": {
+    "title": "Deine Auswahl für dieses Add-on",
+    "intro": "Dieses Add-on möchte für dich handeln, wenn du es nicht benutzt. Wähle, was es nutzen darf. Es sieht nur die Namen, und du kannst es jederzeit stoppen.",
+    "connection": "Verbindung, über die es dir schreiben darf",
+    "model": "Modell, das es für dich ausführen darf",
+    "none": "Keine",
+    "noConnections": "Du hast noch keine Verbindungen. Füge eine unter Chats > Verbindungen hinzu.",
+    "modelNote": "Seine Aufrufe zählen zu deiner Nutzung und deinem Kontingent.",
+    "agent": "Agent, den es für dich ausführen darf",
+    "agentTools": "Werkzeuge, die es bei diesen Läufen nutzen darf",
+    "agentToolsNote": "Nur die angehakten Werkzeuge laufen. Werkzeuge, die nur lesen, sind vorab angehakt; ein Werkzeug, das schreiben, senden oder Geld ausgeben kann, bleibt aus, bis du es anhakst. Ein Werkzeug, das der Agent später bekommt, bleibt aus, bis du es hier anhakst.",
+    "toolWrites": "kann schreiben oder handeln",
+    "noTools": "Dieser Agent hat keine Werkzeuge.",
+    "noAgents": "Du hast noch keine gespeicherten Agenten. Lege einen unter Agenten an.",
+    "agentGone": "Der gewählte Agent existiert nicht mehr, daher werden seine Läufe abgelehnt. Wähle einen anderen oder keinen.",
+    "reconfirm": "Seit deiner Wahl hat sich etwas geändert: die Werkzeuge des Agenten oder was er tun darf. Seine Läufe behalten nur, was du bestätigt hast. Prüfe die Werkzeuge und speichere erneut.",
+    "toolsChanged": "Diese Werkzeuge haben sich geändert und sind jetzt aus:",
+    "stale": "Der Agent hat sich geändert, während diese Seite offen war: seine Werkzeuge oder was er tun darf. Nichts wurde gespeichert. Prüfe die Werkzeuge und speichere erneut.",
+    "agentNote": "Er läuft als du, mit dem Modell und den Anweisungen des Agenten. Die Läufe zählen gegen deine Nutzung und dein Kontingent und erscheinen im Verlauf des Agenten, wo du sie stoppen kannst.",
+    "save": "Speichern",
+    "stop": "Stoppen",
+    "saved": "Gespeichert.",
+    "loadFailed": "Deine Auswahl konnte nicht geladen werden.",
+    "saveFailed": "Deine Auswahl konnte nicht gespeichert werden.",
+    "ownSession": "Öffne diese Seite in deiner eigenen Browsersitzung, um deine Auswahl zu ändern.",
+    "note": {
+      "off": "Diese Verbindung ist aus: Nachrichten warten, bis du sie einschaltest.",
+      "noChat": "Diese Verbindung hat noch keinen Chat für Benachrichtigungen: lege einen fest, bevor das Add-on dir schreiben kann."
+    }
+  },
+  "blocked": {
+    "label": "Mit dir in Add-ons geteilt, die du nicht nutzen kannst",
+    "shared_one": "{{count}} Element wurde von {{owner}} mit dir geteilt.",
+    "shared_other": "{{count}} Elemente wurden von {{owner}} mit dir geteilt.",
+    "someone": "einer anderen Person",
+    "fix": "Du hast keinen Zugriff auf dieses Add-on; frage einen Administrator."
+  },
+  "manual": {
+    "title": "Herausgeber nicht verifiziert",
+    "question": "Es gibt keinen verifizierten Eintrag im Transparenzprotokoll. Nur diese Datei zulassen?",
+    "metadata": "ID und Version laut Datei",
+    "expires": "Prüfung gültig bis",
+    "required": "erforderlich",
+    "optional": "optional",
+    "hosts": "Hosts, für die Zugangsdaten angefordert werden",
+    "approve": "Diese Berechtigungen genehmigen",
+    "install": "Installation bestätigen",
+    "cancel": "Abbrechen",
+    "allow": "Diese Datei einmalig zulassen",
+    "installed": "Die Datei ist bereits installiert.",
+    "cancelled": "Prüfung abgebrochen.",
+    "missing": "Das Ergebnis dieser Prüfung ist nicht mehr verfügbar. Sieh dir die installierten Add-ons an, bevor du etwas unternimmst.",
+    "unknown": "Das Ergebnis ist nicht bestätigt. Prüfe den Status und sende die Anfrage nicht erneut.",
+    "stale": "Diese Prüfung ist nicht mehr gültig. Prüfe die Datei erneut.",
+    "strict": "Die Bereitstellungsrichtlinie verlangt einen verifizierten Herausgeber.",
+    "refused": "Diese Datei konnte nicht verifiziert werden."
   }
 }

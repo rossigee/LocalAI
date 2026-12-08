@@ -40,7 +40,11 @@ func (a *Application) studioEgressSettings(ctx context.Context) (egress.Settings
 	if err != nil {
 		return egress.Settings{}, fmt.Errorf("owner egress hosts: %w", err)
 	}
-	out := egress.Settings{Ceiling: egress.Preset(p.Ceiling), Default: egress.Preset(p.Default), AllowPrivate: p.AllowPrivate, Ports: ports, ExtraRegistries: extra}
+	destinations, err := p.DestinationGrants()
+	if err != nil {
+		return egress.Settings{}, fmt.Errorf("owner allowed destinations: %w", err)
+	}
+	out := egress.Settings{AllowedDestinations: destinations, Ceiling: egress.Preset(p.Ceiling), Default: egress.Preset(p.Default), AllowPrivate: p.AllowPrivate, Ports: ports, ExtraRegistries: extra}
 	if p.Ceiling != "" && !out.Ceiling.Valid() || p.Default != "" && !out.Default.Valid() {
 		return egress.Settings{}, gateway.ErrUnavailable
 	}

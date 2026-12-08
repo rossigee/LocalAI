@@ -19,7 +19,10 @@
     "trashCount_other": "{{count}} items in the Trash"
   },
   "trash": {
-    "empty": "The Trash is empty.",
+    "loadMore": "Load more",
+    "previewFailed": "Could not read the deletion preview.",
+    "empty": "No items to restore.",
+    "nothingToPurge": "Nothing to delete permanently.",
     "restore": "Restore",
     "emptyAll": "Empty Trash",
     "purge": "Delete permanently",

@@ -52,7 +52,7 @@ func VoiceViewer(c echo.Context) voiceprofile.Viewer {
 	if u == nil {
 		return voiceprofile.AdminViewer()
 	}
-	return voiceprofile.Viewer{UserID: u.ID, Admin: u.Role == auth.RoleAdmin}
+	return voiceprofile.Viewer{UserID: auth.EffectiveUserID(c), Admin: u.Role == auth.RoleAdmin}
 }
 
 func voiceProfileError(code int, message string) schema.ErrorResponse {

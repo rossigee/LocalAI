@@ -53,6 +53,8 @@ type GrantStage struct {
 	// store that finds another revision returns ErrGrantsConflict. Zero means
 	// no claim, as for a blanket grant.
 	ExpectedRevision uint64
+	// RequireRevision also binds revision zero, the initial empty document.
+	RequireRevision bool
 	// Blanket names the blanket switch that produced the grant, such as
 	// "blanket:any@rev3", or is empty for an explicit approval.
 	Blanket string
@@ -110,6 +112,36 @@ func (m *Manager) SetGrantStore(s GrantStore) {
 	if m.grants == nil {
 		m.grants = s
 	}
+}
+
+// AddonRecords is what the host keeps for an add-on beside its grants, such as
+// what people delegated to it and the answers it did not read yet. It goes
+// with the grants: an uninstall deletes it, so a package installed later
+// under the same ID starts with nothing.
+type AddonRecords interface {
+	// Addons lists the add-ons that have a record.
+	Addons(ctx context.Context) ([]string, error)
+	// DeleteAddon deletes the records of an add-on.
+	DeleteAddon(ctx context.Context, addonID string) error
+}
+
+// SetAddonRecords sets the records to delete with the grants. The first call
+// wins.
+func (m *Manager) SetAddonRecords(r AddonRecords) {
+	if r == nil {
+		return
+	}
+	m.grantsMu.Lock()
+	defer m.grantsMu.Unlock()
+	if m.records == nil {
+		m.records = r
+	}
+}
+
+func (m *Manager) addonRecords() AddonRecords {
+	m.grantsMu.Lock()
+	defer m.grantsMu.Unlock()
+	return m.records
 }
 
 func (m *Manager) grantStore() GrantStore {
@@ -586,7 +618,7 @@ func (m *Manager) stageGrants(ctx context.Context, cmd LifecycleCommand, actor c
 	stage := GrantStage{
 		AddonID: cmd.AddonID, Identity: next.Identity, Generation: next.Generation + 1,
 		OperationID: cmd.OperationID, Action: cmd.Action, Version: r.Manifest.Version, Digest: r.Digest, SourceID: r.SourceID,
-		Key: r.GrantKey(), Ops: grant, CredentialHosts: hosts, ExpectedRevision: expectedRevision(cmd), Blanket: blanket, Actor: actor,
+		Key: r.GrantKey(), Ops: grant, CredentialHosts: hosts, ExpectedRevision: expectedRevision(cmd), RequireRevision: r.Verification == packages.ManualVerification, Blanket: blanket, Actor: actor,
 	}
 	var e error
 	if (cmd.Approval == nil || cmd.Approval.SandboxDefaults) && VerifiedInstallDefaults(stage, r) {
@@ -613,22 +645,27 @@ func expectedRevision(cmd LifecycleCommand) uint64 {
 	return cmd.Approval.Revision
 }
 
-// removeGrants deletes the grants of an uninstalled add-on. The data stays
-// unless the administrator purges it, and then only a hint of the grants stays.
+// removeGrants deletes the grants of an uninstalled add-on, and its records
+// (AddonRecords). The data stays unless the administrator purges it, and then
+// only a hint of the grants stays.
 //
 // It runs before the journal commits the uninstall, and an error stops the
 // uninstall: grants that cannot be deleted must not stay for the next package
 // installed under the same ID. A crash after the delete leaves an installed
 // add-on without grants, which is the safe side.
 func (m *Manager) removeGrants(id string) error {
-	store := m.grantStore()
-	if store == nil {
-		return nil
+	if store := m.grantStore(); store != nil {
+		keep := m.recovery != nil && m.recovery.HasData(id)
+		if e := store.Remove(context.Background(), id, keep); e != nil {
+			xlog.Warn("Could not delete the host grants of an add-on to uninstall", "addon", id, "error", e)
+			return e
+		}
 	}
-	keep := m.recovery != nil && m.recovery.HasData(id)
-	if e := store.Remove(context.Background(), id, keep); e != nil {
-		xlog.Warn("Could not delete the host grants of an add-on to uninstall", "addon", id, "error", e)
-		return e
+	if r := m.addonRecords(); r != nil {
+		if e := r.DeleteAddon(context.Background(), id); e != nil {
+			xlog.Warn("Could not delete the host records of an add-on to uninstall", "addon", id, "error", e)
+			return e
+		}
 	}
 	return nil
 }
@@ -644,17 +681,28 @@ func (m *Manager) ReconcileGrants(ctx context.Context) error {
 
 // reconcileGrantsLocked is ReconcileGrants for a caller that holds mu.
 func (m *Manager) reconcileGrantsLocked(ctx context.Context) error {
-	store := m.grantStore()
-	if store == nil {
-		return nil
-	}
 	installed := map[string]string{}
 	for id, st := range m.journal.Addons {
 		if st.Installed {
 			installed[id] = st.Identity
 		}
 	}
-	return store.Reconcile(ctx, installed, m.OperationCompleted)
+	var errs []error
+	if store := m.grantStore(); store != nil {
+		errs = append(errs, store.Reconcile(ctx, installed, m.OperationCompleted))
+	}
+	// The records of an add-on that is not installed, such as one removed
+	// while the records could not be reached, go now.
+	if r := m.addonRecords(); r != nil {
+		ids, e := r.Addons(ctx)
+		errs = append(errs, e)
+		for _, id := range ids {
+			if _, ok := installed[id]; !ok {
+				errs = append(errs, r.DeleteAddon(ctx, id))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // HostGrantsChanged tells the manager that the grants or the deny rules

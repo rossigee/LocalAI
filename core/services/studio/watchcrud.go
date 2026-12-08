@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mudler/LocalAI/core/services/studio/connectors"
 	"github.com/mudler/LocalAI/core/services/studio/triggers"
 	"github.com/mudler/LocalAI/pkg/addons/contract"
 )
@@ -20,13 +21,31 @@ type WatchSource struct {
 	Events []contract.EventDeclaration
 }
 
-// WatchSources lists the sources a watch can take. It is empty when no
-// installed add-on declares events, or when the server has no add-ons.
-func (h *Triggers) WatchSources(ctx context.Context) ([]WatchSource, error) {
+// WatchSources lists the sources a watch of the user can take: the add-ons
+// that declare events and that the user may use. It is empty when there are
+// none, or when the server has no add-ons.
+func (h *Triggers) WatchSources(ctx context.Context, user string) ([]WatchSource, error) {
 	if h.o.Sources == nil {
 		return nil, nil
 	}
-	return h.o.Sources(ctx)
+	srcs, err := h.o.Sources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	srcs, err = permittedSources(ctx, user, h.o.AddonAccess, srcs, func(s WatchSource) string { return s.ID })
+	if err != nil {
+		return nil, err
+	}
+	out := make([]WatchSource, 0, len(srcs))
+	for _, s := range srcs {
+		switch err := h.addonAccess(ctx, user, s.ID); {
+		case err == nil:
+			out = append(out, s)
+		case !errors.Is(err, connectors.ErrForbidden):
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // checkWatchSource refuses a watch whose source declares no events, or that
@@ -36,13 +55,13 @@ func (h *Triggers) checkWatchSource(ctx context.Context, t triggers.Trigger) err
 	if t.Kind != triggers.KindEvent {
 		return bad("a reminder rule belongs to a watch")
 	}
-	srcs, err := h.WatchSources(ctx)
+	srcs, err := h.WatchSources(ctx, t.Owner)
 	if err != nil {
 		return err
 	}
 	i := slices.IndexFunc(srcs, func(s WatchSource) bool { return s.ID == t.Source })
 	if i < 0 {
-		return bad("no installed add-on called %q reports changes", t.Source)
+		return bad(noSourceFormat, t.Source)
 	}
 	for _, ty := range t.Watch.Types {
 		j := slices.IndexFunc(srcs[i].Events, func(d contract.EventDeclaration) bool { return d.Type == ty })
@@ -60,7 +79,7 @@ func (h *Triggers) checkWatchSource(ctx context.Context, t triggers.Trigger) err
 // declares them now, without repeats. A source the host cannot list gives
 // none: the hint is advice, never a condition of the run.
 func (h *Triggers) eventHints(ctx context.Context, w triggers.Trigger) []string {
-	srcs, err := h.WatchSources(ctx)
+	srcs, err := h.WatchSources(ctx, w.Owner)
 	if err != nil {
 		return nil
 	}

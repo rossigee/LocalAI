@@ -1432,5 +1432,62 @@
   "setupPage": {
     "bar": "Bu, bu {{appName}} sunucusunun kurulum sayfasıdır. Ayrılıp daha sonra bitirebilirsiniz.",
     "skip": "Şimdilik atla"
+  },
+  "delegation": {
+    "title": "Bu eklenti için seçimleriniz",
+    "intro": "Bu eklenti, siz kullanmıyorken sizin adınıza işlem yapmak istiyor. Neleri kullanabileceğini seçin. Yalnızca adları görür ve istediğiniz zaman durdurabilirsiniz.",
+    "connection": "Size yazabileceği bağlantı",
+    "model": "Sizin için çalıştırabileceği model",
+    "none": "Yok",
+    "noConnections": "Henüz bağlantınız yok. Sohbetler > Bağlantılar bölümünden ekleyin.",
+    "modelNote": "Çağrıları kullanımınıza ve kotanıza sayılır.",
+    "agent": "Senin için çalıştırabileceği ajan",
+    "agentTools": "Bu çalıştırmalarda kullanabileceği araçlar",
+    "agentToolsNote": "Yalnızca işaretlediğin araçlar çalışır. Yalnızca okuyan araçlar işaretli başlar; yazabilen, gönderebilen veya harcayabilen bir araç sen işaretleyene kadar kapalı kalır. Ajana sonradan eklenen bir araç, burada işaretleyene kadar kapalı kalır.",
+    "toolWrites": "yazabilir veya işlem yapabilir",
+    "noTools": "Bu ajanın aracı yok.",
+    "noAgents": "Henüz kayıtlı ajanın yok. Ajanlar bölümünde bir tane oluştur.",
+    "agentGone": "Seçtiğin ajan artık yok, bu yüzden çalıştırmaları reddedilir. Başka birini seç ya da hiçbirini.",
+    "reconfirm": "Seçiminden bu yana bir şey değişti: ajanın araçları veya yapmasına izin verilenler. Çalıştırmaları yalnızca onayladıklarını tutar. Araçları kontrol edip yeniden kaydet.",
+    "toolsChanged": "Bu araçlar değişti ve artık kapalı:",
+    "stale": "Bu sayfa açıkken ajan değişti: araçları veya yapmasına izin verilenler. Hiçbir şey kaydedilmedi. Araçları kontrol edip yeniden kaydet.",
+    "agentNote": "Senin adına, ajanın kendi modeli ve talimatlarıyla çalışır. Çalıştırmalar kullanımına ve kotana sayılır ve ajanın çalıştırma geçmişinde görünür; orada durdurabilirsin.",
+    "save": "Kaydet",
+    "stop": "Durdur",
+    "saved": "Kaydedildi.",
+    "loadFailed": "Seçimleriniz yüklenemedi.",
+    "saveFailed": "Seçimleriniz kaydedilemedi.",
+    "ownSession": "Seçimlerinizi değiştirmek için bu sayfayı kendi tarayıcı oturumunuzda açın.",
+    "note": {
+      "off": "Bu bağlantı kapalı: mesajlar siz açana kadar bekler.",
+      "noChat": "Bu bağlantının henüz bildirim sohbeti yok: eklentinin size yazabilmesi için önce bir tane ayarlayın."
+    }
+  },
+  "blocked": {
+    "label": "Kullanamadığınız eklentilerde sizinle paylaşılanlar",
+    "shared_one": "{{owner}}, sizinle {{count}} öğe paylaştı.",
+    "shared_other": "{{owner}}, sizinle {{count}} öğe paylaştı.",
+    "someone": "Biri",
+    "fix": "Bu eklentiye erişiminiz yok; bir yöneticiye başvurun."
+  },
+  "manual": {
+    "title": "Yayımcı doğrulanmadı",
+    "question": "Şeffaflık günlüğünde doğrulanmış bir kayıt yok. Yalnızca bu dosyaya izin verilsin mi?",
+    "metadata": "Dosyada belirtilen kimlik ve sürüm",
+    "expires": "İncelemenin sona erme zamanı",
+    "required": "zorunlu",
+    "optional": "isteğe bağlı",
+    "hosts": "Kimlik bilgisi istenen sunucular",
+    "approve": "Bu izinleri onayla",
+    "install": "Kurulumu onayla",
+    "cancel": "İptal",
+    "allow": "Bu dosyaya bir kez izin ver",
+    "installed": "Dosya zaten kurulu.",
+    "cancelled": "İnceleme iptal edildi.",
+    "missing": "Bu incelemenin sonucuna artık erişilemiyor. Herhangi bir işlem yapmadan önce kurulu eklentileri kontrol edin.",
+    "unknown": "Sonuç henüz doğrulanmadı. İncelemenin durumunu kontrol edin; isteği yeniden göndermeyin.",
+    "stale": "Bu inceleme artık geçerli değil. Dosyayı yeniden inceleyin.",
+    "strict": "Dağıtım ilkesi, yayımcının doğrulanmış olmasını gerektirir.",
+    "refused": "Bu dosya doğrulanamadı."
   }
 }

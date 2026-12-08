@@ -212,7 +212,6 @@
     "useTyped": "Use \"{{name}}\"",
     "empty": "No models available",
     "add": "Add a model",
-    "remove": "Remove {{name}}",
     "clear": "Clear"
   },
   "slash": {
@@ -335,7 +334,8 @@
     "setupSkip": "Skip for now"
   },
   "library": {
-    "label": "Library"
+    "label": "Library",
+    "connect": "Connect apps"
   },
   "remoteSetup": {
     "where": {

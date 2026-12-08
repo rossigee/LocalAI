@@ -117,7 +117,7 @@ In [distributed mode]({{% relref "/administration/distributed-mode" %}}) any fro
 
 **If a frontend dies.** A running turn records a heartbeat every 15 seconds. One frontend, chosen by a PostgreSQL advisory lock, ends turns that have not beaten for a minute. Such a turn ends as `interrupted`, its waiting messages stay, and `send-now` starts them. A standalone process with a database does the same once at startup, for turns its previous run left behind. On a normal stop the server marks the turns it cuts short as interrupted itself, and it does not wait for them for good: closing the chats is bounded (15 seconds), and a turn that does not stop in time is marked interrupted in the database before the process exits, with its resume scheduled like a turn that died.
 
-**Resuming by itself.** With `--chats-auto-resume` (`LOCALAI_CHATS_AUTO_RESUME`, off by default) the server goes on with an interrupted turn without anyone pressing Retry. The state lives in the chat's row, so it survives a restart of any process: a count of tries, the time of the interruption and the time of the next try. The same frontend that ends stale turns checks for due resumes at each tick (30 seconds), and a chat worker takes the start when workers are on. The claim on the chat decides when two frontends race, or when a person presses Retry at the same moment: one turn starts. A turn is resumed at most 3 times, after 15 seconds, 1 minute and 5 minutes, and only within 30 minutes of the interruption. A new message from you starts a normal turn and the count begins again. While a resume is scheduled the chat reads `will_resume: true` (with `resume_attempts`) and the page waits instead of resuming too. A run of a trigger, a job or a loop stays running until the resumed turn ends, a goal stays active, and a failed run is reported only when the last try is spent. A chat that a messaging connection started is not resumed by the server: its reply is sent by the process that died, so the sender is told the turn was interrupted. A sub-agent chat is not resumed either; its parent decides.
+**Resuming by itself.** With `--chats-auto-resume` (`LOCALAI_CHATS_AUTO_RESUME`, off by default) the server goes on with an interrupted turn without anyone pressing Retry. The state lives in the chat's row, so it survives a restart of any process: a count of tries, the time of the interruption and the time of the next try. The same frontend that ends stale turns checks for due resumes at each tick (30 seconds), and a chat worker takes the start when workers are on. The claim on the chat decides when two frontends race, or when a person presses Retry at the same moment: one turn starts. A turn is resumed at most 3 times, after 15 seconds, 1 minute and 5 minutes, and only within 30 minutes of the interruption. A new message from you starts a normal turn and the count begins again. While a resume is scheduled the chat reads `will_resume: true` (with `resume_attempts`) and the page waits instead of resuming too. A run of a trigger, a job or a loop stays running until the resumed turn ends, a goal stays active, and a failed run is reported only when the last try is spent. A chat that a messaging connection started is not resumed by the server: its reply is sent by the process that died, so the sender is told the turn was interrupted. A sub-agent chat is not resumed either; its parent decides. An agent run that an add-on started is not resumed: it ends when it is interrupted, so the run limit holds and its place among the add-on's runs at once is free.
 
 **Calls that a restart cut in two.** The transcript is the checkpoint: each finished message and tool result is a line of its own. A call in flight has no result line, and running it again could do its work twice. So a call of a tool that may change something leaves an internal line before it runs (`tool_intent`: the tool name and the start of its arguments; the API never returns it). If the turn is resumed and an intent has no result after it, the model is told that those calls started, that it is not known whether they took effect, and to check the state before it repeats one. Only tools that only read skip the line: the add-on tools of kind read, the built-in tools declared read only, and a fixed list (the file, search, collection and web tools). A tool that nobody classified, such as an MCP tool, counts as one that may change something. A result is matched to an intent by the tool name, so two parallel calls of one tool can hide one unknown outcome. The effects that the host sends itself (the webhooks of a job, the notification of a run, the report of a trigger) do not repeat: each is sent when the run ends, behind its own once-only record, and the run ends only after the last try.
 
@@ -248,3 +248,40 @@ To switch the backend after you copied and checked the blobs:
 A node that keeps the setting after the switch logs a warning at each start.
 Remove it: while it is set, a node that has the backend it names can change the
 record again.
+
+### Enable indexed Trash after a SQL workspace upgrade
+
+A new SQLite or PostgreSQL workspace enables indexed Trash immediately. An
+existing SQL workspace backfills in the background but **does not enable the
+new count and page reads automatically**. While they are disabled, Files
+continues to browse folders, the badge is unavailable (not zero), and the
+legacy Trash route can use workspace history. The JSON store rebuilds its
+in-memory index on open and does not use this SQL rollout procedure.
+
+1. Upgrade every frontend and other process that can write this workspace.
+   Drain or stop older binaries, including any job or standby that could
+   reconnect. Matching revision numbers show that backfill caught up, **not**
+   that all writers are upgraded.
+2. In the workspace SQL database, inspect the checkpoint:
+
+   ```sql
+   SELECT key, value FROM studio_ws_meta
+   WHERE key IN ('rev', 'trash_rev', 'trash_enabled');
+   ```
+
+3. After confirming that no old writer remains, enable reads for the entire
+   workspace. This is a persistent database setting; no restart is needed:
+
+   ```sql
+   UPDATE studio_ws_meta SET value = '1' WHERE key = 'trash_enabled';
+   ```
+
+   Check that exactly one row matched. If backfill has not caught up yet,
+   count and page remain unavailable until `trash_rev` reaches `rev`. Do not
+   advance the checkpoint manually.
+
+**Rollback:** Before reintroducing an older writer, set `trash_enabled` to
+`'0'` with the same `UPDATE`. New requests stop using indexed reads. This
+does not purge files, change undo history, or discard the checkpoint. Leave
+the derived table and triggers in place. To re-enable, repeat the writer-drain
+and confirmation steps above.

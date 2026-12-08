@@ -26,6 +26,12 @@ func isAdmin(c echo.Context) bool {
 	return u == nil || u.Role == auth.RoleAdmin
 }
 
+// skillFiles resolves the user whose workspace a skill call acts on. Admins may
+// pass ?user_id= so the provider can manage another user's project skills.
+func (h *Handlers) skillFiles(c echo.Context) (fileCall, bool) {
+	return h.filesFor(c, auth.EffectiveUserID(c))
+}
+
 // skillActor is who a skill call acts as: the user, or for the shared layer the
 // administrator's identity in the workspace, when the caller is one.
 func skillActor(c echo.Context, fc fileCall, layer skills.Layer) string {
@@ -56,6 +62,7 @@ const projectBlockedNote = "project skills are off while this folder has other w
 // @Summary List your skills.
 // @Description Skills from every layer: .skills folders of your files, the skills of the chat's project (project), your personal skills, the shared ones, the ones of the add-ons you may use now (addon, with the add-on in addon and addon_title) and the built-in ones. A chat with a saved agent also lists the skills of that agent (agent). The nearest wins; a skill that another overrides says so in shadowed. With chat set, the chat's switches are applied. A skill of the active memory provider says provider "memory" and locked: the host grants it to a chat that reads the notes, so an agent does not list it.
 // @Tags chats
+// @Param user_id query string false "an administrator only: act on this user's skills"
 // @Param chat query string false "a chat id, to apply its switches"
 // @Param agents query bool false "true: add the skills of your saved agents (layer agent), for the Skills page; ignored with chat"
 // @Param layer query string false "project: list only the skills of the project given in project"
@@ -63,21 +70,21 @@ const projectBlockedNote = "project skills are off while this folder has other w
 // @Success 200 {object} schema.ChatsSkillList "The skills"
 // @Router /api/chats/skills [get]
 func (h *Handlers) ListSkills(c echo.Context) error {
-	fc, ok := h.files(c)
+	fc, ok := h.skillFiles(c)
 	if !ok {
 		return nil
 	}
 	if c.QueryParam("layer") == string(skills.LayerProject) {
 		return h.listProjectSkills(c, fc)
 	}
-	list, notes, err := h.svc.Skills(c.Request().Context(), userID(c), c.QueryParam("chat"))
+	list, notes, err := h.svc.Skills(c.Request().Context(), effectiveUserID(c), c.QueryParam("chat"))
 	if err != nil {
 		return failFor(c, err)
 	}
 	// The Skills page asks for the skills of the saved agents too. A chat's
 	// own list already has the layer of its agent.
 	if c.QueryParam("agents") == "true" && c.QueryParam("chat") == "" {
-		more, err := h.svc.AgentSkills(c.Request().Context(), userID(c))
+		more, err := h.svc.AgentSkills(c.Request().Context(), effectiveUserID(c))
 		if err != nil {
 			return failFor(c, err)
 		}
@@ -107,7 +114,7 @@ func (h *Handlers) skillList(c echo.Context, fc fileCall, list []skills.Skill, n
 // listProjectSkills lists the skills of one project of the caller, for the
 // project page.
 func (h *Handlers) listProjectSkills(c echo.Context, fc fileCall) error {
-	list, blocked, err := h.svc.ProjectSkills(c.Request().Context(), userID(c), c.QueryParam("project"))
+	list, blocked, err := h.svc.ProjectSkills(c.Request().Context(), effectiveUserID(c), c.QueryParam("project"))
 	if err != nil {
 		return failProject(c, err)
 	}
@@ -124,7 +131,7 @@ func (h *Handlers) listProjectSkills(c echo.Context, fc fileCall) error {
 // skills live under. It is the caller's own project: a project of another
 // person, shared or not, is not found. On failure it has written the response.
 func (h *Handlers) projectSkillDir(c echo.Context, id string, write bool) (string, bool) {
-	dir, err := h.svc.ProjectSkillDir(c.Request().Context(), userID(c), id, write)
+	dir, err := h.svc.ProjectSkillDir(c.Request().Context(), effectiveUserID(c), id, write)
 	if err != nil {
 		_ = failProject(c, err)
 		return "", false
@@ -141,7 +148,7 @@ func (h *Handlers) projectSkillDir(c echo.Context, id string, write bool) (strin
 // @Failure 400 {object} schema.ErrorResponse "The request is not valid"
 // @Router /api/chats/skills [post]
 func (h *Handlers) CreateSkill(c echo.Context) error {
-	fc, ok := h.files(c)
+	fc, ok := h.skillFiles(c)
 	if !ok {
 		return nil
 	}
@@ -172,9 +179,11 @@ func (h *Handlers) CreateSkill(c echo.Context) error {
 // @Param agent query string false "the saved agent's ID, for the agent layer"
 // @Success 200 {object} schema.ChatsSkillDetail "The skill with its text"
 // @Failure 400 {object} schema.ErrorResponse "The request is not valid"
+// @Failure 404 {object} schema.ErrorResponse "No such skill, or an add-on the user may not use"
+// @Failure 503 {object} schema.ErrorResponse "The access to the add-on cannot be checked now"
 // @Router /api/chats/skills/{layer}/{name} [get]
 func (h *Handlers) GetSkill(c echo.Context) error {
-	fc, ok := h.files(c)
+	fc, ok := h.skillFiles(c)
 	if !ok {
 		return nil
 	}
@@ -254,7 +263,7 @@ func (h *Handlers) skillDetail(c echo.Context, fc fileCall, layer skills.Layer, 
 // @Failure 400 {object} schema.ErrorResponse "The request is not valid"
 // @Router /api/chats/skills/{layer}/{name} [put]
 func (h *Handlers) UpdateSkill(c echo.Context) error {
-	fc, ok := h.files(c)
+	fc, ok := h.skillFiles(c)
 	if !ok {
 		return nil
 	}
@@ -287,7 +296,7 @@ func (h *Handlers) UpdateSkill(c echo.Context) error {
 // @Failure 400 {object} schema.ErrorResponse "The request is not valid"
 // @Router /api/chats/skills/{layer}/{name} [delete]
 func (h *Handlers) DeleteSkill(c echo.Context) error {
-	fc, ok := h.files(c)
+	fc, ok := h.skillFiles(c)
 	if !ok {
 		return nil
 	}
@@ -332,10 +341,10 @@ func (h *Handlers) SetChatSkills(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "off is required")
 	}
-	if err := h.svc.SetSkillsOff(c.Request().Context(), userID(c), c.Param("id"), req.Off); err != nil {
+	if err := h.svc.SetSkillsOff(c.Request().Context(), effectiveUserID(c), c.Param("id"), req.Off); err != nil {
 		return failFor(c, err)
 	}
-	rec, err := h.svc.Get(c.Request().Context(), userID(c), c.Param("id"))
+	rec, err := h.svc.Get(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -372,7 +381,7 @@ func reservedSkillName(name string) bool {
 // @Failure 413 {object} schema.ErrorResponse "The archive is over a size limit"
 // @Router /api/chats/skills/import [post]
 func (h *Handlers) ImportSkills(c echo.Context) error {
-	fc, ok := h.files(c)
+	fc, ok := h.skillFiles(c)
 	if !ok {
 		return nil
 	}
@@ -429,7 +438,7 @@ func (h *Handlers) ImportSkills(c echo.Context) error {
 // @Failure 404 {object} schema.ErrorResponse "No such skill"
 // @Router /api/chats/skills/personal/{name}/export [get]
 func (h *Handlers) ExportSkill(c echo.Context) error {
-	fc, ok := h.files(c)
+	fc, ok := h.skillFiles(c)
 	if !ok {
 		return nil
 	}

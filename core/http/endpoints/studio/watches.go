@@ -43,7 +43,7 @@ func requestLanguage(c echo.Context) string {
 
 // WatchSources lists the add-ons whose events a watch can take.
 // @Summary List the add-ons a watch can watch.
-// @Description An add-on that reports changes (a calendar, say) declares its event types. A watch takes one of these sources and keeps reminders for its items. The list is empty when no installed add-on reports changes. lang (or Accept-Language) chooses the language of the labels.
+// @Description An add-on that reports changes (a calendar, say) declares its event types. A watch takes one of these sources and keeps reminders for its items. The list leaves out the add-ons that you may not use, and is empty when none is left. lang (or Accept-Language) chooses the language of the labels.
 // @Tags chats
 // @Param lang query string false "language of the labels"
 // @Success 200 {object} schema.ChatsWatchSources "The sources"
@@ -53,7 +53,7 @@ func (h *Handlers) WatchSources(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	srcs, err := host.WatchSources(c.Request().Context())
+	srcs, err := host.WatchSources(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -88,7 +88,7 @@ func (h *Handlers) WatchReminders(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	list, err := host.Reminders(c.Request().Context(), userID(c), c.Param("id"))
+	list, err := host.Reminders(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -126,7 +126,7 @@ func (h *Handlers) PatchWatchReminder(c echo.Context) error {
 		off := time.Duration(*req.OffsetMinutes) * time.Minute
 		p.Offset = &off
 	}
-	v, err := host.PatchReminder(c.Request().Context(), userID(c), c.Param("id"), c.Param("rid"), p)
+	v, err := host.PatchReminder(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("rid"), p)
 	if err != nil {
 		return failTrigger(c, err)
 	}
@@ -146,7 +146,7 @@ func (h *Handlers) DeleteWatchReminder(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := host.DeleteReminder(c.Request().Context(), userID(c), c.Param("id"), c.Param("rid")); err != nil {
+	if err := host.DeleteReminder(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("rid")); err != nil {
 		return failTrigger(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -165,7 +165,7 @@ func (h *Handlers) SourceReminders(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	list, err := host.SourceReminders(c.Request().Context(), userID(c), c.QueryParam("source"))
+	list, err := host.SourceReminders(c.Request().Context(), effectiveUserID(c), c.QueryParam("source"))
 	if err != nil {
 		return failTrigger(c, err)
 	}

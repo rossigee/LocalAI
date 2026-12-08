@@ -47,13 +47,26 @@ function validSandboxProfiles(value) {
   })
 }
 
+// The owner replaces this whole map on write. Validate its bounded shape;
+// the owner checks the host and port syntax and provider eligibility.
+function validDestinationGrants(value) {
+  if (!plain(value) || Object.keys(value).length > 64) return false
+  let bytes = 0
+  return Object.entries(value).every(([id, list]) => {
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(id) || typeof list !== 'string' || !list.trim()) return false
+    bytes += byteLength(id) + byteLength(list)
+    return bytes <= 8192
+  })
+}
+
 function validPolicy(policy) {
   // Policy.MarshalJSON writes every key (zero means the default) and emits {} for pins.
   // Do not turn missing/unknown fields into frontend defaults. A future owner
   // schema needs an explicit client migration rather than a partial snapshot.
-  // Two keys are written only when they hold something.
-  const optional = ['preparation_defaults', 'sandbox_custom_profiles'].filter(key => plain(policy) && Object.hasOwn(policy, key))
+  // Optional keys are written only when they hold something.
+  const optional = ['preparation_defaults', 'sandbox_custom_profiles', 'chats_egress_allowed_destinations'].filter(key => plain(policy) && Object.hasOwn(policy, key))
   if (!exact(policy, [...POLICY_KEYS, ...optional])) return false
+  if (optional.includes('chats_egress_allowed_destinations') && !validDestinationGrants(policy.chats_egress_allowed_destinations)) return false
   const hasPreparation = optional.includes('preparation_defaults')
   if (optional.includes('sandbox_custom_profiles') && !validCustomProfiles(policy.sandbox_custom_profiles)) return false
   if (hasPreparation) {

@@ -212,7 +212,6 @@
     "useTyped": "\"{{name}}\" kullan",
     "empty": "Kullanılabilir model yok",
     "add": "Model ekle",
-    "remove": "{{name}} öğesini kaldır",
     "clear": "Temizle"
   },
   "slash": {
@@ -335,7 +334,8 @@
     "setupSkip": "Şimdilik atla"
   },
   "library": {
-    "label": "Kitaplık"
+    "label": "Kitaplık",
+    "connect": "Uygulama bağla"
   },
   "remoteSetup": {
     "where": {

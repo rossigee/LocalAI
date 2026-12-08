@@ -1432,5 +1432,62 @@
   "setupPage": {
     "bar": "Esta es la página de configuración de este servidor {{appName}}. Puede salir y terminar más tarde.",
     "skip": "Omitir por ahora"
+  },
+  "delegation": {
+    "title": "Tus elecciones para este complemento",
+    "intro": "Este complemento pide actuar por ti cuando no lo usas. Elige qué puede usar. Solo ve los nombres, y puedes detenerlo en cualquier momento.",
+    "connection": "Conexión por la que puede escribirte",
+    "model": "Modelo que puede usar por ti",
+    "none": "Ninguno",
+    "noConnections": "Aún no tienes conexiones. Añade una en Chats > Conexiones.",
+    "modelNote": "Sus llamadas cuentan para tu uso y tu cuota.",
+    "agent": "Agente que puede ejecutar por ti",
+    "agentTools": "Herramientas que puede usar en estas ejecuciones",
+    "agentToolsNote": "Solo se ejecutan las herramientas que marques. Las que solo leen empiezan marcadas; una herramienta que puede escribir, enviar o gastar queda desactivada hasta que la marques. Una herramienta que añadas al agente después queda desactivada hasta que la marques aquí.",
+    "toolWrites": "puede escribir o actuar",
+    "noTools": "Este agente no tiene herramientas.",
+    "noAgents": "Aún no tienes agentes guardados. Crea uno en Agentes.",
+    "agentGone": "El agente elegido ya no existe, así que sus ejecuciones se rechazan. Elige otro o ninguno.",
+    "reconfirm": "Algo cambió desde tu elección: las herramientas del agente o lo que puede hacer. Sus ejecuciones solo conservan lo que confirmaste. Revisa las herramientas y guarda de nuevo.",
+    "toolsChanged": "Estas herramientas cambiaron y ahora están desactivadas:",
+    "stale": "El agente cambió mientras esta página estaba abierta: sus herramientas o lo que puede hacer. No se guardó nada. Revisa las herramientas y guarda de nuevo.",
+    "agentNote": "Se ejecuta como tú, con el modelo y las instrucciones del agente. Sus ejecuciones cuentan para tu uso y tu cuota y aparecen en el historial del agente, donde puedes detenerlas.",
+    "save": "Guardar",
+    "stop": "Detener",
+    "saved": "Guardado.",
+    "loadFailed": "No se pudieron cargar tus elecciones.",
+    "saveFailed": "No se pudieron guardar tus elecciones.",
+    "ownSession": "Abre esta página en tu propia sesión del navegador para cambiar tus elecciones.",
+    "note": {
+      "off": "Esta conexión está apagada: los mensajes esperan hasta que la enciendas.",
+      "noChat": "Esta conexión aún no tiene un chat para notificaciones: configura uno antes de que el complemento pueda escribirte."
+    }
+  },
+  "blocked": {
+    "label": "Compartido contigo en complementos que no puedes usar",
+    "shared_one": "{{owner}} compartió contigo {{count}} elemento.",
+    "shared_other": "{{owner}} compartió contigo {{count}} elementos.",
+    "someone": "Alguien",
+    "fix": "No tienes acceso a este complemento; pídeselo a un administrador."
+  },
+  "manual": {
+    "title": "Editor no verificado",
+    "question": "No hay ninguna entrada verificada en el registro de transparencia. ¿Permitir solo este archivo?",
+    "metadata": "ID y versión indicados en el archivo",
+    "expires": "La revisión caduca el",
+    "required": "obligatorio",
+    "optional": "opcional",
+    "hosts": "Hosts para los que se solicitan credenciales",
+    "approve": "Aprobar estos permisos",
+    "install": "Confirmar instalación",
+    "cancel": "Cancelar",
+    "allow": "Permitir este archivo una sola vez",
+    "installed": "El archivo ya está instalado.",
+    "cancelled": "Revisión cancelada.",
+    "missing": "El resultado de esta revisión ya no está disponible. Comprueba los complementos instalados antes de realizar cualquier acción.",
+    "unknown": "El resultado no está confirmado. Consulta el estado de la revisión; no vuelvas a enviar la solicitud.",
+    "stale": "Esta revisión ya no es válida. Vuelve a revisar el archivo.",
+    "strict": "La política de despliegue exige un editor verificado.",
+    "refused": "No se ha podido verificar este archivo."
   }
 }
