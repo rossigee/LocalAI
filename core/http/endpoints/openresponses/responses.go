@@ -3309,10 +3309,7 @@ func convertORToolsToOpenAIFormat(orTools []schema.ORFunctionTool) []functions.T
 // compared on read/cancel/resume to prevent one caller from accessing
 // another's response by guessing its ID.
 func ownerFromContext(c echo.Context) string {
-	if u := auth.GetUser(c); u != nil {
-		return u.ID
-	}
-	return ""
+	return auth.EffectiveUserID(c)
 }
 
 // GetResponseEndpoint returns a handler for GET /responses/:id

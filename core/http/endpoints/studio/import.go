@@ -30,7 +30,7 @@ func (h *Handlers) ImportBrowserChats(c echo.Context) error {
 	if err != nil {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "the body could not be read")
 	}
-	res, err := h.svc.ImportBrowserChats(c.Request().Context(), userID(c), body)
+	res, err := h.svc.ImportBrowserChats(c.Request().Context(), effectiveUserID(c), body)
 	if errors.Is(err, convert.ErrBrowserForm) {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "the body is not the chat store of the old page")
 	}
