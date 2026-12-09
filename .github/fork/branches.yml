@@ -34,3 +34,6 @@ branches:
   - name: feat/mail-addon-allow-private-clean
     description: "Let the Mail add-on reach a private mail server when the host allows it."
     upstream_pr: null
+  - name: fix/nats-frontend-p2p-subjects-clean
+    description: "Grant the frontend NATS user p2p.> so it can use p2p.owner.changed."
+    upstream_pr: null
