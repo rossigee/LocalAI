@@ -116,11 +116,23 @@ const (
 	heartbeat        = 15 * time.Second
 )
 
+// userID resolves the caller's own user id, with no ?user_id= override. The
+// impersonation-aware variant for owner-scoped reads and writes is
+// effectiveUserID; routes that must validate the target user first
+// (projectOwner/agentOwner) keep this one.
 func userID(c echo.Context) string {
 	if u := auth.GetUser(c); u != nil {
 		return u.ID
 	}
 	return ""
+}
+
+// effectiveUserID resolves the user the request acts as. Admins may pass
+// ?user_id=<id> to act on behalf of another user; the target need not be
+// checked for existence here, every lookup simply finds nothing under an
+// unknown id. Regular callers always get their own ID.
+func effectiveUserID(c echo.Context) string {
+	return auth.EffectiveUserID(c)
 }
 
 // feature is the guard of the endpoints of a feature that can be off: it
@@ -304,7 +316,7 @@ func (h *Handlers) Create(c echo.Context) error {
 	if req.AgentID != "" && !req.Assistant {
 		// The agent is the caller's own or one shared with them, as the
 		// service resolves it when it makes the chat.
-		ag, _, err := h.svc.SharedAgent(c.Request().Context(), userID(c), req.AgentID)
+		ag, _, err := h.svc.SharedAgent(c.Request().Context(), effectiveUserID(c), req.AgentID)
 		if err != nil {
 			return failFor(c, err)
 		}
@@ -325,7 +337,7 @@ func (h *Handlers) Create(c echo.Context) error {
 			return failFor(c, err)
 		}
 	}
-	user := userID(c)
+	user := effectiveUserID(c)
 	in := studiosvc.CreateInput{Title: req.Title, Model: req.Model, AgentID: req.AgentID, Assistant: req.Assistant, ProjectID: req.ProjectID, Collections: req.Collections}
 	if sw := req.Switches; sw != nil {
 		in.Switches = studiosvc.Switches{AddonsOff: sw.AddonsOff, McpOff: sw.McpOff, BuiltinsOff: sw.BuiltinsOff, BuiltinsOn: sw.BuiltinsOn, SkillsOff: sw.SkillsOff, PluginsOff: sw.PluginsOff, Connections: sw.Connections}
@@ -352,7 +364,7 @@ func (h *Handlers) Create(c echo.Context) error {
 // @Router /api/chats [get]
 func (h *Handlers) List(c echo.Context) error {
 	limit := intParam(c, "limit", defaultListLimit, maxListLimit)
-	user := userID(c)
+	user := effectiveUserID(c)
 	list := h.svc.List
 	if c.QueryParam("kind") == "chat" {
 		list = h.svc.ListChats
@@ -390,7 +402,7 @@ func (h *Handlers) List(c echo.Context) error {
 // @Failure 404 {object} schema.ErrorResponse "No such conversation, or it is another user's"
 // @Router /api/chats/{id} [get]
 func (h *Handlers) Get(c echo.Context) error {
-	user, id := userID(c), c.Param("id")
+	user, id := effectiveUserID(c), c.Param("id")
 	rec, err := h.svc.Get(c.Request().Context(), user, id)
 	if err != nil {
 		return failFor(c, err)
@@ -439,7 +451,7 @@ func (h *Handlers) Get(c echo.Context) error {
 // @Failure 404 {object} schema.ErrorResponse "No such conversation, or it is another user's"
 // @Router /api/chats/{id} [delete]
 func (h *Handlers) Delete(c echo.Context) error {
-	if err := h.svc.Delete(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := h.svc.Delete(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failFor(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"deleted": true})
@@ -456,12 +468,12 @@ func (h *Handlers) Delete(c echo.Context) error {
 // @Router /api/chats/{id}/messages [get]
 func (h *Handlers) Messages(c echo.Context) error {
 	after, _ := strconv.ParseInt(c.QueryParam("after"), 10, 64)
-	entries, err := h.svc.Messages(c.Request().Context(), userID(c), c.Param("id"), after, intParam(c, "limit", defaultMessages, maxMessages))
+	entries, err := h.svc.Messages(c.Request().Context(), effectiveUserID(c), c.Param("id"), after, intParam(c, "limit", defaultMessages, maxMessages))
 	if err != nil {
 		return failFor(c, err)
 	}
-	entries = h.svc.ResolveAttachments(c.Request().Context(), userID(c), c.Param("id"), entries)
-	out := messageList(h.svc.Principal(userID(c)), entries)
+	entries = h.svc.ResolveAttachments(c.Request().Context(), effectiveUserID(c), c.Param("id"), entries)
+	out := messageList(h.svc.Principal(effectiveUserID(c)), entries)
 	h.addonActionStates(c.Request().Context(), entries, out)
 	return c.JSON(http.StatusOK, out)
 }
@@ -625,10 +637,10 @@ func (h *Handlers) Send(c echo.Context) error {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "text is required")
 	}
 	var err error
-	if text, err = h.svc.WithMCPContext(c.Request().Context(), userID(c), c.Param("id"), text, mcpRefs(refs)); err != nil {
+	if text, err = h.svc.WithMCPContext(c.Request().Context(), effectiveUserID(c), c.Param("id"), text, mcpRefs(refs)); err != nil {
 		return failMCPContent(c, err)
 	}
-	res, err := h.svc.SendCommand(c.Request().Context(), userID(c), c.Param("id"), text, up, cmd)
+	res, err := h.svc.SendCommand(c.Request().Context(), effectiveUserID(c), c.Param("id"), text, up, cmd)
 	if err != nil {
 		return failFor(c, err)
 	}
@@ -650,7 +662,7 @@ func (h *Handlers) EditPending(c echo.Context) error {
 	if err := c.Bind(&req); err != nil || req.Text == "" {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "text is required")
 	}
-	if err := h.svc.EditPending(c.Request().Context(), userID(c), c.Param("id"), c.Param("pid"), req.Text); err != nil {
+	if err := h.svc.EditPending(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("pid"), req.Text); err != nil {
 		return failFor(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"updated": true})
@@ -665,7 +677,7 @@ func (h *Handlers) EditPending(c echo.Context) error {
 // @Failure 404 {object} schema.ErrorResponse "No such conversation, or it is another user's"
 // @Router /api/chats/{id}/pending/{pid} [delete]
 func (h *Handlers) CancelPending(c echo.Context) error {
-	if err := h.svc.CancelPending(c.Request().Context(), userID(c), c.Param("id"), c.Param("pid")); err != nil {
+	if err := h.svc.CancelPending(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("pid")); err != nil {
 		return failFor(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"cancelled": true})
@@ -680,7 +692,7 @@ func (h *Handlers) CancelPending(c echo.Context) error {
 // @Failure 404 {object} schema.ErrorResponse "No such conversation, or it is another user's"
 // @Router /api/chats/{id}/send-now [post]
 func (h *Handlers) SendNow(c echo.Context) error {
-	if err := h.svc.SendNow(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := h.svc.SendNow(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failFor(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"sent": true})
@@ -694,7 +706,7 @@ func (h *Handlers) SendNow(c echo.Context) error {
 // @Failure 404 {object} schema.ErrorResponse "No such conversation, or it is another user's"
 // @Router /api/chats/{id}/stop [post]
 func (h *Handlers) Stop(c echo.Context) error {
-	if err := h.svc.Stop(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := h.svc.Stop(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failFor(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"stopped": true})
@@ -719,7 +731,7 @@ func (h *Handlers) Events(c echo.Context) error {
 	if after == "" {
 		after = c.QueryParam("after")
 	}
-	events, cancel, err := h.svc.EventsAfter(c.Request().Context(), userID(c), c.Param("id"), after)
+	events, cancel, err := h.svc.EventsAfter(c.Request().Context(), effectiveUserID(c), c.Param("id"), after)
 	if err != nil {
 		return failFor(c, err)
 	}
