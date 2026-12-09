@@ -25,6 +25,12 @@ branches:
   - name: feat/studio-user-id-scope-clean
     description: "Admin ?user_id= impersonation on skill endpoints and agent move, rebased on current upstream."
     upstream_pr: null
+  - name: feat/user-id-impersonation-everywhere-clean
+    description: "Honor admin ?user_id= on every user-owned route; stacked on studio-user-id-scope-clean."
+    upstream_pr: null
   - name: fix/aggregate-prefer-discrete-gpu
     description: "Do not add an APU's shared memory to a discrete GPU's VRAM aggregate."
+    upstream_pr: null
+  - name: feat/mail-addon-allow-private-clean
+    description: "Let the Mail add-on reach a private mail server when the host allows it."
     upstream_pr: null
