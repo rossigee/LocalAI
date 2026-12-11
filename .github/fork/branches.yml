@@ -37,3 +37,6 @@ branches:
   - name: fix/nats-frontend-p2p-subjects-clean
     description: "Grant the frontend NATS user p2p.> so it can use p2p.owner.changed."
     upstream_pr: null
+  - name: fix/chat-send-edit-noop
+    description: "Resend when a chat message edit is unchanged; Send edit was a silent no-op."
+    upstream_pr: 13800
