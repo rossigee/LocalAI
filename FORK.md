@@ -11,11 +11,14 @@ changes. This file is the operator's reference. The manifest that drives it is
 | `upstream/master` | Upstream mudler/LocalAI master. Never committed to. |
 | `fix/*`, `feat/*` | Our PR branches, each listed in `.github/fork/branches.yml`. |
 | `develop-ci` | CI overlay: only the workflow and tooling commits that must not be upstream. It is kept on top of upstream/master. |
-| `develop-next` | Candidate build of develop. Produced by the rebuild. Promoted only after CI is green. |
 | `develop` | Integration branch and default branch. Its image is `ghcr.io/rossigee/localai:develop`. |
 
 Invariant: `develop` = `upstream/master` + each PR branch in manifest order + the
 `develop-ci` overlay.
+
+There is **no** `develop-next` staging branch in the operator procedure. Do not
+push `develop-next`, do not build `:next-<sha>` tags, and do not leave dated
+`develop-next-*` branches around. Rebuild goes straight onto `develop`.
 
 A PR branch that has landed upstream is skipped automatically. Its `upstream_pr`
 field in the manifest says where to check.
@@ -24,20 +27,25 @@ field in the manifest says where to check.
 
 - `scripts/fork/status.sh [--json]`: read-only report of upstream, develop, the
   overlay and each PR branch (open or landed, drift).
-- `scripts/fork/rebuild-develop.sh`: builds `develop-next` in a temporary worktree.
-  Dry run by default. `--push` pushes `develop-next` only. It never touches
-  `develop`. On a conflict it stops, prints the files, and pushes nothing.
+- `scripts/fork/rebuild-develop.sh`: builds the candidate in a temporary
+  worktree. Dry run by default. `--push` backup-tags the current `develop` tip,
+  then force-updates `origin/develop` with `--force-with-lease`. On a conflict it
+  stops, prints the files, and pushes nothing.
 
 ## Procedures
 
-### Rebuild and promote develop
+### Rebuild develop
 
-1. `scripts/fork/rebuild-develop.sh`. Check the printed log.
-2. `scripts/fork/rebuild-develop.sh --push`. CI builds `develop-next` (tag `next-<sha>`).
-3. When the candidate image passes, promote: fast-forward `develop` to the
-   candidate commit, tag it `develop/<date>-<upstream7>`, and record the upstream
+1. Rebase every manifest PR tip onto `upstream/master` (stacked branches with
+   `rebase --onto`). Force-push those tips to origin with `--force-with-lease`.
+2. `scripts/fork/rebuild-develop.sh`. Check the printed log.
+3. `scripts/fork/rebuild-develop.sh --push`. That writes
+   `backup/develop-YYYYMMDD-<shortsha>`, updates `origin/develop`, and triggers
+   `develop-image.yml` (`:develop` and `:develop-<sha>`).
+4. Optionally annotate the tip as `develop/<date>-<upstream7>` with the upstream
    and PR-branch SHAs in the tag message.
-4. The `develop` push builds `ghcr.io/rossigee/localai:develop` and `:develop-<sha>`.
+5. Redeploy via the Argo Image Updater track of `develop-<40hex>` into
+   `flux-itx-master` `50-applications/localai/values.yaml`.
 
 ### Add a PR branch
 
@@ -61,10 +69,10 @@ resolve a conflict by editing `develop`.
 
 ## Rules
 
-- Never force-push `develop`. Force-push `develop-next` and `develop-ci` only with
-  `--force-with-lease`.
+- Force-update `develop` only via `rebuild-develop.sh --push` (backup tag +
+  `--force-with-lease`). Never push a `develop-next` remote branch.
 - `develop-ci` may be rewritten, but never deleted. Its protection allows force
-  pushes and blocks deletion.
+  pushes and blocks deletion when that is enabled for resets.
 - Keep `backup/*` snapshots until a promoted tag has been verified.
 - No AI attribution in commits or PRs.
 - Every build passes the Go build with the tags `nosqlite,purego_utp`, plus
@@ -72,9 +80,9 @@ resolve a conflict by editing `develop`.
 
 ## Tokens and secrets
 
-- `FORK_PUSH_TOKEN` (fine-grained PAT: contents and workflows) pushes
-  `develop-next` and `develop`, and dispatches workflows. The built-in token cannot
-  change `.github/workflows/*`, and its pushes do not start other workflows.
+- `FORK_PUSH_TOKEN` (fine-grained PAT: contents and workflows) pushes `develop`
+  and dispatches workflows. The built-in token cannot change
+  `.github/workflows/*`, and its pushes do not start other workflows.
 - The image build uses `GITHUB_TOKEN` with `packages: write`.
 
 ## Known constraints

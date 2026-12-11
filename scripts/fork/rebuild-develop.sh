@@ -1,12 +1,13 @@
 #!/bin/sh
-# Rebuild develop-next from upstream + PR branches + the develop-ci overlay.
+# Rebuild develop from upstream + PR branches + the develop-ci overlay.
 #
 # Usage:
-#   scripts/fork/rebuild-develop.sh            dry run (default): build develop-next locally, print plan
-#   scripts/fork/rebuild-develop.sh --push     also push develop-next to origin (never develop itself)
+#   scripts/fork/rebuild-develop.sh            dry run (default): build locally, print plan
+#   scripts/fork/rebuild-develop.sh --push     backup-tag current develop, then force-update origin/develop
 #
-# Promotion to `develop` is deliberately not done here: CI builds and tests
-# develop-next first, then the rebuild workflow (or a human) promotes it.
+# There is no develop-next staging branch. --push updates develop directly so
+# develop-image.yml builds :develop / :develop-<sha> once. Do not push
+# develop-next or create :next-<sha> tags.
 #
 # On any merge conflict the script stops, prints the conflicting files, removes
 # the temporary worktree and exits 1. It never pushes a partial result.
@@ -24,10 +25,12 @@ OVERLAY=$(resolve_ref "$(overlay_branch)")
 git fetch --quiet "$UP_REMOTE" || die "fetch $UP_REMOTE failed"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || die "working tree has tracked changes; commit or stash first"
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/develop-next.XXXXXX")
-BRANCH="develop-next-$(date -u +%Y%m%d%H%M%S)"
+# Never leave dated develop-next-* branches behind; the temp name is deleted in cleanup.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/rebuild-develop.XXXXXX")
+BRANCH="rebuild-tmp-$(date -u +%Y%m%d%H%M%S)"
 cleanup() {
     git worktree remove --force "$WORK" 2>/dev/null || true
+    git branch -D "$BRANCH" 2>/dev/null || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT INT TERM
@@ -49,7 +52,7 @@ while IFS="$(printf '\t')" read -r name _pr; do
         continue
     fi
     echo "merge $name ($ref)"
-    if ! git merge --no-edit --no-ff -m "Merge PR branch '$name' into develop-next" "$ref" >/dev/null 2>&1; then
+    if ! git merge --no-edit --no-ff -m "Merge PR branch '$name' into develop" "$ref" >/dev/null 2>&1; then
         echo "CONFLICT merging $name:" >&2
         git diff --name-only --diff-filter=U >&2 || true
         git merge --abort 2>/dev/null || true
@@ -74,12 +77,23 @@ done
 
 RESULT=$(git rev-parse HEAD)
 echo
-echo "develop-next: $RESULT"
+echo "develop: $RESULT"
 git log --oneline "$UP_SHA..HEAD" | cat
 
 if [ "$PUSH" = 1 ]; then
-    git push --force-with-lease=develop-next origin "HEAD:refs/heads/develop-next"
-    echo "pushed origin/develop-next"
+    git fetch --quiet origin develop || die "fetch origin/develop failed"
+    OLD=$(git rev-parse refs/remotes/origin/develop)
+    SHORT=$(git rev-parse --short=9 "$OLD")
+    DAY=$(date -u +%Y%m%d)
+    TAG="backup/develop-${DAY}-${SHORT}"
+    if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+        TAG="backup/develop-${DAY}b-${SHORT}"
+    fi
+    git tag -a "$TAG" "$OLD" -m "backup of develop ${OLD} before rebuild to ${RESULT}"
+    git push origin "refs/tags/$TAG"
+    echo "backup tag $TAG -> $OLD"
+    git push --force-with-lease=refs/heads/develop:"$OLD" origin "HEAD:refs/heads/develop"
+    echo "pushed origin/develop ($RESULT)"
 else
     echo "dry run: not pushed (use --push)"
 fi
