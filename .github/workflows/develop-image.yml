@@ -1,20 +1,19 @@
 name: 'build and push develop image'
 
 # Builds the CPU image from ./Dockerfile and pushes it to GHCR.
-#   push to develop      -> ghcr.io/rossigee/localai:develop, :develop-<sha>
-#   push to develop-next -> ghcr.io/rossigee/localai:next-<sha>   (candidate, not yet promoted)
-#   workflow_dispatch    -> builds the chosen branch
+#   push to develop   -> ghcr.io/rossigee/localai:develop, :develop-<sha>
+#   workflow_dispatch -> builds develop
 # There is no :latest tag: it is not reproducible.
+# develop-next / :next-<sha> staging is retired; do not revive it.
 
 on:
   push:
     branches:
       - develop
-      - develop-next
   workflow_dispatch:
     inputs:
       ref:
-        description: 'Branch to build (develop or develop-next)'
+        description: 'Branch to build (develop only)'
         required: true
         default: develop
 
@@ -54,10 +53,8 @@ jobs:
             develop)
               tags="ghcr.io/rossigee/localai:develop
           ghcr.io/rossigee/localai:develop-${SHA}" ;;
-            develop-next)
-              tags="ghcr.io/rossigee/localai:next-${SHA}" ;;
             *)
-              echo "unsupported branch: $BRANCH" >&2; exit 1 ;;
+              echo "unsupported branch: $BRANCH (develop only; develop-next is retired)" >&2; exit 1 ;;
           esac
           {
             echo "tags<<EOF"
