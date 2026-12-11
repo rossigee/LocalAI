@@ -43,7 +43,7 @@ func (h *Handlers) ListChanges(c echo.Context) error {
 			return fail(c, http.StatusBadRequest, typeInvalid, "unknown status")
 		}
 	}
-	list, err := h.svc.Changes().List(c.Request().Context(), userID(c), statuses...)
+	list, err := h.svc.Changes().List(c.Request().Context(), effectiveUserID(c), statuses...)
 	if err != nil {
 		return failChange(c, err)
 	}
@@ -61,7 +61,7 @@ func (h *Handlers) ListChanges(c echo.Context) error {
 // @Failure 404 {object} schema.ErrorResponse "Not yours or unknown"
 // @Router /api/chats/changes/{id} [get]
 func (h *Handlers) GetChange(c echo.Context) error {
-	p, err := h.svc.Changes().Get(c.Request().Context(), userID(c), c.Param("id"))
+	p, err := h.svc.Changes().Get(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failChange(c, err)
 	}
@@ -89,9 +89,9 @@ func (h *Handlers) ConfirmChange(c echo.Context) error {
 	var p contract.ChangeProposal
 	var err error
 	if body.Content != nil {
-		p, err = h.svc.Changes().ConfirmEdited(c.Request().Context(), userID(c), c.Param("id"), *body.Content)
+		p, err = h.svc.Changes().ConfirmEdited(c.Request().Context(), effectiveUserID(c), c.Param("id"), *body.Content)
 	} else {
-		p, err = h.svc.Changes().Confirm(c.Request().Context(), userID(c), c.Param("id"))
+		p, err = h.svc.Changes().Confirm(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	}
 	if err != nil {
 		return failChange(c, err)
@@ -108,7 +108,7 @@ func (h *Handlers) ConfirmChange(c echo.Context) error {
 // @Failure 409 {object} schema.ErrorResponse "Not waiting"
 // @Router /api/chats/changes/{id}/dismiss [post]
 func (h *Handlers) DismissChange(c echo.Context) error {
-	p, err := h.svc.Changes().Dismiss(c.Request().Context(), userID(c), c.Param("id"))
+	p, err := h.svc.Changes().Dismiss(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failChange(c, err)
 	}
@@ -125,7 +125,7 @@ func (h *Handlers) DismissChange(c echo.Context) error {
 // @Failure 409 {object} schema.ErrorResponse "Not applied, or edited since"
 // @Router /api/chats/changes/{id}/undo [post]
 func (h *Handlers) UndoChange(c echo.Context) error {
-	p, err := h.svc.Changes().Revert(c.Request().Context(), userID(c), c.Param("id"))
+	p, err := h.svc.Changes().Revert(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failChange(c, err)
 	}
@@ -144,7 +144,7 @@ func (h *Handlers) ChangeAudit(c echo.Context) error {
 	if v, err := strconv.Atoi(c.QueryParam("limit")); err == nil && v > 0 {
 		limit = min(v, 200)
 	}
-	evs, err := h.svc.Changes().Events(c.Request().Context(), userID(c), limit)
+	evs, err := h.svc.Changes().Events(c.Request().Context(), effectiveUserID(c), limit)
 	if err != nil {
 		return failChange(c, err)
 	}
@@ -158,7 +158,7 @@ func (h *Handlers) ChangeAudit(c echo.Context) error {
 // @Success 200 {object} studiosvc.ContextFiles "Your context files"
 // @Router /api/chats/context-files [get]
 func (h *Handlers) ListContextFiles(c echo.Context) error {
-	list, err := h.svc.ListContextFiles(c.Request().Context(), userID(c))
+	list, err := h.svc.ListContextFiles(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failChange(c, err)
 	}

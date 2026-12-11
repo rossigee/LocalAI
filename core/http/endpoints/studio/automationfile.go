@@ -228,7 +228,7 @@ func (h *Handlers) ExportTrigger(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	ctx, user := c.Request().Context(), userID(c)
+	ctx, user := c.Request().Context(), effectiveUserID(c)
 	t, err := host.GetTrigger(ctx, user, c.Param("id"))
 	if err != nil {
 		return failTrigger(c, err)
@@ -267,7 +267,7 @@ func (h *Handlers) ExportWorkflow(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	ctx, user := c.Request().Context(), userID(c)
+	ctx, user := c.Request().Context(), effectiveUserID(c)
 	wf, _, err := w.GetWorkflow(ctx, user, c.Param("id"))
 	if err != nil {
 		return failWorkflow(c, err)
@@ -317,7 +317,7 @@ func (h *Handlers) ImportAutomation(c echo.Context) error {
 			return nil
 		}
 	}
-	ctx, user := c.Request().Context(), userID(c)
+	ctx, user := c.Request().Context(), effectiveUserID(c)
 	p, err := h.automationParts(ctx, host, user)
 	if err != nil {
 		return failTrigger(c, err)
