@@ -15,10 +15,10 @@ overlay: develop-ci
 branches:
   - name: feat/chat-message-timestamps
     description: "Show when each chat message was written."
-    upstream_pr: null
+    upstream_pr: 13816
   - name: fix/addon-library-sources
     description: "Show only add-on libraries in Find add-ons; clear a stale source filter."
-    upstream_pr: null
+    upstream_pr: 13818
   - name: feat/oidc-groups-project-access
     description: "OIDC groups claim + project group access via workspace grants."
     upstream_pr: null
@@ -30,13 +30,13 @@ branches:
     upstream_pr: null
   - name: fix/aggregate-prefer-discrete-gpu
     description: "Do not add an APU's shared memory to a discrete GPU's VRAM aggregate."
-    upstream_pr: null
+    upstream_pr: 13819
   - name: feat/mail-addon-allow-private-clean
     description: "Let the Mail add-on reach a private mail server when the host allows it."
-    upstream_pr: null
+    upstream_pr: 13820
   - name: fix/nats-frontend-p2p-subjects-clean
     description: "Grant the frontend NATS user p2p.> so it can use p2p.owner.changed."
-    upstream_pr: null
+    upstream_pr: 13821
   - name: fix/chat-send-edit-noop
     description: "Resend when a chat message edit is unchanged; Send edit was a silent no-op."
     upstream_pr: 13800
