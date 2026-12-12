@@ -36,7 +36,7 @@ func (h *Handlers) WorkspaceEvents(c echo.Context) error {
 	if err != nil {
 		return fail(c, http.StatusBadRequest, typeInvalid, "the resume point must be a revision number")
 	}
-	ch, cancel, err := h.svc.SubscribeWorkspace(c.Request().Context(), userID(c), after, resume)
+	ch, cancel, err := h.svc.SubscribeWorkspace(c.Request().Context(), effectiveUserID(c), after, resume)
 	if errors.Is(err, wsfeed.ErrTooManySubscribers) {
 		return fail(c, http.StatusTooManyRequests, "rate_limit_error", "too many open change streams; close one first")
 	}

@@ -18,8 +18,8 @@ func pinUser(c echo.Context, db *gorm.DB) (string, bool) {
 	if db == nil {
 		return auth.AddonLocalOwnerID, true
 	}
-	if u := auth.GetUser(c); u != nil {
-		return u.ID, true
+	if id := auth.EffectiveUserID(c); id != "" {
+		return id, true
 	}
 	return "", false
 }

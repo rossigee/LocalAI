@@ -245,7 +245,7 @@ func (h *Handlers) ListConnectors(c echo.Context) error {
 		return nil
 	}
 	ctx := c.Request().Context()
-	list, err := host.ListConnectors(ctx, userID(c))
+	list, err := host.ListConnectors(ctx, effectiveUserID(c))
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -253,7 +253,7 @@ func (h *Handlers) ListConnectors(c echo.Context) error {
 	for _, i := range list {
 		out.Connectors = append(out.Connectors, connectorOut(i, connectorLang(c)))
 	}
-	shared, err := host.SharedConnectors(ctx, userID(c))
+	shared, err := host.SharedConnectors(ctx, effectiveUserID(c))
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -278,10 +278,10 @@ func (h *Handlers) ShareConnector(c echo.Context) error {
 		return nil
 	}
 	ctx := c.Request().Context()
-	if _, err := host.EnsureShare(ctx, userID(c), c.Param("id")); err != nil {
+	if _, err := host.EnsureShare(ctx, effectiveUserID(c), c.Param("id")); err != nil {
 		return failConnector(c, err)
 	}
-	i, err := host.GetConnector(ctx, userID(c), c.Param("id"))
+	i, err := host.GetConnector(ctx, effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -303,7 +303,7 @@ func (h *Handlers) ConnectorKinds(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	kinds, err := host.ConnectorKinds(c.Request().Context(), userID(c))
+	kinds, err := host.ConnectorKinds(c.Request().Context(), effectiveUserID(c))
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -343,7 +343,7 @@ func (h *Handlers) CreateConnector(c echo.Context) error {
 	if req.AcceptAny && req.ConfirmAcceptAny != acceptAnyConfirmation {
 		return failAcceptAny(c)
 	}
-	i, err := host.CreateConnector(c.Request().Context(), userID(c), connectorIn(req))
+	i, err := host.CreateConnector(c.Request().Context(), effectiveUserID(c), connectorIn(req))
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -361,7 +361,7 @@ func (h *Handlers) GetConnector(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	i, err := host.GetConnector(c.Request().Context(), userID(c), c.Param("id"))
+	i, err := host.GetConnector(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -389,7 +389,7 @@ func (h *Handlers) UpdateConnector(c echo.Context) error {
 	}
 	if req.AcceptAny && req.ConfirmAcceptAny != acceptAnyConfirmation {
 		// Only turning it on is a new decision; a binding that has it keeps it.
-		cur, err := host.GetConnector(c.Request().Context(), userID(c), c.Param("id"))
+		cur, err := host.GetConnector(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 		if err != nil {
 			return failConnector(c, err)
 		}
@@ -397,7 +397,7 @@ func (h *Handlers) UpdateConnector(c echo.Context) error {
 			return failAcceptAny(c)
 		}
 	}
-	i, err := host.UpdateConnector(c.Request().Context(), userID(c), c.Param("id"), connectorIn(req))
+	i, err := host.UpdateConnector(c.Request().Context(), effectiveUserID(c), c.Param("id"), connectorIn(req))
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -417,7 +417,7 @@ func (h *Handlers) DeleteConnector(c echo.Context) error {
 		return nil
 	}
 	h.revokeBeforeDelete(c, host)
-	if err := host.DeleteConnector(c.Request().Context(), userID(c), c.Param("id")); err != nil {
+	if err := host.DeleteConnector(c.Request().Context(), effectiveUserID(c), c.Param("id")); err != nil {
 		return failConnector(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -428,7 +428,7 @@ func (h *Handlers) setConnectorEnabled(c echo.Context, on bool) error {
 	if !ok {
 		return nil
 	}
-	i, err := host.SetConnectorEnabled(c.Request().Context(), userID(c), c.Param("id"), on)
+	i, err := host.SetConnectorEnabled(c.Request().Context(), effectiveUserID(c), c.Param("id"), on)
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -465,7 +465,7 @@ func (h *Handlers) TestConnector(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	bot, err := host.TestConnector(c.Request().Context(), userID(c), c.Param("id"))
+	bot, err := host.TestConnector(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -484,7 +484,7 @@ func (h *Handlers) ConnectorSenders(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	list, err := host.ConnectorSenders(c.Request().Context(), userID(c), c.Param("id"))
+	list, err := host.ConnectorSenders(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -509,7 +509,7 @@ func (h *Handlers) AllowConnectorSender(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	i, err := host.AllowSender(c.Request().Context(), userID(c), c.Param("id"), c.Param("sender"))
+	i, err := host.AllowSender(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("sender"))
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -579,7 +579,7 @@ func (h *Handlers) StartConnectorPairing(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	p, err := host.StartPairing(c.Request().Context(), userID(c), c.Param("id"))
+	p, err := host.StartPairing(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -599,7 +599,7 @@ func (h *Handlers) ConnectorAccess(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	v, err := host.Access(c.Request().Context(), userID(c), c.Param("id"))
+	v, err := host.Access(c.Request().Context(), effectiveUserID(c), c.Param("id"))
 	if err != nil {
 		return failConnector(c, err)
 	}
@@ -674,7 +674,7 @@ func (h *Handlers) ConnectorAccessPreview(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	v, err := host.AccessPreview(c.Request().Context(), userID(c), c.Param("id"), studiosvc.AccessDraft{
+	v, err := host.AccessPreview(c.Request().Context(), effectiveUserID(c), c.Param("id"), studiosvc.AccessDraft{
 		Kind: req.Kind, AgentID: req.AgentID, AcceptAny: req.AcceptAny, Allow: req.Allow, AllowTrust: req.AllowTrust, Channels: channelsIn(req.Channels), ApprovalMode: req.ApprovalMode, Caps: req.Caps, Grants: grantsIn(req.Grants), Sender: req.Sender})
 	if err != nil {
 		return failConnector(c, err)
@@ -722,7 +722,7 @@ func (h *Handlers) RemoveConnectorPaired(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	i, err := host.RemovePaired(c.Request().Context(), userID(c), c.Param("id"), c.Param("sender"))
+	i, err := host.RemovePaired(c.Request().Context(), effectiveUserID(c), c.Param("id"), c.Param("sender"))
 	if err != nil {
 		return failConnector(c, err)
 	}
