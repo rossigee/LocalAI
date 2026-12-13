@@ -127,7 +127,10 @@ func EstimateRuntime(meta *GGUFMeta, opts RuntimeOptions) RuntimeBreakdown {
 // With the layout of a GGUF header it counts, for every layer and every KV
 // head, one key and one value of each token: layers x kv_heads x (key_length
 // x bitsK + value_length x bitsV) / 8 bytes a token. A sliding-window layer
-// counts only the tokens of its window. exact is false when the
+// counts only the tokens of its window, and in a hybrid architecture only
+// the full-attention layers (every full_attention_interval-th block) hold
+// a KV cache at all: the recurrent layers in between keep a fixed-size
+// state instead. exact is false when the
 // header does not give the layers or the KV heads; the size is then the rule
 // of thumb of 2 KiB a token at f16, scaled to the bits.
 func kvCacheBytes(meta *GGUFMeta, ctx uint32, bitsK, bitsV float64) (bytes uint64, exact bool) {
@@ -139,6 +142,12 @@ func kvCacheBytes(meta *GGUFMeta, ctx uint32, bitsK, bitsV float64) (bytes uint6
 	if keyLen > 0 && valLen > 0 {
 		heads := float64(meta.HeadCountKV)
 		full := meta.BlockCount
+		if interval := meta.FullAttentionInterval; interval > 0 {
+			// (i+1) % interval == 0 layers are full attention, as in
+			// llama.cpp: floor(blocks / interval) of them. The rest are
+			// recurrent and hold no KV.
+			full = meta.BlockCount / interval
+		}
 		bits := 0.0
 		// A sliding-window layer keeps the window, not the whole context
 		// (llama.cpp's default, swa_full off).
