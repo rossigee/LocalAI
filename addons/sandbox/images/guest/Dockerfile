@@ -82,6 +82,12 @@ RUN set -eux; \
     groupadd --gid 1000 agent; \
     useradd --uid 1000 --gid 1000 --create-home --home-dir /home/agent --shell /bin/bash agent; \
     mkdir -p /workspace
+# Rossigee fork: trust the Ban Krut Network Services Team root CA so
+# guest tools can verify TLS to internal services (*.bankrut.lan,
+# *.golder.lan) through the proxy. Public cert material; installed in
+# base-tools so every profile inherits it.
+COPY addons/sandbox/images/guest/bknst-root-ca.crt /usr/local/share/ca-certificates/bknst-root-ca.crt
+RUN update-ca-certificates
 # OpenSSH does not use HTTP_PROXY. All profiles use the guest port handler;
 # the host, not this client configuration, decides which CONNECTs may pass.
 COPY addons/sandbox/images/guest/ssh-egress /usr/local/lib/localai/ssh-egress
