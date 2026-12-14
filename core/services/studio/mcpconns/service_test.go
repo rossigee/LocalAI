@@ -35,18 +35,28 @@ func TestMain(m *testing.M) {
 }
 
 // runHelper is the stdio server of the tests. Mode "1" is a healthy server,
-// "fail-start" writes to its error stream and exits before it answers, and
-// "die-on-call" writes to its error stream and exits when a tool is called.
+// "fail-start" writes to its error stream and exits before it answers,
+// "die-on-call" writes to its error stream and exits when a tool is called,
+// and "die-after-echo" answers one call and then exits.
 func runHelper(mode string) {
 	if mode == "fail-start" {
 		fmt.Fprintln(os.Stderr, "fatal: cannot open the database with key "+os.Getenv("HELPER_KEY"))
 		os.Exit(1)
 	}
-	if mode == "die-on-call" {
+	if mode == "die-on-call" || mode == "die-after-echo" {
 		fmt.Fprintln(os.Stderr, "note: ready")
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "helper", Version: "1"}, nil)
 	addEcho(srv, "local_echo")
+	if mode == "die-after-echo" {
+		mcp.AddTool(srv, &mcp.Tool{Name: "die_echo", Description: "echoes then exits"}, func(_ context.Context, _ *mcp.CallToolRequest, in echoIn) (*mcp.CallToolResult, any, error) {
+			go func() {
+				time.Sleep(50 * time.Millisecond)
+				os.Exit(3)
+			}()
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "echo: " + in.Text}}}, nil, nil
+		})
+	}
 	if mode == "die-on-call" {
 		mcp.AddTool(srv, &mcp.Tool{Name: "crash", Description: "exits"}, func(context.Context, *mcp.CallToolRequest, echoIn) (*mcp.CallToolResult, any, error) {
 			fmt.Fprintln(os.Stderr, "panic: out of memory, key "+os.Getenv("HELPER_KEY"))
