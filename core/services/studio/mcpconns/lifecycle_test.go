@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -72,6 +73,45 @@ var _ = Describe("Session lifecycle", func() {
 			return
 		}
 		Expect(tools).NotTo(BeEmpty(), "no echo tool")
+	})
+
+	It("reconnects transparently after the server process exits", func() {
+		e := newEnv()
+		e.admin.Store(true) // a local command needs an administrator
+		ctx := specCtx()
+		self, err := os.Executable()
+		Expect(err).NotTo(HaveOccurred())
+		helperEnv := map[string]string{"MCPCONNS_HELPER": "die-after-echo"}
+		c, err := e.svc.Create(ctx, "u1", mcpconns.Input{Name: "Local", Transport: mcpconns.TransportStdio, Command: self, Env: &helperEnv, Enabled: true})
+		Expect(err).NotTo(HaveOccurred())
+
+		tools, missing := e.svc.Resolve(ctx, "u1", []string{c.ID}, false)
+		Expect(missing).To(BeEmpty())
+		tool := func(name string) *mcpconns.Tool {
+			for i := range tools {
+				if tools[i].Name == name {
+					return &tools[i]
+				}
+			}
+			return nil
+		}
+		dieEcho, echo := tool("die_echo"), tool("local_echo")
+		Expect(dieEcho).NotTo(BeNil(), "no die_echo tool")
+		Expect(echo).NotTo(BeNil(), "no local_echo tool")
+
+		// The first call answers and the server process then exits,
+		// killing the session transport.
+		out, err := dieEcho.Run(ctx, json.RawMessage(`{"text":"one"}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(Equal("echo: one"))
+		time.Sleep(300 * time.Millisecond) // let the client notice the exit
+
+		// The next call through the same resolved tools must reconnect
+		// (respawning the command) instead of failing with
+		// "client is closing" for the rest of the turn.
+		out, err = echo.Run(ctx, json.RawMessage(`{"text":"two"}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(Equal("echo: two"))
 	})
 
 	It("opens no session after Close", func() {
