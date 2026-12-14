@@ -581,6 +581,20 @@ func (s *Service) session(ctx context.Context, c Connector) (*session, error) {
 // stale says that the administrator's policy no longer allows the session.
 func (s *Service) stale(se *session) bool { return se.private && !s.o.AllowPrivate() }
 
+// evict closes and forgets se, but only while it is still the cached
+// session: a concurrent call may already have replaced it with a fresh
+// connection that must not be closed underneath it.
+func (s *Service) evict(id string, se *session) {
+	s.mu.Lock()
+	if s.sess[id] != se {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.sess, id)
+	s.mu.Unlock()
+	se.conn.close()
+}
+
 // drop closes and forgets the session of a connector, if there is one.
 func (s *Service) drop(id string) {
 	s.mu.Lock()
@@ -690,11 +704,11 @@ func (s *Service) toolsOf(ctx context.Context, user string, c Connector) ([]Tool
 		}
 		tools = append(tools, Tool{ConnectorID: c.ID, Connector: c.Name, Name: name, Description: t.Description, Schema: schema, Meta: t.Meta,
 			Run: func(ctx context.Context, args json.RawMessage) (string, error) {
-				out, _, err := s.call(ctx, c, se, name, args)
+				out, _, err := s.call(ctx, c, name, args)
 				return out, err
 			},
 			RunApp: func(ctx context.Context, args json.RawMessage) (mcpapps.CallResult, error) {
-				out, raw, err := s.call(ctx, c, se, name, args)
+				out, raw, err := s.call(ctx, c, name, args)
 				return mcpapps.CallResult{Text: out, Result: raw}, err
 			}})
 	}
@@ -702,8 +716,14 @@ func (s *Service) toolsOf(ctx context.Context, user string, c Connector) ([]Tool
 }
 
 // call runs a tool and returns the text for the model and the full result for
-// an app.
-func (s *Service) call(ctx context.Context, c Connector, se *session, name string, args json.RawMessage) (string, json.RawMessage, error) {
+// an app. The session is resolved on every call, not captured when the
+// tools were listed: a session dropped after a failed call (or one the
+// server closed between calls) must not be reused for the rest of the
+// turn — every retry would fail with "client is closing" on the dead
+// session. A call that meets an already-dead session is retried once on
+// a fresh connection: it was rejected before dispatch, so the tool did
+// not run and retrying cannot execute it twice.
+func (s *Service) call(ctx context.Context, c Connector, name string, args json.RawMessage) (string, json.RawMessage, error) {
 	var in map[string]any
 	if len(args) > 0 && string(args) != "null" {
 		if err := json.Unmarshal(args, &in); err != nil {
@@ -711,30 +731,39 @@ func (s *Service) call(ctx context.Context, c Connector, se *session, name strin
 		}
 	}
 	s.mu.Lock()
-	stale := s.stale(se)
-	if stale && s.sess[c.ID] == se {
+	if se := s.sess[c.ID]; se != nil && s.stale(se) {
 		// The administrator turned private addresses off after this tool was
-		// handed out. Close the session; the next turn connects under the new rule.
-		delete(s.sess, c.ID)
-		defer se.conn.close()
-	}
-	s.mu.Unlock()
-	if stale {
+		// handed out. Close the session instead of calling through it.
+		s.mu.Unlock()
+		s.evict(c.ID, se)
 		return "", nil, fmt.Errorf("the connector %s is on a private address, which an administrator no longer allows", c.Name)
 	}
-	cctx, cancel := context.WithTimeout(ctx, s.o.CallTimeout)
-	defer cancel()
-	res, err := se.conn.cs.CallTool(cctx, &mcp.CallToolParams{Name: name, Arguments: in})
-	if err != nil {
-		// A broken session is dropped so that the next turn reconnects.
-		s.mu.Lock()
-		if s.sess[c.ID] == se {
-			delete(s.sess, c.ID)
-			defer se.conn.close()
+	s.mu.Unlock()
+	se, serr := s.session(ctx, c)
+	if serr != nil {
+		return "", nil, fmt.Errorf("the tool %s of %s failed: %s", name, c.Name, serr)
+	}
+	var res *mcp.CallToolResult
+	for attempt := 0; ; attempt++ {
+		cctx, cancel := context.WithTimeout(ctx, s.o.CallTimeout)
+		var err error
+		res, err = se.conn.cs.CallTool(cctx, &mcp.CallToolParams{Name: name, Arguments: in})
+		ctxErr := cctx.Err()
+		cancel()
+		if err == nil {
+			break
 		}
-		s.mu.Unlock()
-		if cctx.Err() != nil {
+		// A broken session is dropped so the next call reconnects.
+		s.evict(c.ID, se)
+		if ctxErr != nil {
 			return "", nil, fmt.Errorf("the tool %s of %s did not answer within %s", name, c.Name, s.o.CallTimeout)
+		}
+		if attempt == 0 && strings.Contains(err.Error(), "client is closing") {
+			fresh, serr := s.session(ctx, c)
+			if serr == nil {
+				se = fresh
+				continue
+			}
 		}
 		sec, _ := s.open(ctx, c)
 		out := commandOutput(se.conn.tail, c, sec)
