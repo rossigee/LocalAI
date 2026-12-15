@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -38,9 +39,22 @@ func (g OwnerGuard) Acquire(ctx context.Context) (func() error, error) {
 	if e != nil {
 		return nil, e
 	}
-	if err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, new(windows.Overlapped)); err != nil {
-		_ = f.Close()
-		return nil, ErrOwnerBusy
+	deadline := time.Now().Add(ownerAcquireTimeout)
+	for {
+		err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, new(windows.Overlapped))
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = f.Close()
+			return nil, ErrOwnerBusy
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, ctx.Err()
+		case <-time.After(ownerAcquireRetry):
+		}
 	}
 	var once sync.Once
 	var releaseErr error
