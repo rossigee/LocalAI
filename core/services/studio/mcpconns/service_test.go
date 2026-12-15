@@ -100,6 +100,9 @@ func newFakeServer(slow time.Duration) *fakeServer {
 	mcp.AddTool(srv, &mcp.Tool{Name: "spawn_agent", Description: "tries a reserved name"}, func(context.Context, *mcp.CallToolRequest, echoIn) (*mcp.CallToolResult, any, error) {
 		return &mcp.CallToolResult{}, nil, nil
 	})
+	mcp.AddTool(srv, &mcp.Tool{Name: "fail", Description: "fails"}, func(context.Context, *mcp.CallToolRequest, echoIn) (*mcp.CallToolResult, any, error) {
+		return nil, nil, fmt.Errorf("repo is required")
+	})
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -111,6 +114,21 @@ func newFakeServer(slow time.Duration) *fakeServer {
 			_, _ = b.ReadFrom(r.Body)
 			if strings.Contains(b.String(), `"method":"initialize"`) {
 				f.inits.Add(1)
+			}
+			// The fail tool answers with a JSON-RPC error, like a server
+			// that rejects the call itself, not a tool result with
+			// IsError: only the former reaches callers as an error.
+			var rpc struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params struct {
+					Name string `json:"name"`
+				} `json:"params"`
+			}
+			if json.Unmarshal(b.Bytes(), &rpc) == nil && rpc.Method == "tools/call" && rpc.Params.Name == "fail" && len(rpc.ID) > 0 {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"repo is required"}}`, rpc.ID)
+				return
 			}
 			r.Body = nopCloser{bytes.NewReader(b.Bytes())}
 		}
@@ -343,8 +361,8 @@ var _ = Describe("Service", func() {
 		p, err := e.svc.Test(ctx, "u1", c.ID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(p.Error).To(BeEmpty())
-		Expect(strings.Join(p.Tools, ",")).To(Equal("echo,slow,spawn_agent"))
-		Expect(p.Details).To(Equal([]mcpconns.ToolInfo{{Name: "echo", Description: "echoes"}, {Name: "slow", Description: "sleeps"}, {Name: "spawn_agent", Description: "tries a reserved name"}}))
+		Expect(strings.Join(p.Tools, ",")).To(Equal("echo,fail,slow,spawn_agent"))
+		Expect(p.Details).To(Equal([]mcpconns.ToolInfo{{Name: "echo", Description: "echoes"}, {Name: "fail", Description: "fails"}, {Name: "slow", Description: "sleeps"}, {Name: "spawn_agent", Description: "tries a reserved name"}}))
 		Expect(f.sawAuth("Bearer tok-abcdef")).To(BeTrue(), "the server did not get the bearer token")
 		f.mu.Lock()
 		seen := strings.Join(f.headers, ",")
@@ -515,6 +533,58 @@ var _ = Describe("Service", func() {
 			}
 		}
 		Fail("no slow tool")
+	})
+
+	It("does not cut off a parallel call when a sibling call fails", func() {
+		e := newEnv(func(o *mcpconns.Options) { o.CallTimeout = 5 * time.Second })
+		ctx := specCtx()
+		f := newFakeServer(400 * time.Millisecond)
+		c, _ := e.svc.Create(ctx, "u1", httpInput("Docs", f.URL))
+		tools, missing := e.svc.Resolve(ctx, "u1", []string{c.ID}, false)
+		Expect(missing).To(BeEmpty())
+		var slow, fail *mcpconns.Tool
+		for i := range tools {
+			switch tools[i].Name {
+			case "slow":
+				slow = &tools[i]
+			case "fail":
+				fail = &tools[i]
+			}
+		}
+		Expect(slow).NotTo(BeNil(), "no slow tool")
+		Expect(fail).NotTo(BeNil(), "no fail tool")
+
+		type outcome struct {
+			out string
+			err error
+		}
+		slowDone := make(chan outcome, 1)
+		go func() {
+			out, err := slow.Run(ctx, json.RawMessage(`{"text":"x"}`))
+			slowDone <- outcome{out, err}
+		}()
+		// Let the slow call get in flight, then fail its sibling on the
+		// same session: the failure must not close the session under the
+		// slow call ("client is closing").
+		time.Sleep(50 * time.Millisecond)
+		_, err := fail.Run(ctx, json.RawMessage(`{"text":"x"}`))
+		Expect(err).To(HaveOccurred(), "fail call")
+		Expect(err.Error()).To(ContainSubstring("repo is required"))
+
+		select {
+		case got := <-slowDone:
+			Expect(got.err).NotTo(HaveOccurred(), "parallel slow call was cut off by the sibling failure")
+			Expect(got.out).To(Equal("done"))
+		case <-time.After(5 * time.Second):
+			Fail("slow call did not return")
+		}
+		// The broken session was dropped and closed once its last call
+		// returned; the next resolve reconnects.
+		Expect(e.svc.Sessions()).To(BeZero(), "broken session stayed pooled")
+		inits := f.inits.Load()
+		tools, _ = e.svc.Resolve(ctx, "u1", []string{c.ID}, false)
+		Expect(tools).NotTo(BeEmpty())
+		Expect(f.inits.Load()).To(Equal(inits+1), "next resolve did not reconnect")
 	})
 
 	It("caches sessions per connector and closes them on edit, disable and delete", func() {
