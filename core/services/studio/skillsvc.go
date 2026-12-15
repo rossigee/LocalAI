@@ -306,6 +306,13 @@ func (s *Service) Skills(ctx context.Context, user, conv string) ([]skills.Skill
 		sc = s.scopeOf(ctx, rec)
 		off, addonsOff = s.skillsOffOf(ctx, rec, sc), rec.AddonsOff
 	}
+	// The add-on gate reads the execution status, which needs a scope:
+	// without one the read is scopeless (reported not selected, and
+	// logged as a programming error in ObserveExecution). A listing
+	// for a chat scopes to that chat; with no chat it is a draft
+	// scope, which reads as not reported. A turn's scope is borrowed.
+	ctx, closeScope := s.executionScope(ctx, p, conv)
+	defer closeScope()
 	command, err := s.addonCommandDescriptor(ctx, p, rec, sc)
 	if err != nil {
 		return nil, nil, err
