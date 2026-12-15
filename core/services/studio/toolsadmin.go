@@ -193,6 +193,10 @@ type BuiltinSkillInfo struct {
 // one now and the add-ons to choose from. The choice is the same pin map as
 // for the tools (chats_tool_providers).
 func (s *Service) AdminBuiltinSkills(ctx context.Context, user string) ([]BuiltinSkillInfo, error) {
+	// Draft scope, as in Skills: the add-on gate's status read must
+	// not be scopeless (see ObserveExecution).
+	ctx, closeScope := s.executionScope(ctx, principal(user), "")
+	defer closeScope()
 	command, err := s.addonCommandDescriptor(ctx, principal(user), session.ChatRecord{}, nil)
 	if err != nil {
 		return nil, err
