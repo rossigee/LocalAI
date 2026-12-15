@@ -10,6 +10,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/mudler/LocalAI/core/services/addons/policy"
 	"github.com/mudler/LocalAI/core/services/studio/agents"
 	"github.com/mudler/LocalAI/core/services/studio/egress"
 )
@@ -260,7 +261,17 @@ func (s *Service) AgentsWithShared(ctx context.Context, user string) ([]AgentEnt
 		// The listing is a convenience on top of the user's own agents: a
 		// policy that cannot answer leaves the own list as it is.
 		if views, err = sh.Listing(ctx, p); err != nil {
-			s.log.Warn("studio: could not list the shared agents", "error", err)
+			// A policy denial is the expected answer where the owner
+			// cannot decide sharing from here (the kind is not
+			// registered on the owner, or forwarding is refused):
+			// the caller's own list already stands, and this listing
+			// is polled every few seconds while the UI is open. Log
+			// denials at debug; anything else stays a warning.
+			if errors.Is(err, policy.ErrForbidden) {
+				s.log.Debug("studio: could not list the shared agents", "error", err)
+			} else {
+				s.log.Warn("studio: could not list the shared agents", "error", err)
+			}
 			views = nil
 		}
 	}
