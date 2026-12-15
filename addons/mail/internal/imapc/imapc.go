@@ -325,7 +325,12 @@ func (s *Session) Search(ctx context.Context, folder string, q Query, cursor uin
 			rest = rest[1:]
 		}
 	}
-	const batch = 50
+	// Fetch in small chunks: a folder can hold many deleted-but-not-
+	// expunged UIDs (SEARCH returns them, FETCH answers nothing for
+	// them), and some servers truncate very large FETCH responses.
+	// Small chunks let the loop below skip ghost-only chunks and keep
+	// paging until real messages fill the page.
+	const batch = 10
 	var last uint32 // the newest-first position reached: the next page starts below it
 	for len(rest) > 0 && len(page.Items) < limit && page.Scanned < MaxScan {
 		n := min(batch, len(rest), MaxScan-page.Scanned)
@@ -378,6 +383,14 @@ func (s *Session) summaries(ctx context.Context, uids []imap.UID) ([]Summary, er
 	}
 	out := make([]Summary, 0, len(bufs))
 	for _, b := range bufs {
+		if b.Envelope == nil && b.RFC822Size == 0 {
+			// A FETCH response with no envelope and no size is not a
+			// message (a deleted-not-expunged UID a server answers
+			// emptily, or an undecodable fragment). Skip it instead of
+			// surfacing a phantom summary with a UID that get-message
+			// then rejects.
+			continue
+		}
 		it := Summary{UID: uint32(b.UID), Size: b.RFC822Size, Unseen: true}
 		for _, f := range b.Flags {
 			if f == imap.FlagSeen {
