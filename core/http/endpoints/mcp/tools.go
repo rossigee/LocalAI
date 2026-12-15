@@ -565,12 +565,14 @@ func ListMCPServers(ctx context.Context, sessions []NamedSession) ([]MCPServerIn
 			}
 		}
 
-		prompts, err := sessionPrompts(ctx, ns.Session)
-		if err != nil {
-			xlog.Debug("Failed to list prompts from MCP server", "error", err, "server", ns.Name)
-		} else {
-			for _, p := range prompts {
-				info.Prompts = append(info.Prompts, p.Name)
+		if sessionSupportsPrompts(ns.Session) {
+			prompts, err := sessionPrompts(ctx, ns.Session)
+			if err != nil {
+				xlog.Debug("Failed to list prompts from MCP server", "error", err, "server", ns.Name)
+			} else {
+				for _, p := range prompts {
+					info.Prompts = append(info.Prompts, p.Name)
+				}
 			}
 		}
 
@@ -604,6 +606,22 @@ func IsMCPTool(tools []MCPToolInfo, name string) bool {
 	return false
 }
 
+// sessionSupportsPrompts reports whether a session's server advertised
+// the prompts capability at initialize. A session with no recorded
+// initialize result (made elsewhere, or a test fake) is asked anyway:
+// its answer decides. Most MCP servers offer tools only, and calling
+// prompts/list on them just earns a "prompts not supported" error.
+func sessionSupportsPrompts(s *mcp.ClientSession) bool {
+	if s == nil {
+		return false
+	}
+	res := s.InitializeResult()
+	if res == nil || res.Capabilities == nil {
+		return true
+	}
+	return res.Capabilities.Prompts != nil
+}
+
 // DiscoverMCPPrompts queries each session for its prompts.
 // Deduplicates by prompt name (first server wins).
 func DiscoverMCPPrompts(ctx context.Context, sessions []NamedSession) ([]MCPPromptInfo, error) {
@@ -611,12 +629,19 @@ func DiscoverMCPPrompts(ctx context.Context, sessions []NamedSession) ([]MCPProm
 	var result []MCPPromptInfo
 
 	for _, ns := range sessions {
-		if ns.Session == nil {
+		if ns.Session == nil || !sessionSupportsPrompts(ns.Session) {
 			continue
 		}
 		prompts, err := sessionPrompts(ctx, ns.Session)
 		if err != nil {
-			xlog.Error("Failed to list prompts from MCP server", "error", err, "server", ns.Name)
+			// A server that advertises nothing (or contradicts itself)
+			// and still refuses prompts/list is telling us it has no
+			// prompts: not an error worth a line per discovery.
+			if strings.Contains(err.Error(), "prompts not supported") {
+				xlog.Debug("Failed to list prompts from MCP server", "error", err, "server", ns.Name)
+			} else {
+				xlog.Error("Failed to list prompts from MCP server", "error", err, "server", ns.Name)
+			}
 			continue
 		}
 		for _, p := range prompts {

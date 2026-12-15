@@ -4,7 +4,17 @@ package addons
 import (
 	"net/url"
 	"path/filepath"
+	"time"
 )
+
+// ownerAcquireTimeout bounds how long Acquire waits for a busy owner
+// lock before reporting ErrOwnerBusy. A restart can race the previous
+// holder's release (the process is dying, or the lock is on a network
+// filesystem that releases lazily): one immediate failure used to
+// exit the process and rely on the supervisor restarting it.
+const ownerAcquireTimeout = 15 * time.Second
+
+const ownerAcquireRetry = 250 * time.Millisecond
 
 // OwnerConfig is deployment configuration, never request-supplied authority.
 // Shared filesystems and automatic reassignment are intentionally unsupported.
