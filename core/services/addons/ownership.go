@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 )
 
 func (g OwnerGuard) Acquire(ctx context.Context) (func() error, error) {
@@ -39,9 +40,22 @@ func (g OwnerGuard) Acquire(ctx context.Context) (func() error, error) {
 	if e != nil {
 		return nil, e
 	}
-	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
-		_ = f.Close()
-		return nil, ErrOwnerBusy
+	deadline := time.Now().Add(ownerAcquireTimeout)
+	for {
+		e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if e == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = f.Close()
+			return nil, ErrOwnerBusy
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, ctx.Err()
+		case <-time.After(ownerAcquireRetry):
+		}
 	}
 	var once sync.Once
 	var releaseErr error
