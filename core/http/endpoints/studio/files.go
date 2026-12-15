@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"context"
 	"errors"
 	"io"
 	"mime"
@@ -103,7 +104,13 @@ func failFile(c echo.Context, err error) error {
 		err = workspace.ErrTooLarge
 	}
 	return mapErr(c, err, fileRules, func(c echo.Context, err error) error {
-		xlog.Error("studio: files request failed", "path", c.Request().URL.Path, "error", err)
+		// A canceled context is the client going away (tab closed,
+		// navigation, request superseded), not a files failure.
+		if errors.Is(err, context.Canceled) {
+			xlog.Debug("studio: files request failed", "path", c.Request().URL.Path, "error", err)
+		} else {
+			xlog.Error("studio: files request failed", "path", c.Request().URL.Path, "error", err)
+		}
 		return fail(c, http.StatusInternalServerError, typeServerError, "the request failed")
 	})
 }
