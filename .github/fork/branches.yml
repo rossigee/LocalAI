@@ -43,3 +43,9 @@ branches:
   - name: fix/chat-send-edit-noop
     description: "Resend when a chat message edit is unchanged; Send edit was a silent no-op."
     upstream_pr: 13800
+  - name: fix/mcpconns-close-after-batch-github
+    description: "Close a broken MCP session only when the last parallel call returns, not under its siblings."
+    upstream_pr: null
+  - name: fix/mail-search-ghost-filter
+    description: "Skip deleted-but-not-expunged (ghost) UIDs when paging Mail search results."
+    upstream_pr: null
