@@ -53,18 +53,19 @@ func (defaultGGUFReader) ReadMetadata(ctx context.Context, uri string) (meta *GG
 func ggufFileToMeta(f *gguf.GGUFFile) *GGUFMeta {
 	arch := f.Architecture()
 	meta := &GGUFMeta{
-		BlockCount:           uint32(arch.BlockCount),
-		EmbeddingLength:      uint32(arch.EmbeddingLength),
-		HeadCount:            uint32(arch.AttentionHeadCount),
-		HeadCountKV:          uint32(arch.AttentionHeadCountKV),
-		MaximumContextLength: arch.MaximumContextLength,
-		ExpertCount:          arch.ExpertCount,
-		KeyLength:            arch.AttentionKeyLength,
-		ValueLength:          arch.AttentionValueLength,
-		VocabSize:            arch.VocabularyLength,
-		SlidingWindow:        arch.AttentionSlidingWindow,
-		KeyLengthSWA:         arch.AttentionKeyLengthSWA,
-		ValueLengthSWA:       arch.AttentionValueLengthSWA,
+		BlockCount:            uint32(arch.BlockCount),
+		EmbeddingLength:       uint32(arch.EmbeddingLength),
+		HeadCount:             uint32(arch.AttentionHeadCount),
+		HeadCountKV:           uint32(arch.AttentionHeadCountKV),
+		MaximumContextLength:  arch.MaximumContextLength,
+		ExpertCount:           arch.ExpertCount,
+		KeyLength:             arch.AttentionKeyLength,
+		ValueLength:           arch.AttentionValueLength,
+		VocabSize:             arch.VocabularyLength,
+		SlidingWindow:         arch.AttentionSlidingWindow,
+		FullAttentionInterval: arch.FullAttentionInterval,
+		KeyLengthSWA:          arch.AttentionKeyLengthSWA,
+		ValueLengthSWA:        arch.AttentionValueLengthSWA,
 	}
 	if arch.AttentionSlidingWindow > 0 {
 		for _, swa := range arch.AttentionSlidingWindowLayers {
