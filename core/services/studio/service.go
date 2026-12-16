@@ -1119,6 +1119,13 @@ func (s *Service) CreateAs(ctx context.Context, user string, in CreateInput, ori
 		}
 		collections = projectCollections(proj.Manifest.Defaults, collections, avail)
 	}
+	// A chat a person starts with no agent and no project starts from the
+	// default setup of their composer (LocalAI/setups.json), as the Home page
+	// does: its switches fill the ones the request left unset. An origin runs
+	// unattended, and the assistant has its own tools.
+	if in.AgentID == "" && !in.Assistant && origin.Kind == "" && in.ProjectID == "" {
+		sw = withSetup(s.defaultSetupSwitches(ctx, user), sw)
+	}
 	if err := s.checkConnections(ctx, user, sw.Connections); err != nil {
 		return session.ChatRecord{}, err
 	}
