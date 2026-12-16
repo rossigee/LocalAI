@@ -127,6 +127,13 @@ type session struct {
 	private bool
 	// hidden are the values scrub removes from the server's answers.
 	hidden []string
+	// inflight and broken are guarded by Service.mu. A call that fails marks
+	// the session broken and drops it from the pool, but the connection is
+	// closed only when the last in-flight call on it returns: parallel calls
+	// of one turn share the session, and closing it under them fails the
+	// rest with "client is closing".
+	inflight int
+	broken   bool
 }
 
 // appFilesNote tells the model that the files of a tool with an app view are
@@ -655,18 +662,33 @@ func (s *Service) session(ctx context.Context, c Connector) (*session, error) {
 // stale says that the administrator's policy no longer allows the session.
 func (s *Service) stale(se *session) bool { return se.private && !s.o.AllowPrivate() }
 
-// evict closes and forgets se, but only while it is still the cached
-// session: a concurrent call may already have replaced it with a fresh
-// connection that must not be closed underneath it.
+// evict forgets se and marks it broken, closing its connection once no
+// call is in flight on it: a concurrent call may already have replaced it
+// with a fresh connection that must not be closed underneath it, and
+// parallel calls still running on se must finish first (see release).
 func (s *Service) evict(id string, se *session) {
 	s.mu.Lock()
-	if s.sess[id] != se {
-		s.mu.Unlock()
-		return
+	se.broken = true
+	if s.sess[id] == se {
+		delete(s.sess, id)
 	}
-	delete(s.sess, id)
+	done := se.inflight == 0
 	s.mu.Unlock()
-	se.conn.close()
+	if done {
+		se.conn.close()
+	}
+}
+
+// release returns one in-flight call of se. The last call on a broken
+// session closes its connection.
+func (s *Service) release(se *session) {
+	s.mu.Lock()
+	se.inflight--
+	done := se.inflight == 0 && se.broken
+	s.mu.Unlock()
+	if done {
+		se.conn.close()
+	}
 }
 
 // drop closes and forgets the session of a connector, if there is one.
@@ -831,16 +853,38 @@ func (s *Service) call(ctx context.Context, c Connector, name string, args json.
 	}
 	var res *mcp.CallToolResult
 	for attempt := 0; ; attempt++ {
+		// Hold the session open for this attempt: a sibling call that
+		// fails marks it broken and drops it from the pool, but the
+		// connection closes only when the last in-flight call returns
+		// (release), so parallel calls are not cut off under their feet.
+		// A session already broken by a sibling is replaced before
+		// anything is sent.
+		for {
+			s.mu.Lock()
+			if !se.broken {
+				se.inflight++
+				s.mu.Unlock()
+				break
+			}
+			s.mu.Unlock()
+			fresh, serr := s.session(ctx, c)
+			if serr != nil {
+				return "", nil, nil, fmt.Errorf("the tool %s of %s failed: %s", name, c.Name, serr)
+			}
+			se = fresh
+		}
 		cctx, cancel := context.WithTimeout(ctx, s.o.CallTimeout)
 		var err error
 		res, err = se.conn.cs.CallTool(cctx, &mcp.CallToolParams{Name: name, Arguments: in})
 		ctxErr := cctx.Err()
 		cancel()
 		if err == nil {
+			s.release(se)
 			break
 		}
 		// A broken session is dropped so the next call reconnects.
 		s.evict(c.ID, se)
+		s.release(se)
 		if ctxErr != nil {
 			return "", nil, nil, fmt.Errorf("the tool %s of %s did not answer within %s", name, c.Name, s.o.CallTimeout)
 		}
