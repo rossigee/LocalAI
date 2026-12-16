@@ -49,3 +49,12 @@ branches:
   - name: fix/mail-search-ghost-filter
     description: "Skip deleted-but-not-expunged (ghost) UIDs when paging Mail search results."
     upstream_pr: null
+  - name: feat/plain-chat-default-setup
+    description: "Start plain API chats from the person's default composer setup (setups.json)."
+    upstream_pr: null
+  - name: fix/log-noise-prompts-denials
+    description: "No per-poll/per-call error lines for expected denials and absent MCP prompts; retry the addon owner lock."
+    upstream_pr: null
+  - name: fix/vram-estimate-hybrid-kv
+    description: "Charge KV only for the full-attention layers of hybrid models."
+    upstream_pr: null
