@@ -81,6 +81,24 @@ var _ = Describe("EstimateRuntime", func() {
 		Expect(f16.ComputeBytes).To(Equal(uint64(512 * 8192 * ComputeBufferBytesPerCell)))
 	})
 
+	It("charges KV only for the full-attention layers of a hybrid model", func() {
+		hybrid := &GGUFMeta{BlockCount: 32, EmbeddingLength: 4096, HeadCount: 16, HeadCountKV: 4,
+			KeyLength: 256, ValueLength: 256, FullAttentionInterval: 4}
+		// 8 layers x 4 heads x (256 + 256) values x 2 bytes = 32 KiB a token.
+		r := EstimateRuntime(hybrid, RuntimeOptions{ContextSize: 8192})
+		Expect(r.KVCacheBytes).To(Equal(uint64(32768 * 8192)))
+		Expect(r.Approximate).To(BeFalse())
+		// An interval of 1 charges every layer, as an unset interval does.
+		dense := *hybrid
+		dense.FullAttentionInterval = 1
+		Expect(EstimateRuntime(&dense, RuntimeOptions{ContextSize: 8192}).KVCacheBytes).
+			To(Equal(uint64(32768 * 4 * 8192)))
+		// An interval wider than the model leaves no full-attention layer.
+		recurrent := *hybrid
+		recurrent.FullAttentionInterval = 64
+		Expect(EstimateRuntime(&recurrent, RuntimeOptions{ContextSize: 8192}).KVCacheBytes).To(BeZero())
+	})
+
 	It("reads an unknown cache type as f16", func() {
 		r := EstimateRuntime(llama8B, RuntimeOptions{ContextSize: 4096, CacheTypeK: "nope"})
 		Expect(r.CacheTypeK).To(Equal("f16"))
@@ -97,6 +115,10 @@ var (
 	// 2048 / 32 is 64, so the stated key and value lengths must win.
 	qwen3_30BA3B = &GGUFMeta{BlockCount: 48, EmbeddingLength: 2048, HeadCount: 32, HeadCountKV: 4,
 		KeyLength: 128, ValueLength: 128, ExpertCount: 128, VocabSize: 151936}
+	// Qwen3.5-9B: hybrid gated delta-net. Only every fourth layer is full
+	// attention; the other 24 blocks keep a recurrent state, not a KV cache.
+	qwen35_9B = &GGUFMeta{BlockCount: 32, EmbeddingLength: 4096, HeadCount: 16, HeadCountKV: 4,
+		KeyLength: 256, ValueLength: 256, VocabSize: 248320, FullAttentionInterval: 4}
 )
 
 var _ = Describe("The main VRAM formula on known layouts", func() {
@@ -142,12 +164,19 @@ var _ = Describe("The main VRAM formula on known layouts", func() {
 		Expect(total(gemma, 7_300_000_000, 512, EstimateOptions{})).To(BeNumerically("~", base(7_300_000_000)+48*8192*512, 1))
 	})
 
+	It("Qwen3.5-9B (hybrid): only 8 of 32 layers hold KV, 32 KiB a token", func() {
+		// 8 full layers x 4 KV heads x (256 + 256) values x 2 bytes = 32 KiB
+		// a token. Charging all 32 blocks would ask for four times that.
+		Expect(total(qwen35_9B, 5_966_095_584, 65536, EstimateOptions{})).
+			To(BeNumerically("~", base(5_966_095_584)+32768*65536, 1))
+	})
+
 	It("keeps the size rule of thumb when the header has no layout", func() {
 		Expect(total(nil, 4_000_000_000, 8192, EstimateOptions{})).To(Equal(uint64(4_000_000_000 + 2048*8192)))
 	})
 
 	It("has the KV term of the runtime breakdown, so the two agree", func() {
-		for _, m := range []*GGUFMeta{llama8B, qwen25_7B, qwen3_30BA3B} {
+		for _, m := range []*GGUFMeta{llama8B, qwen25_7B, qwen3_30BA3B, qwen35_9B} {
 			for _, t := range []string{"f16", "q8_0", "q4_0"} {
 				got := total(m, 4_000_000_000, 16384, EstimateOptions{CacheTypeK: t, CacheTypeV: t}) - base(4_000_000_000)
 				Expect(got).To(BeNumerically("~", EstimateRuntime(m, RuntimeOptions{ContextSize: 16384, CacheTypeK: t, CacheTypeV: t}).KVCacheBytes, 1), t)

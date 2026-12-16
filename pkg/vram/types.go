@@ -39,8 +39,14 @@ type GGUFMeta struct {
 	// when they differ.
 	SlidingWindow       uint64 `json:",omitempty"`
 	SlidingWindowLayers uint32 `json:",omitempty"`
-	KeyLengthSWA        uint32 `json:",omitempty"`
-	ValueLengthSWA      uint32 `json:",omitempty"`
+	// FullAttentionInterval is <arch>.full_attention_interval: in a hybrid
+	// architecture only every Nth layer is a full-attention layer holding a
+	// KV cache; the layers in between are recurrent and keep no per-token
+	// KV. Zero when the file does not declare it, meaning every block
+	// holds KV.
+	FullAttentionInterval uint32 `json:",omitempty"`
+	KeyLengthSWA          uint32 `json:",omitempty"`
+	ValueLengthSWA        uint32 `json:",omitempty"`
 }
 
 // GGUFMetadataReader reads GGUF metadata from a URI (e.g. via HTTP Range).
