@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/mudler/LocalAI/core/services/p2ppair"
+	"github.com/mudler/LocalAI/core/telemetry"
 	"github.com/mudler/LocalAI/pkg/sqlitedb"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -44,6 +45,10 @@ func InitDB(databaseURL string) (*gorm.DB, error) {
 	isPostgres := strings.HasPrefix(databaseURL, "postgres://") || strings.HasPrefix(databaseURL, "postgresql://")
 	if isPostgres {
 		db, err = gorm.Open(postgres.Open(databaseURL), cfg)
+		if err == nil {
+			// Database calls made while serving a request become child spans of it.
+			err = db.Use(telemetry.GORMPlugin())
+		}
 	} else {
 		db, err = sqlitedb.Open(databaseURL, cfg)
 	}
