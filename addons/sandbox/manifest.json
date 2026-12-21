@@ -28,6 +28,7 @@
     "hostOperations": {
       "optional": [
         "egress.audit",
+        "chat.secrets",
         "egress.check",
         "workspace.admin"
       ],

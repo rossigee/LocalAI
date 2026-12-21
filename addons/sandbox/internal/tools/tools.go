@@ -49,8 +49,15 @@ const NetworkNote = " Network: curl, pip and git use the proxy; a blocked host a
 // 400 characters, so the text is short: where the shell starts, how to name
 // paths, what is saved and the network.
 func Runs(acquire runner.Acquire) []runner.Tool {
+	return RunsWith(acquire, nil)
+}
+
+// RunsWith is Runs with the source of a chat's secrets: the environment
+// entries a command of the chat runs with (see runner.BashOptions.Secrets).
+// Nil: no secrets.
+func RunsWith(acquire runner.Acquire, secrets func(ctx context.Context) ([]string, error)) []runner.Tool {
 	desc := "Run bash. " + workfiles.ShellHintShort + " Only " + runner.GuestHome + " is saved." + NetworkNote
-	return []runner.Tool{runner.Bash(acquire, runner.BashOptions{MaxTimeout: MaxTimeout, Description: desc})}
+	return []runner.Tool{runner.Bash(acquire, runner.BashOptions{MaxTimeout: MaxTimeout, Description: desc, Secrets: secrets})}
 }
 
 // The settings tools. status is offered to everyone; set-backend and

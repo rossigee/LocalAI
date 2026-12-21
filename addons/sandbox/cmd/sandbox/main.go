@@ -121,8 +121,10 @@ func main() {
 			// process itself before it removes their folders.
 			StateDir:     filepath.Join(s.DataDir, "run"),
 			KeepStateDir: true,
-			Tools:        tools.Runs,
-			MissingTool:  func(profile string) string { return sandbox.MissingToolNote(profile, deliv.Known()) },
+			Tools: func(acquire runner.Acquire) []runner.Tool {
+				return tools.RunsWith(acquire, store.ChatSecrets)
+			},
+			MissingTool: func(profile string) string { return sandbox.MissingToolNote(profile, deliv.Known()) },
 			Profile: func(ctx context.Context, r runner.Request) (runner.Choice, error) {
 				// First what the host says: the call may name a custom
 				// profile that is new or changed.
