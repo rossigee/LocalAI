@@ -35,6 +35,7 @@ var descriptions = map[string]description{
 	"workspace.changes":            {"See workspace changes", "See which files of a chat's workspace changed.", RiskRead},
 	"workspace.admin":              {"Check for an administrator", "Ask whether the current person is an administrator, for the add-on's settings.", RiskRead},
 	"egress.check":                 {"Check network access", "Ask the host whether a network connection is allowed.", RiskNetwork},
+	"chat.secrets":                 {"Read a chat's secrets", "Read the secrets an owner gave a chat, as environment entries for commands the sandbox runs for that chat. The values are credentials.", RiskRead},
 	"egress.audit":                 {"Record network decisions", "Record the decision about a network connection in the audit log.", RiskNetwork},
 	"connector.inbound":            {"Receive messages", "Let a connector hand incoming messages from outside to a chat.", RiskNetwork},
 	"connector.file.put":           {"Receive files", "Move files from a connector into chats.", RiskChangesData},

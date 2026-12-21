@@ -26,6 +26,10 @@ func (admissionInbox) Ingest(context.Context, string, contract.ConnectorInbound)
 
 type admissionClientJobs struct{ ClientJobHost }
 type admissionClientLister struct{ ClientLister }
+type admissionChatSecrets struct{}
+
+func (admissionChatSecrets) Env(context.Context, Call) ([]string, error) { return nil, nil }
+
 type admissionGrants struct{ ClientGrantSource }
 
 func registeredBuiltinOperations() []string {
@@ -57,6 +61,7 @@ func registeredBuiltinOperations() []string {
 	Expect(RegisterSetup(b, nil, nil)).To(Succeed())
 	Expect(RegisterUserLimit(b, nil, nil)).To(Succeed())
 	Expect(RegisterP2P(b, nil, nil, nil)).To(Succeed())
+	Expect(RegisterChatSecrets(b, admissionChatSecrets{})).To(Succeed())
 	store, err := delegations.NewFileStore("")
 	Expect(err).NotTo(HaveOccurred())
 	Expect(RegisterDelegated(b, &DelegatedHost{Store: store,
