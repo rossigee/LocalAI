@@ -688,6 +688,9 @@ func API(application *application.Application) (*echo.Echo, error) {
 		if err := application.RegisterAddonEgress(); err != nil {
 			return nil, err
 		}
+		if err := application.RegisterAddonChatSecrets(); err != nil {
+			return nil, err
+		}
 		if err := application.RegisterAddonClientJobs(); err != nil {
 			return nil, err
 		}
@@ -926,7 +929,7 @@ func API(application *application.Application) (*echo.Echo, error) {
 		xlog.Info("LocalAI API server shutting down")
 	})
 
-	routes.RegisterStudioRoutes(e, application.StudioService(), routes.NewStudioModelChecker(application), adminMiddleware, routes.NewStudioOAuth(application), routes.NewStudioUserLookup(application), routes.NewStudioIncognito(application), routes.NewStudioTypedMessages(application))
+	routes.RegisterStudioRoutes(e, application.StudioService(), routes.NewStudioModelChecker(application), adminMiddleware, routes.NewStudioOAuth(application), routes.NewStudioUserLookup(application), routes.NewStudioIncognito(application), routes.NewStudioTypedMessages(application), routes.NewStudioChatSecrets(application))
 	// The notification center works with the chats on or off.
 	routes.RegisterNotificationRoutes(e, application.Notifier(), application.NotifyPusher(), application.StudioService() != nil)
 

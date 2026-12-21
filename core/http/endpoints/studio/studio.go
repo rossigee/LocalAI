@@ -69,6 +69,10 @@ type Handlers struct {
 	// authOn says whether requests are authenticated; nil means that no
 	// message counts as typed (see WithTypedMessages).
 	authOn func() bool
+	// secrets keeps the secrets of the chats (see WithChatSecrets); nil
+	// answers 404, and secretsAccounts says whether accounts exist.
+	secrets         ChatSecretStore
+	secretsAccounts func() bool
 }
 
 // New returns the handlers. A nil models skips the model check.

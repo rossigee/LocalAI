@@ -73,6 +73,7 @@ import (
 	"github.com/mudler/LocalAI/core/services/routing/router"
 	"github.com/mudler/LocalAI/core/services/studio"
 	"github.com/mudler/LocalAI/core/services/studio/agents"
+	"github.com/mudler/LocalAI/core/services/studio/chatsecrets"
 	"github.com/mudler/LocalAI/core/services/studio/connectors"
 	"github.com/mudler/LocalAI/core/services/studio/convert"
 	"github.com/mudler/LocalAI/core/services/studio/egress"
@@ -296,6 +297,7 @@ type Application struct {
 	studioHandovers       *studio.Handovers
 	studioHandoversStop   context.CancelFunc // nil on a process that does not drive the jobs
 	studioConnStore       connectors.Store
+	studioChatSecrets     *chatsecrets.Store
 	studioMCPStore        mcpconns.Store
 	studioProjectStore    projects.Store
 	studioMCPConns        *mcpconns.Service

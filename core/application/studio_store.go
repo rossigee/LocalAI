@@ -89,6 +89,7 @@ func (a *Application) initStudioStore() {
 	}
 	a.studioStore, a.studioAgents, a.studioConnStore, a.studioStoreKind = s, ag, cs, kind
 	a.studioMCPStore = ms
+	a.initStudioChatSecrets()
 	a.studioProjectStore = pj
 	if err := a.initStudioTriggerStore(); err != nil {
 		xlog.Warn("Triggers disabled: failed to initialise their store", "error", err)

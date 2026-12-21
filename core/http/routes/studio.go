@@ -60,6 +60,17 @@ func NewStudioIncognito(app *application.Application) studioendpoint.HandlerOpti
 	})
 }
 
+// NewStudioChatSecrets gives the chat routes the store of the secrets an owner
+// gives a chat. Without an authentication database the store is absent and the
+// routes answer 404.
+func NewStudioChatSecrets(app *application.Application) studioendpoint.HandlerOption {
+	var store studioendpoint.ChatSecretStore
+	if st := app.StudioChatSecrets(); st != nil {
+		store = st
+	}
+	return studioendpoint.WithChatSecrets(store, func() bool { return app.AuthDB() != nil })
+}
+
 // NewStudioUserLookup lets the project routes check that the user an
 // administrator names (?user_id=) is a user of this instance. Without an auth
 // database no user is known.
@@ -254,6 +265,9 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.DELETE(base+"/:id/egress/destination-denials/:host/:port", h.DeleteDestinationDenial)
 	e.DELETE(base+"/:id/egress/rules/:host/:port", h.DeleteEgressRule)
 	e.POST(base+"/:id/egress/consent", h.EgressConsent)
+	e.GET(base+"/:id/secrets", h.ListChatSecrets)
+	e.PUT(base+"/:id/secrets/:name", h.PutChatSecret)
+	e.DELETE(base+"/:id/secrets/:name", h.DeleteChatSecret)
 	e.GET(base+"/files/search", h.SearchFiles)
 	// The pages of the workspace: the chats feature lets the request in, and
 	// the handlers check the pages feature too.
