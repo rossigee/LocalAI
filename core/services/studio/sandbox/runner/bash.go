@@ -84,6 +84,46 @@ type BashOptions struct {
 	// means the chat has no folder yet and the call starts in Dir with no
 	// $WORK.
 	WorkDir func(ctx context.Context) string
+	// Secrets, when set, returns environment entries (NAME=value) the host
+	// holds for the chat, such as a git credential. They are added to the
+	// environment of each call after the work folder's, so they win. The
+	// model never sees them: a command that names one is refused, and every
+	// output is scrubbed of its values. Nil: no secrets.
+	Secrets func(ctx context.Context) ([]string, error)
+}
+
+// minSecret is the shortest secret value the scrubber and the command check
+// look for. A shorter value would match ordinary text.
+const minSecret = 8
+
+// secretValues returns the strings of the secret entries that must never
+// reach the model: each value, and each space-separated part of a value (a
+// header such as "Authorization: token X" keeps X whole as one part).
+func secretValues(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		_, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if len(v) >= minSecret {
+			out = append(out, v)
+		}
+		for _, part := range strings.Fields(v) {
+			if len(part) >= minSecret {
+				out = append(out, part)
+			}
+		}
+	}
+	return out
+}
+
+// scrubSecrets replaces each secret value in text with Redacted.
+func scrubSecrets(text string, values []string) string {
+	for _, v := range values {
+		text = strings.ReplaceAll(text, v, "[redacted]")
+	}
+	return text
 }
 
 // WorkDirOf is the default of BashOptions.WorkDir: the work folder in the
@@ -168,8 +208,24 @@ func bash(ctx context.Context, sb sandbox.Sandbox, raw json.RawMessage, o BashOp
 	start := time.Now()
 	// The work folder is made before the call (the host ensures it); with
 	// none, the shell starts in the home as it did before work folders.
+	var secret []string
+	if o.Secrets != nil {
+		s, err := o.Secrets(ctx)
+		if err != nil {
+			return "", fmt.Errorf("the secrets of this chat could not be read; nothing was run: %w", err)
+		}
+		secret = s
+	}
+	values := secretValues(secret)
+	for _, v := range values {
+		if strings.Contains(a.Command, v) {
+			return "", fmt.Errorf("%w: the command names a secret of this chat; it is refused", ErrInvalid)
+		}
+	}
 	dir, env := sandbox.WorkStart(o.WorkDir(ctx), o.Dir)
+	env = append(env, secret...)
 	out, code, err := sandbox.RunCappedEnv(tctx, sb, []string{"bash", "-lc", a.Command}, dir, env, nil, MaxOutput)
+	out = scrubSecrets(out, values)
 	if o.Done != nil {
 		res := BashResult{Command: a.Command, Exit: code, Duration: time.Since(start), TimedOut: errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil}
 		if err != nil {
