@@ -207,16 +207,27 @@ func (d dialect) rebind(q string) string {
 	return b.String()
 }
 
+// The query methods are traced (see trace.go). A row query is traced up to the
+// point database/sql returns its *sql.Row: the error from Scan is not seen there.
 func (c *conn) ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error) {
-	return c.DB.ExecContext(ctx, c.d.rebind(q), args...)
+	ctx, end := traceQuery(ctx, c.d, q)
+	res, err := c.DB.ExecContext(ctx, c.d.rebind(q), args...)
+	end(err)
+	return res, err
 }
 
 func (c *conn) QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
-	return c.DB.QueryContext(ctx, c.d.rebind(q), args...)
+	ctx, end := traceQuery(ctx, c.d, q)
+	rows, err := c.DB.QueryContext(ctx, c.d.rebind(q), args...)
+	end(err)
+	return rows, err
 }
 
 func (c *conn) QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row {
-	return c.DB.QueryRowContext(ctx, c.d.rebind(q), args...)
+	ctx, end := traceQuery(ctx, c.d, q)
+	row := c.DB.QueryRowContext(ctx, c.d.rebind(q), args...)
+	end(nil)
+	return row
 }
 
 // tx is an open database transaction with the same rebinding.
@@ -247,15 +258,24 @@ func (c *conn) begin(ctx context.Context, opts *sql.TxOptions) (*tx, error) {
 }
 
 func (t *tx) ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error) {
-	return t.Tx.ExecContext(ctx, t.d.rebind(q), args...)
+	ctx, end := traceQuery(ctx, t.d, q)
+	res, err := t.Tx.ExecContext(ctx, t.d.rebind(q), args...)
+	end(err)
+	return res, err
 }
 
 func (t *tx) QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
-	return t.Tx.QueryContext(ctx, t.d.rebind(q), args...)
+	ctx, end := traceQuery(ctx, t.d, q)
+	rows, err := t.Tx.QueryContext(ctx, t.d.rebind(q), args...)
+	end(err)
+	return rows, err
 }
 
 func (t *tx) QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row {
-	return t.Tx.QueryRowContext(ctx, t.d.rebind(q), args...)
+	ctx, end := traceQuery(ctx, t.d, q)
+	row := t.Tx.QueryRowContext(ctx, t.d.rebind(q), args...)
+	end(nil)
+	return row
 }
 
 // mapUnique turns a unique-index violation of either database into ErrExists.
