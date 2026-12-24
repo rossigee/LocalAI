@@ -468,7 +468,9 @@ func normalizeOIDCGroups(v any) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(items))
 	for _, it := range items {
-		it = strings.TrimSpace(it)
+		// Lowercased to match project grants, which match group names
+		// case-insensitively.
+		it = strings.ToLower(strings.TrimSpace(it))
 		if it == "" || seen[it] {
 			continue
 		}

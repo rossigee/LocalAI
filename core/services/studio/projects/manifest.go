@@ -97,7 +97,8 @@ func ParseManifest(b []byte) (Manifest, error) {
 	seenGroups := map[string]bool{}
 	cleanGroups := make([]AccessGrant, 0, len(m.Access.Groups))
 	for _, g := range m.Access.Groups {
-		g.Name = strings.TrimSpace(g.Name)
+		// Group names match case-insensitively: the claim side is lowercased too.
+		g.Name = strings.ToLower(strings.TrimSpace(g.Name))
 		g.Mode = strings.ToLower(strings.TrimSpace(g.Mode))
 		if g.Name == "" {
 			return Manifest{}, fmt.Errorf("%w: access.groups.name is empty", ErrInvalid)
