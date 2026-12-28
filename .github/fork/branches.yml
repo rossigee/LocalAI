@@ -43,3 +43,6 @@ branches:
   - name: fix/chat-send-edit-noop
     description: "Resend when a chat message edit is unchanged; Send edit was a silent no-op."
     upstream_pr: 13800
+  - name: fix/mcp-distributed-server-selection
+    description: "Apply the chosen MCP servers on agent workers, not every server of the model."
+    upstream_pr: null
