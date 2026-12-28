@@ -97,28 +97,51 @@ type DistributedToolExecutor struct {
 	modelName    string
 	remote       config.MCPGenericConfig[config.MCPRemoteServers]
 	stdio        config.MCPGenericConfig[config.MCPSTDIOServers]
-	toolDefs     []mcpRemote.MCPToolDef
+	// enabled names the servers the executor may use; empty means all.
+	enabled  []string
+	toolDefs []mcpRemote.MCPToolDef
 }
 
 // NewDistributedToolExecutor creates a ToolExecutor that routes to agent workers.
 // It discovers tools immediately with a discovery request to an agent worker.
+// enabledServers names the servers to use; empty means all of them.
 func NewDistributedToolExecutor(ctx context.Context, agentControl AgentControl, modelName string,
 	remote config.MCPGenericConfig[config.MCPRemoteServers],
 	stdio config.MCPGenericConfig[config.MCPSTDIOServers],
+	enabledServers []string,
 ) *DistributedToolExecutor {
 	e := &DistributedToolExecutor{
 		agentControl: agentControl,
 		modelName:    modelName,
 		remote:       remote,
 		stdio:        stdio,
+		enabled:      enabledServers,
 	}
-	resp, err := DiscoverMCPToolsRemote(ctx, agentControl, modelName, remote, stdio)
+	resp, err := DiscoverMCPToolsRemote(ctx, agentControl, modelName, remote, stdio, enabledServers)
 	if err != nil {
 		xlog.Error("Failed to discover MCP tools (distributed)", "error", err)
 	} else if resp != nil {
-		e.toolDefs = resp.Tools
+		e.toolDefs = toolsOfServers(resp.Tools, enabledServers)
 	}
 	return e
+}
+
+// toolsOfServers keeps the tools of the enabled servers (all of them when
+// enabled is empty). The worker already answers for those servers only; an
+// older worker does not know the choice and answers for every server. Its
+// answer must not offer a tool that would run on a server the caller did not
+// choose.
+func toolsOfServers(tools []mcpRemote.MCPToolDef, enabled []string) []mcpRemote.MCPToolDef {
+	if len(enabled) == 0 {
+		return tools
+	}
+	var kept []mcpRemote.MCPToolDef
+	for _, t := range tools {
+		if slices.Contains(enabled, t.ServerName) {
+			kept = append(kept, t)
+		}
+	}
+	return kept
 }
 
 func (e *DistributedToolExecutor) DiscoverTools(_ context.Context) ([]functions.Function, error) {
@@ -136,7 +159,7 @@ func (e *DistributedToolExecutor) IsTool(name string) bool {
 }
 
 func (e *DistributedToolExecutor) ExecuteTool(ctx context.Context, toolName, arguments string) (string, error) {
-	return ExecuteMCPToolCallRemote(ctx, e.agentControl, e.modelName, e.remote, e.stdio, toolName, arguments)
+	return ExecuteMCPToolCallRemote(ctx, e.agentControl, e.modelName, e.remote, e.stdio, e.enabled, toolName, arguments)
 }
 
 func (e *DistributedToolExecutor) HasTools() bool {
@@ -152,7 +175,7 @@ func NewToolExecutor(ctx context.Context, agentControl AgentControl, modelName s
 	enabledServers []string,
 ) ToolExecutor {
 	if agentControl != nil {
-		return NewDistributedToolExecutor(ctx, agentControl, modelName, remote, stdio)
+		return NewDistributedToolExecutor(ctx, agentControl, modelName, remote, stdio, enabledServers)
 	}
 	sessions, err := namedSessions(ctx, modelName, remote, stdio, enabledServers)
 	if err != nil || len(sessions) == 0 {
