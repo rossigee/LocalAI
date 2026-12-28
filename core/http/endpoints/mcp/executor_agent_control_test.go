@@ -81,14 +81,31 @@ var _ = Describe("MCP routing through AgentControl", func() {
 		Expect(only(exec)).To(Equal([]string{"find"}))
 		Expect(exec.IsTool("send")).To(BeFalse())
 		exec = cache.NewToolExecutor(context.Background(), ac, "agent-control-enabled", remote, stdio, nil)
-		Expect(only(exec)).To(Equal([]string{"find", "send"}), "the cached answer keeps every tool")
-		Expect(ac.discoveries).To(Equal(1))
+		Expect(only(exec)).To(Equal([]string{"find", "send"}))
+		Expect(ac.discoveries).To(Equal(2), "each server choice is discovered on its own")
+	})
+
+	It("offers no tool of another server when an older worker answers for all of them", func() {
+		ac := &recordingAgentControl{discoveryReply: mcpRemote.MCPDiscoveryResponse{
+			Tools: []mcpRemote.MCPToolDef{
+				{ServerName: "first", ToolName: "lookup", Function: functions.Function{Name: "lookup"}},
+				{ServerName: "second", ToolName: "only_second", Function: functions.Function{Name: "only_second"}},
+			},
+		}}
+		cache := &DiscoveryCache{}
+		for _, exec := range []ToolExecutor{
+			NewToolExecutor(context.Background(), ac, "old-worker", remote, stdio, []string{"second"}),
+			cache.NewToolExecutor(context.Background(), ac, "old-worker", remote, stdio, []string{"second"}),
+		} {
+			Expect(exec.IsTool("lookup")).To(BeFalse())
+			Expect(exec.IsTool("only_second")).To(BeTrue())
+		}
 	})
 
 	It("keeps the worker's tool error text and bounds the call by the tool budget", func() {
 		ac := &recordingAgentControl{toolReply: mcpRemote.MCPToolResponse{Error: "tool 'x' not found"}}
 		start := time.Now()
-		_, err := ExecuteMCPToolCallRemote(context.Background(), ac, "m", remote, stdio, "x", "{}")
+		_, err := ExecuteMCPToolCallRemote(context.Background(), ac, "m", remote, stdio, nil, "x", "{}")
 		Expect(err).To(MatchError("remote MCP tool error: tool 'x' not found"))
 		Expect(ac.toolDeadline).ToNot(BeZero())
 		Expect(ac.toolDeadline.Sub(start)).To(BeNumerically("~", config.DefaultMCPToolTimeout, time.Second))
@@ -97,7 +114,7 @@ var _ = Describe("MCP routing through AgentControl", func() {
 	It("keeps the worker's discovery error text and bounds the call by the discovery budget", func() {
 		ac := &recordingAgentControl{discoveryReply: mcpRemote.MCPDiscoveryResponse{Error: "no MCP servers"}}
 		start := time.Now()
-		_, err := DiscoverMCPToolsRemote(context.Background(), ac, "m", remote, stdio)
+		_, err := DiscoverMCPToolsRemote(context.Background(), ac, "m", remote, stdio, nil)
 		Expect(err).To(MatchError("remote MCP discovery error: no MCP servers"))
 		Expect(ac.discDeadline).ToNot(BeZero())
 		Expect(ac.discDeadline.Sub(start)).To(BeNumerically("~", config.DefaultMCPDiscoveryTimeout, time.Second))
