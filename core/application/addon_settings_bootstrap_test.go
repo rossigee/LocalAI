@@ -50,7 +50,11 @@ func runTestAddonSettingsAuthorityBootstrap() {
 				closed := make(chan observation, 2)
 				a.addonHostSettingsOnClose = func() {
 					_, snapshotErr := a.addonHostSettings.Snapshot(context.Background())
-					release, guardErr := guard.Acquire(context.Background())
+					// Acquire waits for a busy lock. This callback runs while the owner
+					// still holds it, so bound the wait.
+					acquireCtx, stopAcquire := context.WithTimeout(context.Background(), 100*time.Millisecond)
+					defer stopAcquire()
+					release, guardErr := guard.Acquire(acquireCtx)
 					if release != nil {
 						_ = release()
 					}
