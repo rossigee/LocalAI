@@ -53,7 +53,8 @@ func (g OwnerGuard) Acquire(ctx context.Context) (func() error, error) {
 		select {
 		case <-ctx.Done():
 			_ = f.Close()
-			return nil, ctx.Err()
+			// The caller gave up while the lock was held: say so, and why.
+			return nil, errors.Join(ErrOwnerBusy, ctx.Err())
 		case <-time.After(ownerAcquireRetry):
 		}
 	}
