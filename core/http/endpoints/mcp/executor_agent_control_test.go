@@ -18,15 +18,19 @@ type recordingAgentControl struct {
 	discoveries    int
 	toolDeadline   time.Time
 	discDeadline   time.Time
+	toolReq        mcpRemote.MCPToolRequest
+	discReq        mcpRemote.MCPDiscoveryRequest
 }
 
-func (r *recordingAgentControl) ExecuteMCPTool(ctx context.Context, _ mcpRemote.MCPToolRequest) (*mcpRemote.MCPToolResponse, error) {
+func (r *recordingAgentControl) ExecuteMCPTool(ctx context.Context, req mcpRemote.MCPToolRequest) (*mcpRemote.MCPToolResponse, error) {
+	r.toolReq = req
 	r.toolDeadline, _ = ctx.Deadline()
 	reply := r.toolReply
 	return &reply, nil
 }
 
-func (r *recordingAgentControl) DiscoverMCPTools(ctx context.Context, _ mcpRemote.MCPDiscoveryRequest) (*mcpRemote.MCPDiscoveryResponse, error) {
+func (r *recordingAgentControl) DiscoverMCPTools(ctx context.Context, req mcpRemote.MCPDiscoveryRequest) (*mcpRemote.MCPDiscoveryResponse, error) {
+	r.discReq = req
 	r.discoveries++
 	r.discDeadline, _ = ctx.Deadline()
 	reply := r.discoveryReply
@@ -54,6 +58,67 @@ var _ = Describe("MCP routing through AgentControl", func() {
 		Expect(exec).To(BeAssignableToTypeOf(&DistributedToolExecutor{}))
 		Expect(ac.discoveries).To(Equal(1))
 		Expect(exec.IsTool("weather")).To(BeTrue())
+	})
+
+	Describe("with a selection of servers", func() {
+		var ac *recordingAgentControl
+
+		BeforeEach(func() {
+			ac = &recordingAgentControl{}
+			remote.Servers = config.MCPRemoteServers{
+				"issues": {URL: "http://issues.example"}, "logs": {URL: "http://logs.example"}, "admin": {URL: "http://admin.example"},
+			}
+			stdio.Servers = config.MCPSTDIOServers{"files": {Command: "files"}, "shell": {Command: "shell"}}
+		})
+
+		It("sends the worker only the selected servers, to discover and to run", func() {
+			exec := NewToolExecutor(context.Background(), ac, "m", remote, stdio, []string{"logs", "files", "unknown"})
+			Expect(ac.discReq.RemoteServers.Servers).To(HaveLen(1))
+			Expect(ac.discReq.RemoteServers.Servers).To(HaveKey("logs"))
+			Expect(ac.discReq.StdioServers.Servers).To(HaveLen(1))
+			Expect(ac.discReq.StdioServers.Servers).To(HaveKey("files"))
+
+			_, err := exec.ExecuteTool(context.Background(), "delete_everything", "{}")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(ac.toolReq.RemoteServers.Servers).To(HaveLen(1))
+			Expect(ac.toolReq.RemoteServers.Servers).To(HaveKey("logs"))
+			Expect(ac.toolReq.StdioServers.Servers).To(HaveLen(1))
+			Expect(ac.toolReq.StdioServers.Servers).To(HaveKey("files"))
+			Expect(ac.toolReq.ModelName).To(Equal(ac.discReq.ModelName))
+			Expect(remote.Servers).To(HaveLen(3), "the model's own configuration is not changed")
+		})
+
+		It("sends no server when none of the selected ones exists", func() {
+			NewToolExecutor(context.Background(), ac, "m", remote, stdio, []string{"unknown"})
+			Expect(ac.discReq.RemoteServers.Servers).To(BeEmpty())
+			Expect(ac.discReq.StdioServers.Servers).To(BeEmpty())
+		})
+
+		It("closes the sessions of every selection with the model", func() {
+			for _, name := range []string{"closing", "closing#logs", "closing2"} {
+				_, err := NamedSessionsFromMCPConfig(name, config.MCPGenericConfig[config.MCPRemoteServers]{},
+					config.MCPGenericConfig[config.MCPSTDIOServers]{}, nil)
+				Expect(err).ToNot(HaveOccurred())
+			}
+			DeferCleanup(func() { CloseMCPSessions("closing2") })
+			CloseMCPSessions("closing")
+			namedCache.mu.Lock()
+			defer namedCache.mu.Unlock()
+			Expect(namedCache.models).ToNot(HaveKey("closing"))
+			Expect(namedCache.models).ToNot(HaveKey("closing#logs"))
+			Expect(namedCache.models).To(HaveKey("closing2"))
+		})
+
+		It("names the worker's sessions by the selection, whatever its order", func() {
+			name := func(servers ...string) string {
+				NewToolExecutor(context.Background(), ac, "m", remote, stdio, servers)
+				return ac.discReq.ModelName
+			}
+			Expect(name("logs", "issues")).To(Equal(name("issues", "logs", "logs")))
+			Expect(name("logs")).ToNot(Equal(name("issues")))
+			Expect(name()).To(Equal("m"))
+			Expect(ac.discReq.RemoteServers.Servers).To(HaveLen(3), "no selection means every server")
+		})
 	})
 
 	It("keeps the worker's tool error text and bounds the call by the tool budget", func() {

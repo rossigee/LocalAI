@@ -780,7 +780,7 @@ func CloseMCPSessions(modelName string) {
 	cache.mu.Unlock()
 
 	// Close sessions in the named cache
-	if m := takeNamed(modelName); m != nil {
+	for _, m := range takeNamed(modelName) {
 		m.close()
 	}
 
