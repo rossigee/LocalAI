@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -175,14 +176,20 @@ func (m *modelSessions) close() {
 	m.cancel()
 }
 
-// takeNamed removes the sessions of name from the cache and returns them, to
-// be closed without the cache lock.
-func takeNamed(name string) *modelSessions {
+// takeNamed removes the sessions of name from the cache, those of its server
+// selections included (see selectServers), and returns them, to be closed
+// without the cache lock.
+func takeNamed(name string) []*modelSessions {
 	namedCache.mu.Lock()
 	defer namedCache.mu.Unlock()
-	m := namedCache.models[name]
-	delete(namedCache.models, name)
-	return m
+	var taken []*modelSessions
+	for key, m := range namedCache.models {
+		if key == name || strings.HasPrefix(key, name+selectionMark) {
+			taken = append(taken, m)
+			delete(namedCache.models, key)
+		}
+	}
+	return taken
 }
 
 func closeAllNamed() {

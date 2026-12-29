@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/http/auth"
@@ -152,6 +153,7 @@ func NewToolExecutor(ctx context.Context, agentControl AgentControl, modelName s
 	enabledServers []string,
 ) ToolExecutor {
 	if agentControl != nil {
+		modelName, remote, stdio = selectServers(modelName, remote, stdio, enabledServers)
 		return NewDistributedToolExecutor(ctx, agentControl, modelName, remote, stdio)
 	}
 	sessions, err := NamedSessionsFromMCPConfig(modelName, remote, stdio, enabledServers)
@@ -162,6 +164,37 @@ func NewToolExecutor(ctx context.Context, agentControl AgentControl, modelName s
 		return &LocalToolExecutor{} // empty, HasTools() returns false
 	}
 	return NewLocalToolExecutor(ctx, sessions)
+}
+
+// selectionMark separates the model from the servers in the name of the sessions
+// of a selection (see selectServers).
+const selectionMark = "#"
+
+// selectServers narrows an MCP configuration to the enabled servers, before it
+// goes to an agent worker: a worker offers and runs every server it is sent. An
+// empty selection keeps all servers, as in NamedSessionsFromMCPConfig. A worker
+// caches sessions by name and closes them when the configuration under a name
+// changes, so each selection gets a name of its own.
+func selectServers(modelName string,
+	remote config.MCPGenericConfig[config.MCPRemoteServers],
+	stdio config.MCPGenericConfig[config.MCPSTDIOServers],
+	enabledServers []string,
+) (string, config.MCPGenericConfig[config.MCPRemoteServers], config.MCPGenericConfig[config.MCPSTDIOServers]) {
+	if len(enabledServers) == 0 {
+		return modelName, remote, stdio
+	}
+	r, s := config.MCPRemoteServers{}, config.MCPSTDIOServers{}
+	for _, name := range enabledServers {
+		if v, ok := remote.Servers[name]; ok {
+			r[name] = v
+		}
+		if v, ok := stdio.Servers[name]; ok {
+			s[name] = v
+		}
+	}
+	names := slices.Compact(slices.Sorted(slices.Values(enabledServers)))
+	remote.Servers, stdio.Servers = r, s
+	return modelName + selectionMark + strings.Join(names, ","), remote, stdio
 }
 
 // AsUser returns an executor that runs every tool call with the rights of u:
