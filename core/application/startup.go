@@ -113,7 +113,7 @@ func New(opts ...config.AppOption) (*Application, error) {
 		if err := ensureAuthDBDirs(options); err != nil {
 			return nil, err
 		}
-		authDB, err := auth.InitDB(options.Auth.DatabaseURL)
+		authDB, err := auth.InitDB(options.Auth.DatabaseURL, auth.WithMaxConns(options.Auth.DatabaseMaxConns))
 		if err != nil {
 			return nil, fmt.Errorf("failed to initialize auth database: %w", err)
 		}
