@@ -52,8 +52,11 @@ func EffectiveUserID(c echo.Context) string {
 // target, since it is a property of the caller's own account, not of the
 // acting administrator.
 func EffectiveStorageUserID(c echo.Context) string {
-	if c.QueryParam(UserIDQueryParam) == "" {
+	target := EffectiveUserID(c)
+	// Naming yourself is not acting for someone else: the legacy-owner mapping
+	// of your own storage stays.
+	if user := GetUser(c); c.QueryParam(UserIDQueryParam) == "" || (user != nil && user.ID == target) {
 		return GetStorageUserID(c)
 	}
-	return EffectiveUserID(c)
+	return target
 }
