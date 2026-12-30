@@ -61,3 +61,6 @@ branches:
   - name: fix/mcp-distributed-server-selection
     description: "Apply the chosen MCP servers on agent workers, not every server of the model."
     upstream_pr: null
+  - name: fix/ledger-pending-after-restart
+    description: "Recover a pending add-on launch record whose process cannot be running, instead of failing every start."
+    upstream_pr: null
