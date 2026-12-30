@@ -11,10 +11,11 @@ upstream:
 
 overlay: develop-ci
 
-# Overlay commits that upstream now carries. The rebuild does not cherry-pick
-# them: develop-ci is never rewritten, so they stay in its history.
+# Overlay files whose fork change upstream now carries. The rebuild keeps
+# upstream's copy of them: develop-ci is never rewritten, so its history still
+# holds the change.
 overlay_landed:
-  - 52b66bf454a9b0e83e3321f45fbb4fd71f0a9479  # security scan SARIF permission
+  - .github/workflows/secscan.yaml  # SARIF upload permission
 
 # Each entry: name = local branch to merge (or origin/<name> if no local branch).
 # The -r2 branches are one stack: each contains the ones listed above it.

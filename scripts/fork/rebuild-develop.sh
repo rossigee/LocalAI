@@ -62,25 +62,22 @@ while IFS="$(printf '\t')" read -r name _pr; do
 done < "$PRS_FILE"
 rm -f "$PRS_FILE"
 
-# 2. develop-ci overlay: every commit it adds above upstream, cherry-picked in order.
+# 2. develop-ci overlay: its net change above upstream, as one commit. Its
+#    commits are not replayed one by one: develop-ci has merged pull requests,
+#    and a linear replay loses their conflict resolutions.
 OVERLAY_BASE=$(git merge-base "$OVERLAY" "$UP")
-OVERLAY_COMMITS=$(git rev-list --reverse "$OVERLAY_BASE..$OVERLAY" --no-merges)
-LANDED=$(manifest_get "' '.join(d.get('overlay_landed') or [])")
-for c in $OVERLAY_COMMITS; do
-    case " $LANDED " in
-        *" $c "*)
-            echo "skip  $(git log -1 --format='%h %s' "$c") (already in upstream)"
-            continue
-            ;;
-    esac
-    echo "pick  $(git log -1 --format='%h %s' "$c")"
-    if ! git cherry-pick --allow-empty "$c" >/dev/null 2>&1; then
-        echo "CONFLICT cherry-picking $c:" >&2
-        git diff --name-only --diff-filter=U >&2 || true
-        git cherry-pick --abort 2>/dev/null || true
-        exit 1
-    fi
+set -- .
+for f in $(manifest_get "' '.join(d.get('overlay_landed') or [])"); do
+    echo "skip  $f (fork change already in upstream)"
+    set -- "$@" ":(exclude)$f"
 done
+echo "apply $OVERLAY ($(git rev-parse --short=9 "$OVERLAY"))"
+if ! git diff --binary "$OVERLAY_BASE" "$OVERLAY" -- "$@" | git apply --3way --index; then
+    echo "CONFLICT applying $OVERLAY:" >&2
+    git diff --name-only --diff-filter=U >&2
+    exit 1
+fi
+git commit --quiet -m "ci(fork): apply the $(overlay_branch) overlay ($(git rev-parse --short=9 "$OVERLAY"))"
 
 RESULT=$(git rev-parse HEAD)
 echo
