@@ -106,4 +106,13 @@ var _ = Describe("Packaged KVM programs", func() {
 		Expect(os.WriteFile(marker, nil, 0o600)).To(Succeed())
 		Expect(inContainer(filepath.Join(dir, "a"), marker)).To(BeTrue(), "a marker file was not recognised")
 	})
+
+	// A Kubernetes pod writes no marker file of its own; it mounts the service
+	// account directory. Without it in the list a pod reports "not a container"
+	// and the KVM backend demands bubblewrap, which a packaged pod does not
+	// carry, so the backend stays unavailable and the chats fall back to gVisor.
+	It("lists the Kubernetes service account mount among the container markers", func() {
+		Expect(containerMarkers).To(ContainElement("/var/run/secrets/kubernetes.io/serviceaccount"),
+			"a Kubernetes pod would not be recognised as a container")
+	})
 })

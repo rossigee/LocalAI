@@ -64,8 +64,14 @@ func installKVMTools(srcDir, dstDir, arch string, pins map[string]map[string]str
 	return bins, nil
 }
 
-// containerMarkers are files that a container runtime creates.
-var containerMarkers = []string{"/.dockerenv", "/run/.containerenv"}
+// containerMarkers are what a container runtime leaves behind: the file
+// Docker creates, the file Podman creates, and the service account directory
+// Kubernetes mounts into every pod that automounts its token (the default, and
+// the only container signal a pod has - it writes no marker file of its own).
+// Without the Kubernetes marker a pod reports "not a container" and the KVM
+// backend demands bubblewrap, which a packaged pod does not carry; the pod is
+// already the isolation, so the marker must be recognised.
+var containerMarkers = []string{"/.dockerenv", "/run/.containerenv", "/var/run/secrets/kubernetes.io/serviceaccount"}
 
 // inContainer says whether one of the marker files exists.
 func inContainer(markers ...string) bool {
