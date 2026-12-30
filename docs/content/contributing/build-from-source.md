@@ -56,6 +56,21 @@ go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@1958fcbe2ca8bd93af633f1
 ```
 
 {{% /tab %}}
+{{% tab title="openSUSE" %}}
+
+```bash
+zypper install go make protobuf-devel protoc-gen-go-grpc
+```
+
+After you have golang installed and working, you can install the required binaries for compiling the golang protobuf components via the following commands
+
+```bash
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.34.2
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@1958fcbe2ca8bd93af633f11e97d44e567e945af
+
+```
+
+{{% /tab %}}
 {{% tab title="From source" %}}
 
 ```bash
@@ -69,7 +84,7 @@ make build
 To build LocalAI with `make`:
 
 ```
-git clone https://github.com/go-skynet/LocalAI
+git clone https://github.com/mudler/LocalAI
 cd LocalAI
 make build
 ```
@@ -88,6 +103,24 @@ In order to build the `LocalAI` container image locally you can use `docker`, fo
 docker build -t localai .
 docker run localai
 ```
+
+#### Faster local rebuilds
+
+Use the same BuildKit builder for successive `docker build` or
+`docker compose build` runs. The root Dockerfile caches Go module downloads,
+compiled Go packages and npm downloads on that builder. A source edit can
+rerun `make build` while Go reuses unchanged packages. The compiled package
+cache is separate for each target architecture and `BUILD_TYPE`.
+
+The first build fills the caches. Switching builders or pruning the build
+cache can make the next build slower. These caches stay out of the runtime
+image and need no Compose volumes. Docker builds the React UI from source,
+so you can edit the UI and rebuild the image without running npm on the host.
+
+To compare builds, run `docker build --progress=plain -t localai .`, edit a
+source file, then run the same command again. Check the time for `make build`
+and the number of `go: downloading` lines. An unchanged build can skip the
+whole step through Docker's layer cache.
 
 #### Choosing the ROCm release for `hipblas` builds
 
@@ -160,7 +193,7 @@ Install `xcode` from the Apps Store (needed for metalkit)
 ```
 brew install abseil cmake go grpc protobuf wget protoc-gen-go protoc-gen-go-grpc
 
-git clone https://github.com/go-skynet/LocalAI.git
+git clone https://github.com/mudler/LocalAI.git
 
 cd LocalAI
 
@@ -218,7 +251,7 @@ Typically each backend include a Makefile which allow to package the backend.
 In the LocalAI repository, for instance you can build a backend by doing:
 
 ```
-git clone https://github.com/go-skynet/LocalAI.git
+git clone https://github.com/mudler/LocalAI.git
 
 make -C LocalAI/backend/python/vllm
 ```
@@ -230,7 +263,7 @@ Building with docker is simpler as abstracts away all the requirement, and focus
 In the LocalAI repository, you can build a backend by doing:
 
 ```
-git clone https://github.com/go-skynet/LocalAI.git
+git clone https://github.com/mudler/LocalAI.git
 
 make docker-build-<backend-name>
 ```
@@ -245,3 +278,23 @@ Note:
 
 - BUILD_TYPE can be either: `cublas`, `hipblas`, `sycl_f16`, `sycl_f32`, `metal`.
 - BASE_IMAGE is tested on `ubuntu:24.04` (and defaults to it) and `intel/oneapi-basekit:2025.3.2-0-devel-ubuntu24.04` for intel/sycl
+
+#### vLLM on CUDA 13 with a vLLM build newer than the pinned release
+
+The CUDA 13 `vllm` backend installs the vLLM release pinned in
+`backend/python/vllm/requirements-cublas13-after.txt`. When a model needs vLLM code that is not
+in a release yet, pass `VLLM_CUBLAS13_SPEC` with a pip requirement (a version pin or a wheel URL,
+for example a commit wheel from `https://wheels.vllm.ai/<commit>/`); it is installed instead of the
+pinned release, with torch from the cu130 index. Empty (the default) keeps the pinned release.
+
+```bash
+docker build -f backend/Dockerfile.python \
+  --build-arg BACKEND=vllm --build-arg BUILD_TYPE=cublas \
+  --build-arg CUDA_MAJOR_VERSION=13 --build-arg CUDA_MINOR_VERSION=0 \
+  --build-arg VLLM_CUBLAS13_SPEC="https://wheels.vllm.ai/<commit>/<wheel>.whl" \
+  -t local-ai-backend:cuda13-vllm-custom .
+```
+
+Install the image with `POST /api/backends/install-external` (for a local image, save it with
+`docker save` and pass `ocifile:///path/to/image.tar` as `uri`, plus a `name`), then reference
+that name as `backend:` in the model config.

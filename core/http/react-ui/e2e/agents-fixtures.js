@@ -132,6 +132,8 @@ export const DRAFT_TOOLS = {
 export async function installAgents(page, {
   agents = AGENTS, chats = CHATS, triggers = TRIGGERS, runs = RUNS, skills = SKILLS, proposals = [], importWarnings = [], files = null,
   models, collections = ['handbook', 'notes'], bindings = [], connectors = [{ id: 'm1', name: 'Docs', enabled: true }, { id: 'm2', name: 'Parked', enabled: false }],
+  // Where a trigger can report: the answer of GET /api/chats/triggers/destinations.
+  destinations = { connections: [] },
 } = {}) {
   await mockChat(page, { models })
   const s = {
@@ -163,7 +165,7 @@ export async function installAgents(page, {
   await page.route('**/api/notifications/push/**', route => err(route, 409, 'push off'))
 
   // Agents.
-  await page.route(/\/api\/chats\/agents\/[^/?]+$/, route => {
+  await page.route(/\/api\/chats\/agents\/[^/?]+(\?.*)?$/, route => {
     const req = route.request()
     rec(req)
     const id = new URL(req.url()).pathname.split('/').pop()
@@ -186,6 +188,17 @@ export async function installAgents(page, {
       return route.fulfill({ status: 201, json: a })
     }
     return route.fulfill({ json: { agents: s.agents } })
+  })
+
+  // Pause and resume are the only writes of the paused flag.
+  await page.route(/\/api\/chats\/agents\/[^/?]+\/(pause|resume)(\?.*)?$/, route => {
+    const req = route.request()
+    rec(req)
+    const [id, action] = new URL(req.url()).pathname.split('/').slice(-2)
+    const found = s.agents.find(a => a.id === id)
+    if (!found) return err(route, 404, 'no such agent')
+    found.paused = action === 'pause'
+    return route.fulfill({ json: found })
   })
 
   // Agent files and run history, as the server answers them: an export is the
@@ -298,6 +311,11 @@ export async function installAgents(page, {
       return route.fulfill({ status: 201, json: t })
     }
     return route.fulfill({ json: { triggers: s.triggers } })
+  })
+  // Registered last, so it wins over the route of one trigger.
+  await page.route(/\/api\/chats\/triggers\/destinations(\?.*)?$/, route => {
+    rec(route.request())
+    return route.fulfill({ json: destinations })
   })
 
   // Skills.

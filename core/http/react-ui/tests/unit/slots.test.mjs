@@ -172,6 +172,15 @@ test('slots: an action appears only in its declared placement and carries its ow
   assert.deepEqual(slotContributions('chat.composer.actions', { ...ctx, apps: [bad] }).filter(x => x.kind === 'action'), [])
 })
 
+test('slots: a contribution carries the verified glyph URL of its add-on, and none when the add-on has none', () => {
+  const ctx = { apps: [app({ glyph: '/api/addons/apps/notes/glyph?generation=3' })], instances: [instance()], language: 'en', allowed: true }
+  for (const slot of ['chat.composer.actions', 'settings.sections']) {
+    for (const c of slotContributions(slot, ctx)) assert.equal(c.appGlyph, '/api/addons/apps/notes/glyph?generation=3', slot)
+  }
+  for (const c of slotContributions('chat.composer.actions', { ...ctx, apps: [app()] })) assert.equal(c.appGlyph, '')
+  for (const c of slotContributions('chat.composer.actions', { ...ctx, apps: [app({ glyph: 42 })] })) assert.equal(c.appGlyph, '')
+})
+
 test('slots: labels follow the language with a safe fallback', () => {
   assert.equal(localizedLabel({ label: 'Summarize', labels: { en: 'Summarize', it: 'Riassumi' } }, 'it-IT'), 'Riassumi')
   assert.equal(localizedLabel({ label: 'Summarize', labels: { en: 'Summarize', it: 'Riassumi' } }, 'de'), 'Summarize')
@@ -260,7 +269,7 @@ test('slots: the approval frame decides from the stored proposal and never from 
   assert.equal(confirmCall({ ...proposal, id: '../x' }), null)
   // The renderer gets data only: no function, no digest and no way to decide.
   const props = rendererProps(proposal)
-  assert.deepEqual(Object.keys(props).sort(), ['arguments', 'effects', 'proposalId', 'tool'])
+  assert.deepEqual(Object.keys(props).sort(), ['arguments', 'effects', 'proposalId', 'resourceId', 'tool'])
   assert.equal(Object.isFrozen(props), true)
   assert.equal(Object.values(props).some(v => typeof v === 'function'), false)
   assert.equal(JSON.stringify(props).includes('sha256:aa'), false)

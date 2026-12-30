@@ -26,6 +26,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { ENV_NAME, MAX_ENV_NAME, MAX_ENV_VALUE } from '../shared/envVars'
 import type { SecretBackend, SecretStorageView } from '../shared/types'
+import { CRED_ID } from '../core/configTypes'
 
 /** The part of Electron's safeStorage the store uses. */
 export interface SafeStorageLike {
@@ -45,14 +46,17 @@ export const API_KEY_SECRET = 'api_key'
 export const WORKER_TOKEN_SECRET = 'worker_token'
 export const ENV_PREFIX = 'env:'
 export const envSecret = (name: string) => `${ENV_PREFIX}${name}`
+/** A credential that is a startup server setting, by flag. */
+export const SETTING_PREFIX = 'setting:'
+export const settingSecret = (flag: string) => `${SETTING_PREFIX}${flag}`
 export const CRED_PREFIX = 'cred:'
 export const credSecret = (id: string) => `${CRED_PREFIX}${id}`
-/** The id of a registry credential rule: short, no separators that could escape a name. */
-export const CRED_ID = /^[A-Za-z0-9_-]{1,64}$/
+export { CRED_ID }
 
 export function isSecretName(name: string): boolean {
   if (name === API_KEY_SECRET || name === WORKER_TOKEN_SECRET) return true
   if (name.startsWith(CRED_PREFIX)) return CRED_ID.test(name.slice(CRED_PREFIX.length))
+  if (name.startsWith(SETTING_PREFIX)) return /^[a-z0-9-]{1,80}$/.test(name.slice(SETTING_PREFIX.length))
   if (!name.startsWith(ENV_PREFIX)) return false
   const env = name.slice(ENV_PREFIX.length)
   return env.length > 0 && env.length <= MAX_ENV_NAME && ENV_NAME.test(env)

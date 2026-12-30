@@ -3,6 +3,8 @@ package catalog
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -43,6 +45,10 @@ func OpenStore(path string) (*Sources, error) {
 func (s *Sources) Entries() []Source {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.entriesLocked()
+}
+
+func (s *Sources) entriesLocked() []Source {
 	out := make([]Source, 0, len(s.sources))
 	for _, v := range s.sources {
 		if v.Kind == "" {
@@ -59,11 +65,38 @@ func (s *Sources) Entries() []Source {
 	return out
 }
 
+// PolicyStamp covers the source records and the operator's official switch.
+func (s *Sources) PolicyStamp() [32]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.policyStampLocked()
+}
+func (s *Sources) policyStampLocked() [32]byte {
+	raw, _ := json.Marshal(s.entriesLocked())
+	if s.officialOff {
+		raw = append(raw, 1)
+	}
+	return sha256.Sum256(raw)
+}
+
+// HoldPolicy compares while taking the source writer lock. Release it once the
+// installation has a durable prepared record (or has failed before then).
+// Do not call back into Sources while holding the lock.
+func (s *Sources) HoldPolicy(want [32]byte) (release func(), ok bool) {
+	s.mu.Lock()
+	if s.policyStampLocked() != want {
+		s.mu.Unlock()
+		return nil, false
+	}
+	return s.mu.Unlock, true
+}
+
 // AddUser adds a source the user owns. The id must be free, tombstones
 // included: a removed default is brought back with Enable, not by adding it
 // again.
 func (s *Sources) AddUser(src Source) error {
 	src.Default, src.Removed = false, false
+	src.FromFile, src.FileAddons = false, nil
 	if src.Kind == "" {
 		src.Kind = KindAddon
 	}
@@ -114,6 +147,81 @@ func (s *Sources) SetMirrors(id string, mirrors []string) error {
 	s.sources = next
 	s.fresh = false
 	return nil
+}
+
+// ErrFixed is returned when a change would alter the address of a fixed
+// source: a source a signed package approved, with the signer it pinned. Moving
+// it would leave that approval on an address nobody approved.
+var ErrFixed = errors.New("the address of a fixed library source cannot be changed")
+
+// SourceChange is the edit of a source. A nil field is left as it is.
+type SourceChange struct {
+	URL     *string
+	Mirrors *[]string
+}
+
+// Update applies a change to one source and writes it once. A new URL drops
+// what was fetched from the old one, so the source is never listed from an
+// index it no longer points at; the next refresh fills it again. The caller
+// has checked the URL for the kind and signer of the source; this checks it as
+// a stored source and refuses an address another source of the same kind has.
+// It reports whether the URL changed, and the old one.
+func (s *Sources) Update(id string, ch SourceChange) (oldURL string, urlChanged bool, err error) {
+	if ch.Mirrors != nil {
+		if err := ValidateMirrors(*ch.Mirrors); err != nil {
+			return "", false, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, ok := s.sources[id]
+	if !ok || old.Removed {
+		return "", false, fmt.Errorf("%w: %q", ErrNotFound, id)
+	}
+	next := old
+	if ch.URL != nil && *ch.URL != old.URL {
+		if old.Fixed {
+			return "", false, fmt.Errorf("%w: %q", ErrFixed, id)
+		}
+		next.URL = *ch.URL
+		if next.Kind == "" {
+			next.Kind = KindAddon
+		}
+		if !validSource(next) {
+			return "", false, ErrInvalid
+		}
+		for k, v := range s.sources {
+			vk := v.Kind
+			if vk == "" {
+				vk = KindAddon
+			}
+			if k != id && vk == next.Kind && v.URL == next.URL && !v.IsTombstone() {
+				return "", false, fmt.Errorf("%w: %s is already the address of %s", ErrExists, next.URL, k)
+			}
+		}
+		urlChanged = true
+	}
+	if ch.Mirrors != nil {
+		next.Mirrors = *ch.Mirrors
+		if len(next.Mirrors) == 0 {
+			next.Mirrors = nil
+		}
+	}
+	all := map[string]Source{}
+	for k, v := range s.sources {
+		all[k] = v
+	}
+	all[id] = next
+	if err := s.persist(all); err != nil {
+		return "", false, err
+	}
+	s.sources = all
+	s.fresh = false
+	if urlChanged {
+		delete(s.cache, id)
+		s.revision++
+	}
+	return old.URL, urlChanged, nil
 }
 
 // RemoveSource deletes a user source. A default is not deleted: it becomes a
@@ -171,6 +279,9 @@ func (s *Sources) SetEnabled(id string, enabled bool) error {
 func (s *Sources) SetOfficial(on bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.officialOff != !on {
+		s.revision++
+	}
 	s.officialOff = !on
 	changed := false
 	next := make(map[string]Source, len(s.sources))
@@ -232,4 +343,36 @@ func (s *Sources) Conflicts() map[string]string {
 		}
 	}
 	return out
+}
+
+// PublicationRevision is an in-process read token, not a durable authorization.
+func (s *Sources) PublicationRevision() uint64 { s.mu.Lock(); defer s.mu.Unlock(); return s.revision }
+
+// HoldPublication fences source edits and resolver refreshes once the caller
+// has checked their contents. Never call back into Sources while held.
+func (s *Sources) HoldPublication(revision uint64) (func(), bool) {
+	s.mu.Lock()
+	if revision != s.revision {
+		s.mu.Unlock()
+		return nil, false
+	}
+	return s.mu.Unlock, true
+}
+
+// PreparePublication checks the revision and caller before applying any fixed
+// declarations. authorize runs under the store lock and must not re-enter it.
+// On success the caller keeps the lock through its durable journal write.
+func (s *Sources) PreparePublication(revision uint64, raw json.RawMessage, authorize func() error) (release func(), current bool, err error) {
+	release, current = s.HoldPublication(revision)
+	if !current {
+		return nil, false, nil
+	}
+	if err = authorize(); err == nil && raw != nil {
+		err = s.fixedSourcesLocked(raw, true)
+	}
+	if err != nil {
+		release()
+		return nil, true, err
+	}
+	return release, true, nil
 }

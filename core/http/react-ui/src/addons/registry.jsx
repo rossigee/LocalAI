@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars -- components used only inside JSX look unused to this config, which has no eslint-plugin-react */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../context/AuthContext'
@@ -22,6 +22,10 @@ import { actionArguments, proposalIdOf, rendererFor, resultText } from './slots'
 import { createRegistryRequests } from './registryRequests'
 import { dispatchHomeCommand } from './homeCommands'
 import { dispatchModelAction } from './modelActions'
+import { asksForSomething } from './delegationCalls'
+import SetupPanel from '../components/addons/panel/LazySetupPanel'
+import PlacePicker from '../components/places/LazyPlacePicker'
+import { localizedText } from '../components/addons/addonState'
 import './shell.css'
 
 // The add-on registry of the shell. It polls the apps list while something
@@ -88,6 +92,45 @@ export function AddonRegistryProvider({ children, api = addonsApi }) {
   const presentRef = useRef(null)
   const stateRef = useRef({ apps: [], instances: [] })
 
+  // The setup panel of one add-on, over whatever page shows. One at a time:
+  // an add-on that asks again while it is open changes nothing in it.
+  const [setupPanel, setSetupPanel] = useState(null)
+  // Counts the changes the panel made, so that a host page showing the same
+  // setup reads it again.
+  const [setupRevision, setSetupRevision] = useState(0)
+  const pathRef = useRef(location.pathname)
+  pathRef.current = location.pathname
+  const openSetup = useCallback((app, role = '') => {
+    if (!app || !asksForSomething(app.delegable, app.reminders)) return false
+    setSetupPanel(prev => prev || { app, role, path: pathRef.current })
+    return true
+  }, [])
+  const openSetupRef = useRef(openSetup)
+  openSetupRef.current = openSetup
+
+  // The place picker that an add-on opened. The promise of the add-on settles
+  // with what the person confirmed, or null.
+  const [placePick, setPlacePick] = useState(null)
+  const placePickRef = useRef(null)
+  const endPlacePick = useCallback((result) => {
+    const open = placePickRef.current
+    if (!open) return
+    placePickRef.current = null
+    setPlacePick(null)
+    // A confirm that failed or was left partway still saved some places: the
+    // add-on hears of those.
+    open.resolve(result || (open.saved.length ? [...open.saved] : null))
+  }, [])
+  const pickPlaceRef = useRef(null)
+  pickPlaceRef.current = (app, spec, signal) => new Promise((resolve, reject) => {
+    if (!app?.delegable?.includes('connector.notify')) { reject(new Error('This add-on does not send messages')); return }
+    if (placePickRef.current || signal.aborted) { resolve(null); return }
+    const open = { app, spec, path: pathRef.current, resolve, saved: [] }
+    placePickRef.current = open
+    signal.addEventListener('abort', () => { if (placePickRef.current === open) endPlacePick(null) }, { once: true })
+    setPlacePick(open)
+  })
+
   // One stack of host-owned layers. Every layer is tied to an add-on and a
   // generation and closes with it (see the effect below).
   const pushLayer = useCallback((addonId, generation, kind, spec) => {
@@ -117,6 +160,12 @@ export function AddonRegistryProvider({ children, api = addonsApi }) {
           current: () => locationsRef.current.get(app.id),
           openLayer: (kind, spec) => pushLayer(app.id, app.generation, kind, spec),
           presentApproval: (proposalId) => presentRef.current?.(app.id, app.generation, proposalId),
+          // The add-on names only a role. The panel takes everything else from
+          // the server, and the person.
+          openSetup: (spec) => openSetupRef.current(stateRef.current.apps.find(a => a.id === app.id), spec.role),
+          // One picker at a time: a second ask while it is open is answered
+          // as a cancel. A withdrawn add-on closes its picker.
+          pickPlace: (spec) => pickPlaceRef.current(stateRef.current.apps.find(a => a.id === app.id), spec, own),
         },
       }),
     })
@@ -182,9 +231,11 @@ export function AddonRegistryProvider({ children, api = addonsApi }) {
   useEffect(() => {
     manager.disposeAll()
     setLayers([])
+    setSetupPanel(null)
+    endPlacePick(null)
     authority.current.list = EMPTY
     setList(EMPTY)
-  }, [manager, actor])
+  }, [manager, actor, endPlacePick])
 
   // Layers of a withdrawn add-on close with it.
   useEffect(() => {
@@ -197,18 +248,50 @@ export function AddonRegistryProvider({ children, api = addonsApi }) {
     })
   }, [instances])
 
+  // The panel closes when the person leaves the page it was opened over, and
+  // when its add-on is removed or replaced by another version.
+  useEffect(() => { setSetupPanel(prev => (prev && prev.path !== location.pathname ? null : prev)) }, [location.pathname])
+  useEffect(() => { if (placePickRef.current && placePickRef.current.path !== location.pathname) endPlacePick(null) }, [location.pathname, endPlacePick])
+  useEffect(() => {
+    if (list.status !== 'ready') return
+    setSetupPanel(prev => {
+      if (!prev) return prev
+      const now = list.apps.find(a => a.id === prev.app.id)
+      return now && now.version === prev.app.version ? prev : null
+    })
+  }, [list])
+
   useEffect(() => () => { requests.setScope(Symbol('unmounted')); manager.disposeAll() }, [manager, requests])
 
   stateRef.current = { apps: list.apps, instances }
 
+  const acquire = useCallback(() => {
+    let done = false
+    setConsumers(n => n + 1)
+    return () => { if (!done) { done = true; setConsumers(n => Math.max(0, n - 1)) } }
+  }, [])
+
   // The host's approval frame for a stored proposal of an add-on. Confirm and
   // Cancel are the frame's own; the add-on's card only draws the details.
+  // The open dialog keeps the add-on loaded and its list read: the button that
+  // opened it goes away once the change is decided, and without a hold of its
+  // own the dialog would close before it says the outcome.
   const presentApproval = useCallback((addonId, generation, proposalId) => {
+    const keep = () => {
+      const app = stateRef.current.apps.find(a => a.id === addonId)
+      const held = app ? manager.hold(app) : null
+      const done = acquire()
+      return () => { held?.release(); done() }
+    }
     return pushLayer(addonId, generation, 'dialog', {
       title: t('approval.title'),
-      render: ({ close }) => <ApprovalFrame addonId={addonId} proposalId={proposalId} onClose={close} />,
+      render: ({ close }) => (
+        <Keep keep={keep}>
+          <ApprovalFrame addonId={addonId} proposalId={proposalId} onClose={close} />
+        </Keep>
+      ),
     })
-  }, [pushLayer, t])
+  }, [pushLayer, manager, acquire, t])
   presentRef.current = presentApproval
 
   // Runs one declared chat action. A component target opens the add-on's
@@ -252,16 +335,10 @@ export function AddonRegistryProvider({ children, api = addonsApi }) {
       title: c.label,
       render: () => (Renderer
         ? <Renderer result={payload} tool={args.tool} />
-        : <pre className="ad-result" data-testid="addon-result">{resultText(payload)}</pre>),
+        : <pre className="ao-result" data-testid="addon-result">{resultText(payload)}</pre>),
     })
     return true
   }, [pushLayer, presentApproval, t])
-
-  const acquire = useCallback(() => {
-    let done = false
-    setConsumers(n => n + 1)
-    return () => { if (!done) { done = true; setConsumers(n => Math.max(0, n - 1)) } }
-  }, [])
 
   const value = useMemo(() => ({
     // Whether the server said if add-ons are on: until then `allowed` is false
@@ -282,15 +359,19 @@ export function AddonRegistryProvider({ children, api = addonsApi }) {
     runAction,
     openLayer: pushLayer,
     presentApproval,
+    openSetup,
+    setupRevision,
     hold: (app) => manager.hold(app),
     reload: (app) => manager.reload(app),
+    // Loads a withdrawn instance again, once, however many places ask.
+    revive: (app) => { if (manager.get(app.id)?.status === 'unavailable') manager.reload(app) },
     setNotifier: (fn) => { notifierRef.current = fn },
     setLocation: (id, loc) => { locationsRef.current.set(id, loc) },
     // Both lists are built from add-on supplied data. A failure while building
     // them leaves the host with no entries, never with a broken render.
     navigationItems: guarded(() => buildNavigation(list.apps, { language: i18n.language })),
     chatActions: guarded(() => availableChatActions(instances, list.apps, { hasFeature: () => allowed })),
-  }), [actor, serverOn, list, viewed, instances, allowed, refresh, navigateHomeCommand, navigateModelAction, ingest, acquire, manager, i18n.language, runAction, pushLayer, presentApproval])
+  }), [actor, serverOn, list, viewed, instances, allowed, refresh, navigateHomeCommand, navigateModelAction, ingest, acquire, manager, i18n.language, runAction, pushLayer, presentApproval, openSetup, setupRevision])
 
   const boundaryLabels = { title: t('shell.error.title'), text: t('shell.error.text'), retryLabel: t('shell.error.retry') }
   return (
@@ -300,8 +381,32 @@ export function AddonRegistryProvider({ children, api = addonsApi }) {
         <AddonLayer key={layer.id} layer={layer} labels={boundaryLabels} closeLabel={t('shell.layer.close')}
           onClose={() => setLayers(prev => prev.filter(l => l.id !== layer.id))} />
       ))}
+      {placePick && (
+        <Suspense fallback={null}>
+          <PlacePicker
+            addonId={placePick.app.id} addonTitle={localizedText(placePick.app, 'title', i18n.language) || placePick.app.id}
+            resourceId={placePick.spec.resourceId} purposes={placePick.spec.purposes} current={placePick.spec.current}
+            multiple={placePick.spec.multiple} inbox={placePick.spec.inbox} saved={placePick.saved}
+            onClose={() => endPlacePick(null)} onPicked={endPlacePick}
+          />
+        </Suspense>
+      )}
+      {setupPanel && (
+        <Suspense fallback={null}>
+          <SetupPanel app={setupPanel.app} role={setupPanel.role} onClose={() => setSetupPanel(null)} onApplied={() => setSetupRevision(n => n + 1)} />
+        </Suspense>
+      )}
     </RegistryContext.Provider>
   )
+}
+
+// Holds something for as long as its children are on screen. `keep` takes it
+// and returns the release.
+function Keep({ keep, children }) {
+  // Once per open layer: a later render brings a new `keep` for the same thing.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => keep(), [])
+  return children
 }
 
 // The content of a layer. The add-on's render runs here, as a component under
@@ -327,5 +432,5 @@ function AddonLayer({ layer, labels, closeLabel, onClose }) {
   if (kind === 'panel') {
     return <SideSheet title={spec.title} description={spec.description} wide={spec.wide} closeLabel={closeLabel} onClose={close} labelId={`addon-layer-${layer.id}`}>{body}</SideSheet>
   }
-  return <Dialog title={spec.title} description={spec.description} closeLabel={closeLabel} onClose={close} labelId={`addon-layer-${layer.id}`}>{body}</Dialog>
+  return <Dialog title={spec.title} description={spec.description} wide={spec.wide} closeLabel={closeLabel} onClose={close} labelId={`addon-layer-${layer.id}`}>{body}</Dialog>
 }

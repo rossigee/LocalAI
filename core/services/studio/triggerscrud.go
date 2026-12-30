@@ -2,8 +2,11 @@ package studio
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/mudler/LocalAI/core/services/studio/proposals"
 	"github.com/mudler/LocalAI/core/services/studio/triggers"
 	"github.com/mudler/LocalAI/core/services/studio/wellknown"
+	"github.com/mudler/LocalAI/core/services/studio/workflows/fields"
 	"github.com/mudler/LocalAI/core/services/studio/workspace"
 )
 
@@ -52,8 +56,11 @@ type TriggerInput struct {
 	// AgentID is optional. Model is needed unless the agent or the source chat
 	// names one. SourceChatID is the chat the trigger was made from.
 	AgentID, Model, SourceChatID string
-	Enabled                      bool
-	// MinGap is the shortest time between two runs of a file trigger; zero
+	// by is who set the trigger up when that is not the owner. Only the host
+	// fills it, from the chat that asks.
+	by      author
+	Enabled bool
+	// MinGap is the shortest time between two runs of a file or event trigger; zero
 	// is the default of one minute.
 	MinGap time.Duration
 	// The plan of a run (see triggers.Trigger): what it reads, the file it
@@ -61,37 +68,97 @@ type TriggerInput struct {
 	// file, and about how many tokens one run uses. All optional.
 	Reads, Writes, Widget string
 	EstTokens             int
+	// Clear names the fields of the plan and the gap that an update empties
+	// (ClearReads, ClearWrites, ClearWidget, ClearMinGap). Without it, a field
+	// that the update leaves empty keeps the trigger's value.
+	Clear []string
 	// Route is the connector place a proposal came from and where its runs
 	// report. A person's form leaves it empty and an edit keeps the old one.
 	Route triggers.Route
+	// Delivery is where the runs report, as the owner chose it on the trigger
+	// form. It is checked as a change that update_trigger asks for, and
+	// applies at once: the owner saw it before saving. Nil keeps the route.
+	Delivery *DeliveryPatch
 	// Acts are the action classes an unattended run of the trigger may use
 	// (act.files, act.addons, act.addons:<id>, act.send, act.spend). Nil keeps
 	// what the trigger has; an empty list takes everything away. Only a
 	// person sets them: a model's proposal never carries acts.
 	Acts []string
+	// Source, EventType and Matches are for an event trigger (see
+	// triggers.Trigger).
+	Source, EventType string
+	Matches           []string
+	// Conditions are the typed "Only when…" tests and Fields the data a
+	// webhook sends. Nil on an update keeps what the trigger has.
+	Conditions []fields.Condition
+	Fields     []triggers.DataField
+	// Setup are the choices of a start of an add-on event, by setup name. Nil
+	// on an update keeps what the trigger has.
+	Setup map[string]string
+	// Secret is a secret pasted from the sender, for a new event trigger;
+	// empty lets the host make one. An update ignores it.
+	Secret string
+	// Watch makes an event trigger a watch: its reminder rule. Nil on an
+	// update keeps the rule the watch has.
+	Watch *triggers.WatchRule
+	// keepSource builds a watch without asking whether it can take its source,
+	// for a change that only pauses a watch of a refused add-on.
+	keepSource bool
 }
+
+// newEventSecret makes the secret of an event trigger: 32 random bytes as
+// unpadded base64url. Every path that creates an event trigger, from the API or
+// from a confirmed proposal, takes its secret from here.
+func newEventSecret() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic("studio: no random bytes: " + err.Error()) // rand.Read does not fail on a supported platform
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// The names of TriggerInput.Clear.
+const (
+	ClearReads  = "reads"
+	ClearWrites = "writes"
+	ClearWidget = "widget"
+	ClearMinGap = "min_gap_seconds"
+)
 
 // keepPlan fills the fields of the plan and the gap that in leaves empty from
 // old: the forms that edit a trigger do not show them, and a save from a form
-// must not drop what the model described.
+// must not drop what the model described. A field that in.Clear names stays
+// empty.
 func keepPlan(old triggers.Trigger, in TriggerInput) TriggerInput {
-	if in.Reads == "" {
+	keep := func(name string) bool { return !slices.Contains(in.Clear, name) }
+	if in.Reads == "" && keep(ClearReads) {
 		in.Reads = old.Reads
 	}
-	if in.Writes == "" {
+	if in.Writes == "" && keep(ClearWrites) {
 		in.Writes = old.Writes
 	}
-	if in.Widget == "" {
+	if in.Widget == "" && keep(ClearWidget) {
 		in.Widget = old.Widget
 	}
 	if in.EstTokens == 0 {
 		in.EstTokens = old.EstTokens
 	}
-	if in.MinGap == 0 {
+	if in.MinGap == 0 && keep(ClearMinGap) {
 		in.MinGap = old.MinGap
 	}
 	if in.Acts == nil {
 		in.Acts = old.Acts
+	}
+	if in.Kind == triggers.KindEvent && old.Kind == triggers.KindEvent {
+		if in.Conditions == nil {
+			in.Conditions = old.Conditions
+		}
+		if in.Fields == nil {
+			in.Fields = old.Fields
+		}
+		if in.Setup == nil && in.Source == old.Source && in.EventType == old.EventType {
+			in.Setup = old.Setup
+		}
 	}
 	return in
 }
@@ -103,8 +170,57 @@ func keepPlan(old triggers.Trigger, in TriggerInput) TriggerInput {
 // gap keeps running; only a new save is checked (see checkCadence).
 const MinCadence = 5 * time.Minute
 
+// errEventFromChat refuses an event trigger that a chat of a messaging app
+// would make: its secret is shown once, and nobody would see it.
+var errEventFromChat = fmt.Errorf("%w: an event trigger has a secret that is shown only once, so a chat of a messaging app cannot make it; create it in Studio", ErrBadTrigger)
+
 func bad(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrBadTrigger, fmt.Sprintf(format, args...))
+}
+
+// badDelivery makes a refused delivery a bad trigger, so the API answers 400
+// with the reason.
+func badDelivery(err error) error {
+	if errors.Is(err, ErrBadTrigger) {
+		return err
+	}
+	return bad("%s", err.Error())
+}
+
+// asksSamePlace says whether d asks for the place that r reports to
+// already. A form sends back the delivery it was shown, and a save that does
+// not move it must not fail because its connection is now off: the place was
+// checked when it was set and is checked again at each delivery.
+func asksSamePlace(r triggers.Route, d DeliveryPatch) bool {
+	return (d.Target == "" || d.Target == r.TargetOrDefault()) &&
+		(d.Channel == "" || d.Channel == r.Channel) &&
+		(d.Connection == "" || d.Connection == r.Connection)
+}
+
+// changeDelivery sets on t, the trigger old after an edit by its owner, the
+// delivery d of the trigger form. The place is checked as update_trigger
+// checks it, but only when it moves; a change of the mode alone keeps it.
+func (h *Triggers) changeDelivery(ctx context.Context, old triggers.Trigger, t *triggers.Trigger, d DeliveryPatch) error {
+	if asksSamePlace(old.Route, d) {
+		if d.Mode == "" || d.Mode == old.Route.ModeOrDefault() {
+			return nil
+		}
+		d = DeliveryPatch{Mode: d.Mode}
+	}
+	// The capability check names the agent the trigger runs as after this
+	// save, which may be a new one.
+	target := old
+	target.AgentID = t.AgentID
+	p, err := h.checkDeliveryChange(ctx, ownerAsker(old.Owner, t.AgentID), target, d.Target, d.Mode, d.Channel, d.Connection)
+	if err != nil {
+		return badDelivery(err)
+	}
+	r := p.applyTo(old.Route)
+	if err := r.Validate(); err != nil {
+		return badDelivery(err)
+	}
+	t.Route = r
+	return nil
 }
 
 // Triggers returns the trigger host, or nil.
@@ -152,7 +268,9 @@ func (h *Triggers) pendingProposal(ctx context.Context, user, id string) (trigge
 func countLive(ts []triggers.Trigger) int {
 	n := 0
 	for _, t := range ts {
-		if !t.Answered() && !t.IsChange() {
+		// A reminder belongs to its watch: it counts as part of it, not as a
+		// trigger of its own.
+		if !t.Answered() && !t.IsChange() && !t.IsReminder() {
 			n++
 		}
 	}
@@ -163,8 +281,26 @@ func countLive(ts []triggers.Trigger) int {
 // be checked now. It does not set Since.
 func (h *Triggers) build(ctx context.Context, owner string, in TriggerInput) (triggers.Trigger, error) {
 	t := triggers.Trigger{Owner: owner, Name: strings.TrimSpace(in.Name), Prompt: in.Prompt, Enabled: in.Enabled, Kind: in.Kind,
-		TZ: in.TZ, Quiet: in.Quiet, DailyCap: in.DailyCap, RunLimit: in.RunLimit, AgentID: in.AgentID, Model: in.Model, SourceChatID: in.SourceChatID,
-		MinGap: in.MinGap, Reads: strings.TrimSpace(in.Reads), Widget: in.Widget, EstTokens: in.EstTokens, Route: in.Route}
+		TZ: in.TZ, Quiet: in.Quiet, DailyCap: in.DailyCap, RunLimit: in.RunLimit, AgentID: in.AgentID, Model: in.Model, SourceChatID: in.SourceChatID, ByOther: in.by.other, ByName: in.by.name,
+		MinGap: in.MinGap, Reads: strings.TrimSpace(in.Reads), Widget: in.Widget, EstTokens: in.EstTokens, Route: in.Route,
+		Source: strings.TrimSpace(in.Source), EventType: strings.TrimSpace(in.EventType), Matches: in.Matches,
+		Conditions: in.Conditions, Fields: in.Fields}
+	if len(in.Setup) > 0 {
+		t.Setup = maps.Clone(in.Setup)
+	}
+	if err := h.checkSetup(ctx, t); err != nil {
+		return t, err
+	}
+	if in.Watch != nil {
+		w := *in.Watch
+		w.Types = slices.Clone(w.Types)
+		t.Watch = &w
+		if !in.keepSource {
+			if err := h.checkWatchSource(ctx, t); err != nil {
+				return t, err
+			}
+		}
+	}
 	acts, err := cleanActs(in.Acts)
 	if err != nil {
 		return t, err
@@ -272,6 +408,13 @@ func (h *Triggers) checkTriggerFolder(ctx context.Context, owner, abs string, sc
 // for the time before.
 func (h *Triggers) CreateTrigger(ctx context.Context, user string, in TriggerInput) (triggers.Trigger, error) {
 	owner := principal(user)
+	if d := in.Delivery; d != nil {
+		r, err := h.checkStudioDelivery(ctx, ownerAsker(owner, in.AgentID), studioDeliveryArgs{Target: d.Target, Connection: d.Connection, Channel: d.Channel, Mode: d.Mode})
+		if err != nil {
+			return triggers.Trigger{}, badDelivery(err)
+		}
+		in.Route = r
+	}
 	t, err := h.build(ctx, owner, in)
 	if err != nil {
 		return triggers.Trigger{}, err
@@ -289,6 +432,11 @@ func (h *Triggers) CreateTrigger(ctx context.Context, user string, in TriggerInp
 		return triggers.Trigger{}, h.errTooMany()
 	}
 	t.ID = newID()
+	if t.Kind == triggers.KindEvent {
+		if t.Secret, err = eventSecret(in.Secret); err != nil {
+			return triggers.Trigger{}, err
+		}
+	}
 	t = triggers.Arm(nil, t, h.o.Clock())
 	if err := h.o.Store.PutTrigger(ctx, t); err != nil {
 		return triggers.Trigger{}, err
@@ -307,9 +455,20 @@ func (h *Triggers) UpdateTrigger(ctx context.Context, user, id string, in Trigge
 		return triggers.Trigger{}, err
 	}
 	in = keepPlan(old, in)
+	if in.Watch == nil && old.Watch != nil && in.Kind == triggers.KindEvent {
+		w := *old.Watch
+		in.Watch = &w
+	}
 	// A form that sends back the default it was shown has not chosen it.
 	if old.DailyCap == 0 && in.DailyCap == old.EffectiveCap(h.o.Clock()) {
 		in.DailyCap = 0
+	}
+	// Pausing stays possible without the add-on. A change to another source
+	// goes on to the check of that source.
+	if !in.Enabled && old.IsWatch() && strings.TrimSpace(in.Source) == old.Source {
+		if refusal := h.checkWatchAccess(ctx, old); refusal != nil {
+			return h.pauseRefused(ctx, old, in, refusal)
+		}
 	}
 	t, err := h.build(ctx, old.Owner, in)
 	if err != nil {
@@ -323,6 +482,19 @@ func (h *Triggers) UpdateTrigger(ctx context.Context, user, id string, in Trigge
 		}
 	}
 	t.ID, t.Route = old.ID, old.Route
+	keepAuthor(old, &t)
+	if d := in.Delivery; d != nil {
+		if err := h.changeDelivery(ctx, old, &t, *d); err != nil {
+			return triggers.Trigger{}, err
+		}
+	}
+	// The client never sends the secret: an event trigger keeps its own, and
+	// one that becomes an event trigger gets a new one (see RotateSecret).
+	if t.Kind == triggers.KindEvent {
+		if t.Secret = old.Secret; old.Kind != triggers.KindEvent || t.Secret == "" {
+			t.Secret = newEventSecret()
+		}
+	}
 	// The answer to the proposal stays, and the edit is the reason the card
 	// can no longer undo it.
 	t.Outcome, t.OutcomeAt, t.Touched = old.Outcome, old.OutcomeAt, old.Touched || old.Outcome != ""
@@ -334,6 +506,42 @@ func (h *Triggers) UpdateTrigger(ctx context.Context, user, id string, in Trigge
 	return t, nil
 }
 
+// eventSecret is the secret of an event trigger: the one the owner pasted,
+// checked, or a new one.
+func eventSecret(pasted string) (string, error) {
+	if pasted == "" {
+		return newEventSecret(), nil
+	}
+	if len(pasted) < triggers.MinEventSecret || len(pasted) > triggers.MaxEventSecret ||
+		strings.ContainsFunc(pasted, func(r rune) bool { return r < 0x20 || r > 0x7e }) {
+		return "", bad("a secret is %d to %d printable ASCII characters", triggers.MinEventSecret, triggers.MaxEventSecret)
+	}
+	return pasted, nil
+}
+
+// RotateSecret gives an event trigger of the user a new secret, the pasted one
+// or a made one when pasted is empty, and returns it. The old secret stops
+// working at once: the hook reads the stored one.
+func (h *Triggers) RotateSecret(ctx context.Context, user, id, pasted string) (string, error) {
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	t, err := h.owned(ctx, user, id)
+	if err != nil {
+		return "", err
+	}
+	if t.Kind != triggers.KindEvent {
+		return "", bad("only an event trigger has a secret")
+	}
+	if t.Secret, err = eventSecret(pasted); err != nil {
+		return "", err
+	}
+	if err := h.o.Store.PutTrigger(ctx, t); err != nil {
+		return "", err
+	}
+	h.Notify()
+	return t.Secret, nil
+}
+
 // SetTriggerEnabled switches a trigger on or off.
 func (h *Triggers) SetTriggerEnabled(ctx context.Context, user, id string, on bool) (triggers.Trigger, error) {
 	h.wmu.Lock()
@@ -343,6 +551,9 @@ func (h *Triggers) SetTriggerEnabled(ctx context.Context, user, id string, on bo
 		return triggers.Trigger{}, err
 	}
 	if on && !old.Enabled {
+		if err := h.checkWatchAccess(ctx, old); err != nil {
+			return triggers.Trigger{}, err
+		}
 		if err := h.checkProjectAvailable(ctx, old.Owner, old.AgentID); err != nil {
 			return triggers.Trigger{}, err
 		}
@@ -353,6 +564,9 @@ func (h *Triggers) SetTriggerEnabled(ctx context.Context, user, id string, on bo
 	t = triggers.Arm(&old, t, h.o.Clock())
 	if err := h.o.Store.PutTrigger(ctx, t); err != nil {
 		return triggers.Trigger{}, err
+	}
+	if old.Enabled && !on && t.IsWatch() {
+		h.holdReminders(ctx, t)
 	}
 	h.Notify()
 	return t, nil
@@ -390,13 +604,14 @@ func (h *Triggers) GetTrigger(ctx context.Context, user, id string) (triggers.Tr
 	return h.owned(ctx, user, id)
 }
 
-// ListTriggers returns the user's triggers sorted by name, without proposals.
+// ListTriggers returns the user's triggers sorted by name, without proposals
+// and without reminders, which show under their watch.
 func (h *Triggers) ListTriggers(ctx context.Context, user string) ([]triggers.Trigger, error) {
 	all, err := h.o.Store.ListTriggers(ctx, principal(user))
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(all, func(t triggers.Trigger) bool { return t.Proposed }), nil
+	return slices.DeleteFunc(all, func(t triggers.Trigger) bool { return t.Proposed || t.IsReminder() }), nil
 }
 
 // HasProposal says whether a trigger the chat proposed, or a change of one it
@@ -445,6 +660,9 @@ func (h *Triggers) propose(ctx context.Context, user string, in TriggerInput) (t
 	owner := principal(user)
 	in.Enabled = false
 	now := h.o.Clock()
+	if in.Kind == triggers.KindEvent && in.Route.FromConnector() {
+		return triggers.Trigger{}, false, errEventFromChat
+	}
 	if in.Route.FromConnector() {
 		in.Route.ProposedAt, in.Route.Expires = now.UTC(), now.UTC().Add(ProposalTTL)
 		in.Route.Code = ""
@@ -473,7 +691,7 @@ func (h *Triggers) propose(ctx context.Context, user string, in TriggerInput) (t
 		// A model that proposes the same thing again, in this chat or the next,
 		// gets the proposal that waits.
 		if m.Name == t.Name && m.Prompt == t.Prompt && m.Kind == t.Kind && m.Schedule == t.Schedule &&
-			m.TZ == t.TZ && m.Folder == t.Folder && m.AgentID == t.AgentID && m.Model == t.Model && sameActs(m.Acts, t.Acts) &&
+			m.TZ == t.TZ && m.Folder == t.Folder && m.Source == t.Source && m.EventType == t.EventType && slices.Equal(m.Matches, t.Matches) && m.AgentID == t.AgentID && m.Model == t.Model && sameActs(m.Acts, t.Acts) &&
 			((m.Route.FromConnector() && t.Route.FromConnector()) || deliveryKey(m) == deliveryKey(t)) {
 			return m, false, nil
 		}
@@ -583,6 +801,10 @@ func (h *Triggers) confirm(ctx context.Context, user, id, tz string, mod func(*t
 	if err != nil {
 		return triggers.Trigger{}, err
 	}
+	if old.Kind == triggers.KindEvent && old.Route.FromConnector() {
+		// Also the way an answer in a chat and an automatic setup confirm.
+		return triggers.Trigger{}, errEventFromChat
+	}
 	t := old
 	if t.Kind == triggers.KindSchedule && t.TZ == "" {
 		t.TZ = tz
@@ -594,6 +816,9 @@ func (h *Triggers) confirm(ctx context.Context, user, id, tz string, mod func(*t
 	}
 	if err := t.Validate(); err != nil {
 		return triggers.Trigger{}, bad("%v", err)
+	}
+	if err := h.checkWatchAccess(ctx, t); err != nil {
+		return triggers.Trigger{}, err
 	}
 	if err := h.checkLiveConnection(ctx, t); err != nil {
 		return triggers.Trigger{}, err
@@ -614,6 +839,11 @@ func (h *Triggers) confirm(ctx context.Context, user, id, tz string, mod func(*t
 		if n, err := h.svc.d.Files.Store().Stat(ctx, agentReader(t.Owner, scope), t.Folder); err != nil || n.Kind != workspace.KindDir {
 			return triggers.Trigger{}, bad("the folder does not exist in your files any more")
 		}
+	}
+	if t.Kind == triggers.KindEvent {
+		// The proposal never had a secret; the one made here is returned once
+		// to the person who confirms, and is kept only in the trigger.
+		t.Secret = newEventSecret()
 	}
 	t = triggers.Arm(nil, t, h.o.Clock())
 	if err := h.o.Store.PutTrigger(ctx, t); err != nil {
@@ -639,6 +869,9 @@ func (h *Triggers) linkWidget(ctx context.Context, t triggers.Trigger) {
 // EditProposal replaces the fields of a proposal that waits for an answer. It
 // stays a proposal: it is not enabled and runs nothing until it is confirmed.
 func (h *Triggers) EditProposal(ctx context.Context, user, id string, in TriggerInput) (triggers.Trigger, error) {
+	if in.Delivery != nil {
+		return triggers.Trigger{}, bad("the delivery of a proposal cannot be edited; confirm it, then change the delivery of the trigger")
+	}
 	h.wmu.Lock()
 	defer h.wmu.Unlock()
 	old, err := h.pendingProposal(ctx, user, id)
@@ -654,6 +887,7 @@ func (h *Triggers) EditProposal(ctx context.Context, user, id string, in Trigger
 		return triggers.Trigger{}, err
 	}
 	t.ID, t.Proposed, t.Route = old.ID, true, old.Route
+	keepAuthor(old, &t)
 	if t.SourceChatID == "" {
 		t.SourceChatID = old.SourceChatID
 	}
@@ -694,6 +928,30 @@ func (h *Triggers) TriggerRuns(ctx context.Context, user, id string, limit int) 
 // DeleteTrigger removes a trigger of the user: it is switched off, its queued
 // runs are dropped, its running run is stopped, and its chats stay.
 func (h *Triggers) DeleteTrigger(ctx context.Context, user, id string) error {
+	if w := h.svc.workflows; w != nil {
+		t, err := h.owned(ctx, user, id)
+		if err != nil {
+			return err
+		}
+		// The workflow that this trigger starts goes first: without its
+		// start it would stay on, and no list shows it. A failure leaves
+		// the trigger, so the person can delete it again.
+		wf, ok, err := w.WorkflowOfTrigger(ctx, t.Owner, id)
+		if err != nil {
+			return err
+		}
+		if ok {
+			if err := w.DeleteWorkflow(ctx, t.Owner, wf.ID); err != nil && !errors.Is(err, ErrWorkflowNotFound) {
+				return err
+			}
+		}
+	}
+	return h.deleteTrigger(ctx, user, id)
+}
+
+// deleteTrigger removes a trigger and leaves the workflow bound to it: for
+// the host's own clean-up and for a change that a person can undo.
+func (h *Triggers) deleteTrigger(ctx context.Context, user, id string) error {
 	h.wmu.Lock()
 	t, err := h.owned(ctx, user, id)
 	if err != nil {
@@ -707,6 +965,11 @@ func (h *Triggers) DeleteTrigger(ctx context.Context, user, id string) error {
 		return err
 	}
 	h.wmu.Unlock()
+	if t.IsWatch() {
+		if err := h.dropReminders(ctx, t); err != nil {
+			return fmt.Errorf("studio: remove the reminders of the watch: %w", err)
+		}
+	}
 
 	runs, err := h.o.Store.ListRuns(ctx, id, 0)
 	if err != nil {
@@ -809,18 +1072,10 @@ func (h *Triggers) MaxRunsPerDay(t triggers.Trigger) int {
 	if err != nil {
 		return limit
 	}
-	loc, err := t.Location()
-	if err != nil {
+	if _, err := t.Location(); err != nil {
 		return limit
 	}
-	gap := sch.MinGap(h.o.Clock(), loc)
-	if gap <= 0 {
-		return 1 // runs once
-	}
-	if per := int((24*time.Hour + gap - 1) / gap); per < limit {
-		return per
-	}
-	return limit
+	return min(limit, sch.TimesPerDay())
 }
 
 // DailyCapOf is the daily limit of t as it applies now, before the

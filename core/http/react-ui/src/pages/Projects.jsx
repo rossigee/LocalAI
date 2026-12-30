@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { chatProjectsApi } from '../utils/api'
 import Icon from '../components/Icon'
 import { Guarded } from '../components/viewas/parts'
-import { Button, EmptyState, LoadError, Page, PageHeader, SearchField, Segmented, SkeletonRows, StatusChip } from '../components/ui'
+import { Button, EmptyState, LoadError, Page, PageHeader, SearchField, Segmented, PageLoading, StatusChip } from '../components/ui'
 import ProjectSheet from '../components/projects/ProjectSheet'
 import SharedProjects from '../components/projects/SharedProjects'
 import { usePolling } from '../hooks/usePolling'
@@ -80,7 +80,7 @@ export default function Projects() {
   const clear = () => { setQuery(''); setStatus('all') }
 
   return (
-    <Page width="full" className="pj-page">
+    <Page className="pj-page">
       <PageHeader title={t('title')} supporting={t('subtitle')} actions={!off && !empty && loaded ? newProject : undefined} />
 
       {off ? (
@@ -88,7 +88,7 @@ export default function Projects() {
       ) : error && !loaded ? (
         <LoadError title={t('load.projects')} error={error} onRetry={load} />
       ) : !loaded ? (
-        <SkeletonRows count={3} />
+        <PageLoading />
       ) : empty ? (
         <EmptyState
           mascot="welcome"

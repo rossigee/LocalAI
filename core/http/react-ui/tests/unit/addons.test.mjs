@@ -10,7 +10,7 @@ import {
   validateSourceDraft, draftToSource, sourceToDraft,
 } from '../../src/components/catalog/catalogState.js'
 import {
-  resolveTab, visibleTabs, resolveManage, stateChip, appActions, localizedText, toolSummary,
+  resolveTab, visibleTabs, resolveManage, stateChip, appActions, canRetry, localizedText, toolSummary,
   shortDigest, updateStatus, formatBytes, rangeText, parseEntryKey, addedByAddon, addedByEntry, screenshotsOf, listState, featuredEntries,
   attentionOf, sortByAttention, filterByState, hueOf, monogram, versionLabel, skillShadowNotes, skillsOf, localizeEntry, localizeRecord, sortEntriesByTitle, untrustedSource, signedBy,
   operationOf, upgradingTitles, staleKind, saveLastKnown, loadLastKnown,
@@ -82,6 +82,13 @@ test('library drafts accept references and refuse secrets before sending', () =>
   assert.equal(validateSourceDraft({ ...ok, url: 'https://u:pw@library.example/x' }).url, 'urlCredentials')
   assert.equal(validateSourceDraft({ ...ok, url: 'https://library.example/x?token=abc' }).url, 'urlQuery')
   assert.equal(validateSourceDraft({ ...ok, url: 'ftp://library.example/x' }).url, 'url')
+  for (const url of ['oci://registry.example/libraries/sample:latest', 'OCI://localhost:5000/lib', `oci://registry.example/lib@sha256:${'a'.repeat(64)}`]) {
+    assert.equal(validateSourceDraft({ ...ok, url }).url, undefined, url)
+  }
+  assert.equal(validateSourceDraft({ ...ok, url: 'oci://u:pw@registry.example/lib' }).url, 'urlCredentials')
+  assert.equal(validateSourceDraft({ ...ok, url: 'oci://registry.example/lib?token=abc' }).url, 'urlQuery')
+  assert.equal(validateSourceDraft({ ...ok, url: 'oci://' }).url, 'url')
+  assert.equal(validateSourceDraft({ ...ok, url: 'oci://registry.example/a b' }).url, 'url')
   assert.equal(validateSourceDraft({ ...ok, authReference: 'ghp_ABCdef123456' }).authReference, 'reference')
   assert.equal(validateSourceDraft({ ...ok, authReference: 'Bearer abc' }).authReference, 'reference')
   assert.equal(validateSourceDraft({ ...ok, authReference: 'library-token' }).authReference, undefined)
@@ -120,6 +127,16 @@ test('app chips never turn an unknown state into running', () => {
   assert.equal(stateChip({ state: 'update-pending' }).key, 'update-pending')
   assert.deepEqual(appActions({ admin: { canStart: true, canStop: false, managementUrl: '/app/addons?manage=n' } }), { start: true, stop: false, manage: '/app/addons?manage=n' })
   assert.deepEqual(appActions({}), { start: false, stop: false, manage: '' })
+})
+
+test('a retry is offered to an administrator for an add-on that is on and down', () => {
+  const admin = { canStart: false, canStop: true }
+  assert.equal(canRetry({ enabled: true, state: 'failed', admin }), true)
+  assert.equal(canRetry({ enabled: true, state: 'failed', admin: { canStart: false, canStop: false, required: true } }), true, 'a required add-on cannot be stopped, but can be retried')
+  assert.equal(canRetry({ enabled: true, state: 'failed' }), false, 'not an administrator')
+  for (const state of ['running', 'starting', 'stopped']) assert.equal(canRetry({ enabled: true, state, admin }), false)
+  assert.equal(canRetry({ enabled: false, state: 'failed', admin }), false)
+  assert.equal(canRetry(null), false)
 })
 
 test('titles follow the language, then the default text, then the id', () => {
@@ -801,4 +818,28 @@ test('addons: every locale words the source warning with the library name and no
     assert.ok(text.includes('{{library}}'), lang)
     assert.ok(!/[<>]/.test(text), lang)
   }
+})
+
+test('backend searches request only the selected library and keep entries out of add-ons', async () => {
+  const controller = new AbortController()
+  const api = {
+    async dispatch({ action, args }, signal) {
+      assert.equal(action, 'catalog-search')
+      assert.equal(signal, controller.signal)
+      assert.deepEqual(args, { kind: 'backend', sourceId: 'custom', text: 'cpu', offset: 10, limit: 10 })
+      return {
+        total: 11,
+        releases: [
+          { kind: 'backend', sourceId: 'custom', id: 'cpu', version: 'v1' },
+          { kind: 'backend', sourceId: 'another', id: 'cpu', version: 'v1' },
+          { kind: 'addon', sourceId: 'custom', id: 'cpu', version: 'v1' },
+        ],
+      }
+    },
+  }
+  const adapter = createAddonsCatalogAdapter(api, { pageSize: 10 })
+  const page = await adapter.searchBackends({ sourceId: 'custom', text: 'cpu', page: 2 }, controller.signal)
+  assert.deepEqual(page.entries.map(e => e.key), ['custom/cpu/v1'])
+  assert.equal(page.total, 11)
+  assert.equal(page.offset, 10)
 })

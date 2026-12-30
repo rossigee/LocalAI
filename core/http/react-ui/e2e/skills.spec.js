@@ -1,5 +1,5 @@
 import { test, expect } from './coverage-fixtures.js'
-import { installAgents } from './agents-fixtures.js'
+import { AGENTS, installAgents } from './agents-fixtures.js'
 
 // The skills page and the skill editor, with the skills API stubbed.
 
@@ -40,7 +40,7 @@ test.describe('Skills', () => {
     await expect(page.getByTestId('skill-title')).toHaveText('pdf')
     await expect(page.getByTestId('skill-layer')).toHaveText('Provided by Office')
     await expect(page.getByRole('button', { name: 'Edit' })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Delete' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0)
     await page.getByTestId('skill-row-citations').click()
     await expect(page.getByRole('button', { name: 'Edit' })).toBeVisible()
   })
@@ -83,14 +83,24 @@ test.describe('Skills', () => {
     await expect.poll(() => s.calls.filter(c => c.method === 'PUT' && c.url === '/api/chats/agents/a2').at(-1)?.body.skills).toEqual([])
   })
 
+  test('adding a skill to an agent keeps its plugins, network and sandbox profile', async ({ page }) => {
+    const kept = { plugins: ['in-1'], network: 'registries', sandbox_profile: 'media' }
+    const s = await installAgents(page, { agents: AGENTS.map(a => (a.id === 'a2' ? { ...a, ...kept } : a)) })
+    await page.goto('/app/skills')
+    await page.getByTestId('skill-row-pdf').click()
+    await page.getByTestId('add-to-button').click()
+    await page.getByTestId('add-to-code-reviewer').getByRole('button', { name: 'Add to code-reviewer' }).click()
+    await expect.poll(() => s.calls.find(c => c.method === 'PUT' && c.url === '/api/chats/agents/a2')?.body).toMatchObject({ skills: ['pdf'], ...kept })
+  })
+
   test('deletes a skill after asking', async ({ page }) => {
     const s = await installAgents(page)
     await page.goto('/app/skills')
     await page.getByTestId('skill-row-citations').click()
-    await page.getByRole('button', { name: 'Delete' }).click()
+    await page.getByRole('button', { name: 'Delete', exact: true }).click()
     const dialog = page.getByRole('alertdialog')
     await expect(dialog).toContainText('Delete citations?')
-    await dialog.getByRole('button', { name: 'Delete' }).click()
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
     await expect(page.getByTestId('skill-row-citations')).toHaveCount(0)
     expect(s.calls.some(c => c.method === 'DELETE' && c.url === '/api/chats/skills/personal/citations')).toBe(true)
   })

@@ -165,7 +165,9 @@ func Validate(n Name, data []byte) (map[string]any, []string) {
 		// The schema says the same, but its message names a keyword; these
 		// say what to change. They are checked even when the schema passes.
 		errs = append(errs, pageWidgetErrors(obj)...)
+		errs = append(errs, addonWidgetErrors(obj)...)
 		errs = append(errs, pageAreaErrors(obj)...)
+		errs = append(errs, sectionsErrors(obj)...)
 		errs = append(errs, templateErrors("headline", obj["headline"], identityPlaceholders)...)
 	}
 	if n == Persona {
@@ -254,7 +256,7 @@ func backgroundPathOK(p string, exts []string) bool {
 
 // backgroundKeys are the keys of ui.json that hold a background. They share
 // one shape, so one rule checks the picture path of each.
-var backgroundKeys = []string{"homeBackground", "chatBackground"}
+var backgroundKeys = []string{"homeBackground", "chatBackground", "pageBackground"}
 
 // backgroundErrors says, in words, what is wrong with the image of each
 // background.
@@ -400,11 +402,12 @@ func setupErrors(obj map[string]any) []string {
 }
 
 // NavBuiltinIDs are the sidebar entries nav.json can move, rename and hide, in
-// the order the sidebar shows them without a nav.json. The server fixes the
+// the order the sidebar shows them without a nav.json: Home, the Workspace
+// group, the Build group, then Models at the bottom. The server fixes the
 // list: an id that is not here is ignored by the sidebar, so a file written
 // for a newer or an older version still loads. New chat, Chats, the settings
 // entries and the search are not here on purpose: nav.json cannot touch them.
-var NavBuiltinIDs = []string{"home", "files", "projects", "pages", "agents", "connections", "memory", "skills", "models", "addons"}
+var NavBuiltinIDs = []string{"home", "projects", "files", "pages", "memory", "agents", "skills", "connections", "addons", "models"}
 
 // NavAlwaysShown are the built-in entries nav.json can move and rename but not
 // hide: Home is where a chat starts. The UI keeps the same list
@@ -412,7 +415,10 @@ var NavBuiltinIDs = []string{"home", "files", "projects", "pages", "agents", "co
 var NavAlwaysShown = []string{"home"}
 
 // The bounds of nav.json: the whole list, the groups in it and the custom links.
+// The rows of pinned add-ons are not counted in MaxNavItems: they have a bound
+// of their own, so pinning never makes a full list unsavable.
 const (
+	MaxNavAddons = 32
 	MaxNavItems  = 60
 	MaxNavGroups = 12
 	MaxNavLinks  = 30
@@ -445,14 +451,17 @@ func NavURLOK(u string) bool {
 }
 
 // navKey names an item of nav.json the way the editor merges lists: a built-in
-// by its id, a group by its title, a link by what it points at. "" is an item
-// that is none of these.
+// by its id, a group by its title, a pinned add-on by its id, a link by what it
+// points at. "" is an item that is none of these.
 func navKey(m map[string]any) string {
 	if id, ok := m["id"].(string); ok && id != "" {
 		return "id:" + id
 	}
 	if g, ok := m["group"].(string); ok && g != "" {
 		return "group:" + g
+	}
+	if a, ok := m["addon"].(string); ok && a != "" {
+		return "addon:" + a
 	}
 	if t, ok := m["type"].(string); ok {
 		if target, ok := m[t].(string); ok && target != "" {
@@ -463,27 +472,30 @@ func navKey(m map[string]any) string {
 }
 
 // navErrors says, in words, what the schema cannot: an item must be exactly one
-// of a built-in entry, a group or a link; a link needs the field of its type;
+// of a built-in entry, a group, a link or a pinned add-on; a link needs the field of its type;
 // no item may appear twice; the list has bounds.
 func navErrors(obj map[string]any) []string {
 	list, _ := obj["items"].([]any)
 	seen := make(map[string]int, len(list))
 	var out []string
-	groups, links := 0, 0
+	groups, links, addons := 0, 0, 0
 	for i, it := range list {
 		m, ok := it.(map[string]any)
 		if !ok {
 			continue
 		}
 		kinds := 0
-		for _, k := range []string{"id", "group", "type"} {
+		for _, k := range []string{"id", "group", "type", "addon"} {
 			if _, has := m[k]; has {
 				kinds++
 			}
 		}
 		if kinds != 1 {
-			out = append(out, fmt.Sprintf("items[%d]: an item has exactly one of id (a built-in entry), group (a section title) or type (a link to a page, a chat or an address)", i))
+			out = append(out, fmt.Sprintf("items[%d]: an item has exactly one of id (a built-in entry), group (a section title), type (a link to a page, a chat or an address) or addon (where a pinned add-on goes)", i))
 			continue
+		}
+		if _, has := m["addon"]; has {
+			addons++
 		}
 		if g, has := m["group"]; has && g != "" {
 			groups++
@@ -518,8 +530,11 @@ func navErrors(obj map[string]any) []string {
 		}
 		seen[key] = i
 	}
-	if len(list) > MaxNavItems {
-		out = append(out, fmt.Sprintf("items: the sidebar takes at most %d items; this list has %d", MaxNavItems, len(list)))
+	if others := len(list) - addons; others > MaxNavItems {
+		out = append(out, fmt.Sprintf("items: the sidebar takes at most %d items; this list has %d", MaxNavItems, others))
+	}
+	if addons > MaxNavAddons {
+		out = append(out, fmt.Sprintf("items: at most %d add-on rows; this list has %d", MaxNavAddons, addons))
 	}
 	if groups > MaxNavGroups {
 		out = append(out, fmt.Sprintf("items: at most %d groups; this list has %d", MaxNavGroups, groups))
@@ -667,6 +682,33 @@ func pageWidgetErrors(obj map[string]any) []string {
 	return out
 }
 
+var (
+	addonIDRE       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+	addonWidgetIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+)
+
+// addonWidgetErrors says, in words, what is wrong with the add-on widgets of
+// home.json. Only the form is checked: whether the add-on is installed and
+// the user may use it is decided when Home draws the widget, so that removing
+// an add-on never makes the whole file invalid.
+func addonWidgetErrors(obj map[string]any) []string {
+	widgets, _ := obj["widgets"].([]any)
+	var out []string
+	for i, it := range widgets {
+		m, _ := it.(map[string]any)
+		if m["type"] != "addon" {
+			continue
+		}
+		if id, ok := m["addon"].(string); !ok || !addonIDRE.MatchString(id) {
+			out = append(out, fmt.Sprintf("widgets[%d].addon: an add-on widget names its add-on by id, such as \"notes\"", i))
+		}
+		if id, ok := m["widget"].(string); !ok || !addonWidgetIDRE.MatchString(id) {
+			out = append(out, fmt.Sprintf("widgets[%d].widget: an add-on widget names the widget of the add-on by id, such as \"overview\"", i))
+		}
+	}
+	return out
+}
+
 // pageAreaErrors says, in words, what is wrong with the pageArea of home.json:
 // null (or no key) shows no page area; a page name shows a page of your home;
 // {page, folder} shows a page of a shared folder.
@@ -798,4 +840,29 @@ func check(c compiled, obj map[string]any) []string {
 
 func clean(err error) string {
 	return strings.TrimPrefix(err.Error(), "validating root: ")
+}
+
+// sectionLayouts are the layouts the recent chats of Home can take.
+var sectionLayouts = []string{"strip", "list", "split"}
+
+// sectionsErrors says, in words, what is wrong with the sections of home.json:
+// recent.layout must be one of the known layouts. The schema checks the types;
+// a key it does not know is kept, as everywhere else in home.json.
+func sectionsErrors(obj map[string]any) []string {
+	sections, ok := obj["sections"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	recent, ok := sections["recent"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	raw, ok := recent["layout"]
+	if !ok {
+		return nil
+	}
+	if name, isString := raw.(string); isString && slices.Contains(sectionLayouts, name) {
+		return nil
+	}
+	return []string{fmt.Sprintf("sections.recent.layout: %v is not a layout; use one of %s", raw, strings.Join(sectionLayouts, ", "))}
 }

@@ -56,4 +56,29 @@ const (
 	KeyModelUpdateCheck int64 = 119
 	// 120 is reserved: it was the key of the removed change of carrier. Do not
 	// give it to another lock.
+
+	// KeyUpgradeRuns makes one frontend at a time start an upgrade run, so
+	// two frontends never start two runs at once. It is held for one
+	// admission, or for one removal of the finished runs beyond the
+	// retention (tried, never waited for). Each run is then held by its runner on a key of its own,
+	// KeyFromString("upgrade-run:" + id), for as long as it runs it.
+	KeyUpgradeRuns int64 = 121
+	// KeyPluginsRefresh elects the one frontend that refreshes the plugin
+	// marketplaces and then deletes the plugin packages that no install
+	// uses. It is held for one pass.
+	KeyPluginsRefresh int64 = 122
+	// KeyPromptCacheSync elects the one frontend that brings the workers up
+	// to date with the disk prompt cache: the settings, the purges they
+	// missed, and the pruning of the purge log. It is held for one pass.
+	KeyPromptCacheSync int64 = 123
+	// KeyWorkerHistory elects the one frontend that writes and cleans up the
+	// stored history of the workers. It is held for as long as the frontend
+	// lives.
+	KeyWorkerHistory int64 = 124
+	// KeyChatsHandover elects the one frontend that drives the handover jobs
+	// of the chats. It is held for as long as the frontend lives.
+	KeyChatsHandover int64 = 125
+	// KeyPromptCacheStore elects the one frontend that sweeps the central
+	// store of the prompt cache. It is held for one sweep.
+	KeyPromptCacheStore int64 = 126
 )

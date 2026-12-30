@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	. "github.com/onsi/ginkgo/v2"
@@ -21,6 +22,8 @@ import (
 	"github.com/mudler/LocalAI/core/services/backendupdates"
 	"github.com/mudler/LocalAI/core/services/galleryop"
 	"github.com/mudler/LocalAI/core/services/modelupdates"
+	"github.com/mudler/LocalAI/core/services/upgraderun"
+	"github.com/mudler/LocalAI/core/services/upgraderun/upgraderuntest"
 	"github.com/mudler/LocalAI/pkg/system"
 )
 
@@ -90,7 +93,20 @@ var _ = Describe("Model update routes", func() {
 		Expect(resp.JobID).To(Equal(resp.ID))
 		Expect(resp.StatusURL).To(HaveSuffix("models/jobs/" + resp.ID))
 		Eventually(rec.done).Should(Receive(Equal("tiny")))
-		Expect(rec.opts[0]).To(Equal(galleryop.ModelUpgradeOptions{ConfigOnly: true, Choices: map[string]string{"context_size": "mine"}}))
+		Expect(rec.opts[0]).To(Equal(galleryop.ModelUpgradeOptions{ConfigOnly: true, Choices: map[string]string{"context_size": "mine"}, Origin: galleryop.Origin{Source: galleryop.SourcePerson}}))
+	})
+
+	It("upgrades a held model only when the request ends the hold", func() {
+		installed("tiny", nil)
+		sc, err := gallery.ReadSidecar(dir, "tiny")
+		Expect(err).ToNot(HaveOccurred())
+		sc.Hold = true
+		Expect(gallery.WriteSidecar(dir, "tiny", sc)).To(Succeed())
+		Expect(do(http.MethodPost, "/api/models/upgrade/tiny", "").Code).To(Equal(http.StatusConflict))
+		w := do(http.MethodPost, "/api/models/upgrade/tiny", `{"end_hold":true}`)
+		Expect(w.Code).To(Equal(http.StatusOK), w.Body.String())
+		Eventually(rec.done).Should(Receive(Equal("tiny")))
+		Expect(rec.opts[0].EndHold).To(BeTrue())
 	})
 
 	It("answers 404 for a model that is not installed", func() {
@@ -141,6 +157,95 @@ var _ = Describe("Model update routes", func() {
 		Expect(do(http.MethodPost, "/api/models/failed/upgrade/retry", "").Code).To(Equal(http.StatusOK))
 		Eventually(rec.done).Should(Receive(Equal("failed")))
 		Expect(rec.opts[0].Retry).To(BeTrue())
+	})
+
+	Context("with upgrade runs", func() {
+		var h *upgraderuntest.Harness
+
+		BeforeEach(func() {
+			var err error
+			h, err = upgraderuntest.NewHarness(GinkgoT().TempDir(), upgraderuntest.Options{})
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(h.Service.Close)
+			deps.Runs = UpgradeRunDeps{Runs: func() *upgraderun.Service { return h.Service }}
+			e = echo.New()
+			e.POST("/api/models/upgrade/:name", UpgradeModelEndpoint(deps))
+			installed("tiny", nil)
+			h.Models.Add(upgraderun.Candidate{Kind: upgraderun.KindModel, Name: "tiny", From: "d1", To: "d2"})
+		})
+
+		It("starts a run of one item and keeps the fields of the answer", func() {
+			w := do(http.MethodPost, "/api/models/upgrade/tiny", "")
+			Expect(w.Code).To(Equal(http.StatusOK), w.Body.String())
+			var resp ModelUpgradeRunResponse
+			Expect(json.Unmarshal(w.Body.Bytes(), &resp)).To(Succeed())
+			Expect(resp.JobID).To(Equal(h.Starter.Job("model:tiny")))
+			Expect(resp.ID).To(Equal(resp.JobID))
+			Expect(resp.StatusURL).To(HaveSuffix("models/jobs/" + resp.ID))
+			Expect(resp.Message).To(Equal("Upgrade started"))
+			Expect(resp.Run).NotTo(BeNil())
+			Expect(resp.Run.Items).To(HaveLen(1))
+			Consistently(rec.done, 100*time.Millisecond).ShouldNot(Receive(), "the run's starter queued it, not the route")
+		})
+
+		It("answers 202 with the run, and no job, when the operation is not accepted within the wait", func() {
+			gate := make(chan struct{})
+			DeferCleanup(func() { close(gate) })
+			h.Starter.Block(gate)
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			req := httptest.NewRequest(http.MethodPost, "/api/models/upgrade/tiny", nil).WithContext(ctx)
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, req)
+			Expect(w.Code).To(Equal(http.StatusAccepted), w.Body.String())
+			var body SingleUpgradePending
+			Expect(json.Unmarshal(w.Body.Bytes(), &body)).To(Succeed())
+			Expect(body.Code).To(Equal("pending"))
+			Expect(body.RunID).NotTo(BeEmpty())
+			Expect(w.Body.String()).NotTo(ContainSubstring("Upgrade started"))
+			Expect(w.Body.String()).NotTo(ContainSubstring(`"jobID"`))
+		})
+
+		It("answers 409 run_active while another run runs", func() {
+			Expect(do(http.MethodPost, "/api/models/upgrade/tiny", "").Code).To(Equal(http.StatusOK))
+			w := do(http.MethodPost, "/api/models/upgrade/tiny", "")
+			Expect(w.Code).To(Equal(http.StatusConflict))
+			var resp schema.ModelUpgradeError
+			Expect(json.Unmarshal(w.Body.Bytes(), &resp)).To(Succeed())
+			Expect(resp.Code).To(Equal(upgraderun.CodeRunActive))
+		})
+
+		It("refuses every direct upgrade with 409 run_active while a run runs", func() {
+			e.POST("/api/models/:name/upgrade/retry", RetryModelUpgradeEndpoint(deps))
+			installed("failed", &gallery.Journal{Kind: gallery.JournalUpgrade, Phase: gallery.PhaseRolledBack, Error: "load failed"})
+			Expect(do(http.MethodPost, "/api/models/upgrade/tiny", "").Code).To(Equal(http.StatusOK))
+			for _, req := range []struct{ path, body string }{
+				{"/api/models/upgrade/tiny", `{"config_only":true}`},
+				{"/api/models/upgrade/tiny", `{"choices":{"context_size":"mine"}}`},
+				{"/api/models/failed/upgrade/retry", ""},
+			} {
+				w := do(http.MethodPost, req.path, req.body)
+				Expect(w.Code).To(Equal(http.StatusConflict), req.path+" "+req.body+": "+w.Body.String())
+				var resp schema.ModelUpgradeError
+				Expect(json.Unmarshal(w.Body.Bytes(), &resp)).To(Succeed())
+				Expect(resp.Code).To(Equal(upgraderun.CodeRunActive), req.path+" "+req.body)
+			}
+			Consistently(rec.done, 100*time.Millisecond).ShouldNot(Receive(), "nothing was queued beside the run")
+		})
+
+		It("keeps an upgrade with options direct", func() {
+			w := do(http.MethodPost, "/api/models/upgrade/tiny", `{"config_only":true}`)
+			Expect(w.Code).To(Equal(http.StatusOK), w.Body.String())
+			Eventually(rec.done).Should(Receive(Equal("tiny")))
+			Expect(h.Starter.Job("model:tiny")).To(BeEmpty())
+		})
+
+		It("queues directly when the run's check does not list the model", func() {
+			h.Models.Remove("model:tiny")
+			w := do(http.MethodPost, "/api/models/upgrade/tiny", "")
+			Expect(w.Code).To(Equal(http.StatusOK), w.Body.String())
+			Eventually(rec.done).Should(Receive(Equal("tiny")))
+		})
 	})
 
 	It("answers 503 when no model gallery is configured", func() {
@@ -299,6 +404,7 @@ var _ = Describe("The adopt route", func() {
 		var refused schema.ModelUpgradeError
 		Expect(json.Unmarshal(w.Body.Bytes(), &refused)).To(Succeed())
 		Expect(refused.Candidates).To(ConsistOf("a@tiny", "b@tiny"))
+		Expect(refused.Code).To(Equal(AdoptNeedsInputCode))
 
 		w = do("/api/models/tiny/adopt", `{"gallery":"b"}`)
 		Expect(w.Code).To(Equal(http.StatusOK), w.Body.String())
@@ -316,6 +422,61 @@ var _ = Describe("The adopt route", func() {
 		var refused schema.ModelUpgradeError
 		Expect(json.Unmarshal(w.Body.Bytes(), &refused)).To(Succeed())
 		Expect(refused.Candidates).To(ConsistOf("a@tiny", "b@tiny"))
+		Expect(refused.Code).To(Equal(AdoptNeedsInputCode))
+		By("an explicit entry that no gallery lists")
+		w = do("/api/models/tiny/adopt", `{"gallery":"a","entry":"nothing"}`)
+		Expect(w.Code).To(Equal(http.StatusUnprocessableEntity))
 		Expect(do("/api/models/none/adopt", "").Code).To(Equal(http.StatusNotFound))
+	})
+})
+
+var _ = Describe("Leaving models untracked", func() {
+	var (
+		dir string
+		e   *echo.Echo
+	)
+	do := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/models/updates/dismiss", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, req)
+		return w
+	}
+
+	BeforeEach(func() {
+		dir = GinkgoT().TempDir()
+		state, err := system.GetSystemState(system.WithModelPath(dir))
+		Expect(err).ToNot(HaveOccurred())
+		svc := modelupdates.New(modelupdates.Options{SystemState: state, ListGallery: func(context.Context, bool) ([]*gallery.GalleryModel, error) { return nil, nil }})
+		e = echo.New()
+		e.POST("/api/models/updates/dismiss", DismissModelsEndpoint(ModelUpgradeDeps{Updates: func() *modelupdates.Service { return svc }}))
+		e.GET("/api/models/updates", ModelUpdatesEndpoint(func() ModelUpdatesProvider { return svc }))
+		Expect(os.WriteFile(filepath.Join(dir, "tiny.yaml"), []byte("name: tiny\n"), 0600)).To(Succeed())
+		Expect(gallery.WriteSidecar(dir, "tiny", &gallery.ModelConfig{Name: "tiny"})).To(Succeed())
+	})
+
+	listed := func() modelupdates.Snapshot {
+		req := httptest.NewRequest(http.MethodGet, "/api/models/updates", nil)
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, req)
+		var snap modelupdates.Snapshot
+		Expect(json.Unmarshal(w.Body.Bytes(), &snap)).To(Succeed())
+		return snap
+	}
+
+	It("dismisses and restores, and reports the models it skipped", func() {
+		w := do(`{"names":["tiny","none"],"dismissed":true}`)
+		Expect(w.Code).To(Equal(http.StatusOK), w.Body.String())
+		var resp schema.ModelDismissResponse
+		Expect(json.Unmarshal(w.Body.Bytes(), &resp)).To(Succeed())
+		Expect(resp).To(Equal(schema.ModelDismissResponse{Dismissed: true, Changed: []string{"tiny"}, Skipped: []string{"none"}}))
+		Expect(listed().Items).To(ConsistOf(HaveField("Dismissed", true)))
+
+		Expect(do(`{"names":["tiny"],"dismissed":false}`).Code).To(Equal(http.StatusOK))
+		Expect(listed().Items).To(ConsistOf(HaveField("Dismissed", false)))
+	})
+
+	It("answers 400 without names", func() {
+		Expect(do(`{"dismissed":true}`).Code).To(Equal(http.StatusBadRequest))
 	})
 })

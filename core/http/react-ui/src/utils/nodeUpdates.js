@@ -80,7 +80,7 @@ export function nodeView(item) {
   }
 }
 
-// Whether a row of the Updates page gets a "Nodes" action: a gallery backend
+// Whether a row of the Changes page gets a "Nodes" action: a gallery backend
 // that more than one node reports. A single node has no per-node view.
 export function hasNodeView(row) {
   return Boolean(row && row.kind === 'gallery' && Array.isArray(row.nodes) && row.nodes.length > 1)
@@ -151,77 +151,9 @@ export function nodeConfirmed(entry, snapshot) {
   return 'unchanged'
 }
 
-// The plan of the Nodes page's bulk update. The page picks the (backend,
-// node) pairs (utils/swarm.updateTargets); this gives each pair its line, with
-// the version the node reports and the models it names when the read model
-// knows the node. A pair the read model does not know still gets a line, with
-// no models named: that reads as "none recorded", never as "none stop".
-export function entriesFromPairs({ pairs, items, nodes, upgrades }) {
-  const nameOf = new Map((nodes || []).map(n => [n.id, n.name || n.id]))
-  const out = []
-  for (const pair of pairs || []) {
-    const item = (items || []).find(i => i.kind === 'gallery' && i.name === pair.backend)
-    const node = item && (item.nodes || []).find(n => n.nodeId === pair.nodeId)
-    if (item && node) {
-      out.push({ ...entryOf(item, node), nodeName: nameOf.get(pair.nodeId) || node.nodeName || pair.nodeId, state: 'behind' })
-      continue
-    }
-    const u = upgrades && upgrades[pair.backend]
-    out.push({
-      key: `${pair.backend}@${pair.nodeId}`,
-      itemId: `gallery:${pair.backend}`,
-      backend: pair.backend,
-      nodeId: pair.nodeId,
-      nodeName: nameOf.get(pair.nodeId) || pair.nodeId,
-      from: '',
-      to: versionLabel(u && u.available_version),
-      toVersion: (u && u.available_version) || '',
-      toDigest: '',
-      models: [],
-      state: 'behind',
-    })
-  }
-  return out
-}
-
 // A backend row that nodes report. An update of it reaches every worker that
 // has it, and a worker stops the running models of the backend first, so it
 // never starts without the confirmation of the node dialog.
 export function isClusterRow(row) {
   return Boolean(row && row.kind === 'gallery' && Array.isArray(row.nodes) && row.nodes.length > 0)
-}
-
-// The line of the review for a row that is not a cluster backend: what would
-// start when the dialog is confirmed. An add-on carries the library and the
-// channel its upgrade comes from, which its own confirmation shows.
-function otherOf(row) {
-  const rec = row.record || {}
-  return {
-    id: row.id,
-    kind: row.kind,
-    name: row.name || row.id,
-    from: row.from || '',
-    to: row.to || '',
-    sourceId: row.sourceId || '',
-    channel: row.kind === 'addon' ? (rec.channel || rec.selection || '') : '',
-  }
-}
-
-// Splits what the Updates page was asked to update into the nodes to confirm
-// and the rest. `rows` are the page rows, `selected` the ids asked for,
-// `items` the backend read model. The cluster rows become the entries of one
-// combined dialog; every other row (single machine, library, add-on) keeps its
-// own way and is listed in `others`, so the dialog names everything it
-// starts. A cluster row with no node left to update adds no entry and does
-// not fall back to the plain update.
-export function splitUpdate({ rows, selected, items }) {
-  const ids = new Set()
-  const clusterIds = new Set()
-  const others = []
-  for (const row of rows || []) {
-    if (!selected.has(row.id)) continue
-    if (isClusterRow(row)) clusterIds.add(row.id)
-    else { ids.add(row.id); others.push(otherOf(row)) }
-  }
-  return { entries: planEntries(items, { itemIds: clusterIds }), restIds: ids, others }
 }

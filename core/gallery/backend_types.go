@@ -30,6 +30,17 @@ type BackendMetadata struct {
 	// Library is the id of the library the backend was installed from. It is
 	// empty for a backend installed from a gallery.
 	Library string `json:"library,omitempty"`
+	// LocalAIVersion is the version of the LocalAI build that installed the
+	// backend. The loader compares it with the running version to explain a
+	// load failure after an image upgrade (see model.InstalledLocalAIVersion).
+	// Empty for source builds and for backends installed before it existed.
+	LocalAIVersion string `json:"localai_version,omitempty"`
+	// Held is set by a roll back: the automatic updates leave this build alone.
+	// An update or a reinstall writes new metadata, which ends the hold.
+	Held bool `json:"held,omitempty"`
+	// Kept is set in a build that is kept for a roll back, never in the
+	// installed one.
+	Kept *KeptBuild `json:"kept,omitempty"`
 }
 
 type GalleryBackend struct {

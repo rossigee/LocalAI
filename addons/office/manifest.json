@@ -1,4 +1,5 @@
 {
+  "data": { "cache": ["work"] },
   "api": {
     "max": 2,
     "min": 2
@@ -521,6 +522,7 @@
       },
       "entry": "ui/office.js",
       "icon": "ui/icon.png",
+      "glyph": "ui/glyph.png",
       "mainPage": "office",
       "pages": [
         "office"
@@ -559,6 +561,7 @@
     "min": 1
   },
   "executable": "office",
+  "featureLevel": 20,
   "host": {
     "max": 1,
     "min": 1

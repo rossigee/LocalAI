@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mudler/LocalAI/pkg/enginesettings"
 	"io"
 	"net/http"
 	"net/url"
@@ -21,9 +22,12 @@ import (
 	"github.com/mudler/LocalAI/core/gallery"
 	"github.com/mudler/LocalAI/core/schema"
 	"github.com/mudler/LocalAI/core/services/backendupdates"
-	localaitools "github.com/mudler/LocalAI/core/services/localaitools"
+	"github.com/mudler/LocalAI/core/services/hosthistory"
+	"github.com/mudler/LocalAI/core/services/localaitools"
 	"github.com/mudler/LocalAI/core/services/modeladmin"
 	"github.com/mudler/LocalAI/core/services/modelupdates"
+	"github.com/mudler/LocalAI/core/services/previousversions"
+	"github.com/mudler/LocalAI/core/services/upgraderun"
 	"github.com/mudler/LocalAI/pkg/httpclient"
 	"github.com/mudler/LocalAI/pkg/modelsearch"
 	"github.com/mudler/LocalAI/pkg/vram"
@@ -405,6 +409,14 @@ func (c *Client) ImportModelURI(ctx context.Context, req localaitools.ImportMode
 	return &localaitools.ImportModelURIResponse{JobID: raw.ID}, nil
 }
 
+func (c *Client) InstallModelFile(ctx context.Context, req localaitools.InstallModelFileRequest) (*localaitools.InstallModelFileResponse, error) {
+	var out localaitools.InstallModelFileResponse
+	if err := c.do(ctx, http.MethodPost, routeModelsFiles, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) DeleteModel(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodPost, routeModelDelete(name), nil, nil)
 }
@@ -549,11 +561,79 @@ func (c *Client) InstallLibraryBackend(ctx context.Context, req localaitools.Ins
 func (c *Client) UpgradeBackend(ctx context.Context, name string) (string, error) {
 	var resp struct {
 		ID string `json:"uuid"`
+		singlePending
 	}
 	if err := c.do(ctx, http.MethodPost, routeBackendUpgrade(name), nil, &resp); err != nil {
 		return "", err
 	}
+	if err := resp.err("gallery:" + name); err != nil {
+		return "", err
+	}
 	return resp.ID, nil
+}
+
+// singlePending reads the 202 answer of a single upgrade that an upgrade run
+// did not start in time (code pending): there is no job to report, only the
+// run that starts it later.
+type singlePending struct {
+	Code  string `json:"code"`
+	RunID string `json:"run_id"`
+}
+
+func (p singlePending) err(key string) error {
+	if p.Code != string(upgraderun.SinglePending) {
+		return nil
+	}
+	return &upgraderun.PendingError{RunID: p.RunID, Key: key}
+}
+
+// ---- Upgrade runs ----
+
+func (c *Client) StartUpgradeRun(ctx context.Context, req localaitools.UpgradeRunStartRequest) (*localaitools.UpgradeRun, error) {
+	if err := localaitools.CheckUpgradeRunItems(req.Items); err != nil {
+		return nil, err
+	}
+	body := struct {
+		Items  []localaitools.UpgradeRunItemRef `json:"items"`
+		Source string                           `json:"source"`
+	}{req.Items, "manual"}
+	var out localaitools.UpgradeRun
+	if err := c.do(ctx, http.MethodPost, routeUpgradeRuns, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) UpgradeRuns(ctx context.Context, id string) ([]localaitools.UpgradeRun, error) {
+	if id != "" {
+		var out localaitools.UpgradeRun
+		if err := c.do(ctx, http.MethodGet, routeUpgradeRun(id), nil, &out); err != nil {
+			return nil, err
+		}
+		return []localaitools.UpgradeRun{out}, nil
+	}
+	var out struct {
+		Runs []localaitools.UpgradeRun `json:"runs"`
+	}
+	if err := c.do(ctx, http.MethodGet, routeUpgradeRuns+"?limit=5", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Runs, nil
+}
+
+func (c *Client) CancelUpgradeRun(ctx context.Context, id, key string) (*localaitools.UpgradeRun, error) {
+	if id == "" {
+		return nil, errors.New("id is required")
+	}
+	path := routeUpgradeRun(id, "cancel")
+	if key != "" {
+		path = routeUpgradeRun(id, "items", url.PathEscape(key), "cancel")
+	}
+	var out localaitools.UpgradeRun
+	if err := c.do(ctx, http.MethodPost, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // ---- Model updates ----
@@ -578,9 +658,15 @@ func (c *Client) UpgradeModel(ctx context.Context, name string, configOnly bool,
 	if name == "" {
 		return "", errors.New("name is required")
 	}
-	var resp schema.ModelUpgradeResponse
+	var resp struct {
+		schema.ModelUpgradeResponse
+		singlePending
+	}
 	body := schema.ModelUpgradeRequest{ConfigOnly: configOnly, Choices: choices}
 	if err := c.do(ctx, http.MethodPost, routeModelUpgrade(name), body, &resp); err != nil {
+		return "", err
+	}
+	if err := resp.err("model:" + name); err != nil {
 		return "", err
 	}
 	return resp.JobID, nil
@@ -617,6 +703,37 @@ func (c *Client) SetModelHold(ctx context.Context, name string, hold bool) (*loc
 		return nil, err
 	}
 	return &localaitools.ModelHoldResult{Name: resp.Name, Hold: resp.Hold}, nil
+}
+
+func (c *Client) ListPreviousVersions(ctx context.Context) (*previousversions.List, error) {
+	var out previousversions.List
+	if err := c.do(ctx, http.MethodGet, routePreviousVersions, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) RollBack(ctx context.Context, kind, name string) (string, error) {
+	var out schema.RollBackResponse
+	if err := c.do(ctx, http.MethodPost, routePreviousVersion(kind, name)+"/rollback", nil, &out); err != nil {
+		return "", err
+	}
+	return out.JobID, nil
+}
+
+func (c *Client) DeletePreviousVersion(ctx context.Context, kind, name string) error {
+	var out schema.DeletePreviousVersionsResponse
+	if err := c.do(ctx, http.MethodDelete, routePreviousVersion(kind, name), nil, &out); err != nil {
+		return err
+	}
+	if out.Error != "" {
+		return errors.New(out.Error)
+	}
+	return nil
+}
+
+func (c *Client) ReleaseBackendHold(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodPost, routeBackendReleaseHold(name), nil, nil)
 }
 
 func (c *Client) AdoptModel(ctx context.Context, name, galleryName, entry string) (*localaitools.ModelAdoptResult, error) {
@@ -688,6 +805,31 @@ func capabilityLabels(flags []string) []string {
 	return out
 }
 
+func (c *Client) GetWorkerHistory(ctx context.Context, q localaitools.WorkerHistoryQuery) (*localaitools.WorkerHistory, error) {
+	query := "?days=" + strconv.Itoa(q.Days)
+	if q.NodeID != "" {
+		var daily hosthistory.Daily
+		if err := c.do(ctx, http.MethodGet, routeNodes+"/"+url.PathEscape(q.NodeID)+"/history/daily"+query, nil, &daily); err != nil {
+			return nil, err
+		}
+		return localaitools.NewWorkerHistory(daily, nil), nil
+	}
+	var cluster hosthistory.Cluster
+	err := c.do(ctx, http.MethodGet, routeNodesDailyHistory+query, nil, &cluster)
+	if err == nil {
+		return localaitools.NewWorkerHistory(cluster.Daily, cluster.Workers), nil
+	}
+	// A single machine has no node routes.
+	if !errors.Is(err, ErrHTTPNotFound) {
+		return nil, err
+	}
+	var daily hosthistory.Daily
+	if err := c.do(ctx, http.MethodGet, routeResourcesDailyHistory+query, nil, &daily); err != nil {
+		return nil, err
+	}
+	return localaitools.NewWorkerHistory(daily, nil), nil
+}
+
 func (c *Client) ListNodes(ctx context.Context) ([]localaitools.Node, error) {
 	var raw []struct {
 		ID          string                        `json:"id"`
@@ -698,6 +840,9 @@ func (c *Client) ListNodes(ctx context.Context) ([]localaitools.Node, error) {
 		PeerID      string                        `json:"peer_id"`
 		SplitServer bool                          `json:"split_server"`
 		RouteState  []localaitools.NodeRouteState `json:"route_state"`
+		// The drain of the node, when it drains.
+		DrainDeadline   string `json:"drain_deadline"`
+		LeavingReplicas int    `json:"leaving_replicas"`
 	}
 	if err := c.do(ctx, http.MethodGet, routeNodes, nil, &raw); err != nil {
 		// Treat 404/disabled as "no nodes" to keep parity with single-process.
@@ -709,14 +854,17 @@ func (c *Client) ListNodes(ctx context.Context) ([]localaitools.Node, error) {
 	out := make([]localaitools.Node, 0, len(raw))
 	for _, n := range raw {
 		out = append(out, localaitools.Node{
-			ID:          n.ID,
-			Address:     n.Address,
-			HTTPAddress: n.HTTPAddress,
-			Healthy:     n.Status == "healthy",
-			Route:       localaitools.NodeRoute(strings.Split(n.Attached, ","), n.PeerID),
-			PeerID:      n.PeerID,
-			SplitServer: n.SplitServer,
-			Routes:      n.RouteState,
+			ID:              n.ID,
+			Address:         n.Address,
+			HTTPAddress:     n.HTTPAddress,
+			Healthy:         n.Status == "healthy",
+			Route:           localaitools.NodeRoute(strings.Split(n.Attached, ","), n.PeerID),
+			PeerID:          n.PeerID,
+			SplitServer:     n.SplitServer,
+			Routes:          n.RouteState,
+			Status:          n.Status,
+			DrainDeadline:   n.DrainDeadline,
+			LeavingReplicas: n.LeavingReplicas,
 		})
 	}
 	return out, nil
@@ -765,6 +913,48 @@ func (c *Client) DeleteScheduling(ctx context.Context, modelName string) error {
 	return c.do(ctx, http.MethodDelete, routeModelScheduling(modelName), nil, nil)
 }
 
+// DrainNode sends POST /api/nodes/:id/drain (with force and timeout) or
+// POST /api/nodes/:id/resume.
+func (c *Client) DrainNode(ctx context.Context, req localaitools.DrainNodeRequest) (*localaitools.NodeDrain, error) {
+	if req.NodeID == "" {
+		return nil, errors.New("node_id is required")
+	}
+	out := &localaitools.NodeDrain{NodeID: req.NodeID}
+	switch req.Action {
+	case localaitools.DrainActionResume:
+		if err := c.do(ctx, http.MethodPost, routeNodeDrain(req.NodeID, "resume"), nil, nil); err != nil {
+			return nil, err
+		}
+		out.Status = "healthy"
+		return out, nil
+	case localaitools.DrainActionDrain:
+	default:
+		return nil, errors.New("action must be drain or resume")
+	}
+	q := url.Values{}
+	if req.Force {
+		q.Set("force", "true")
+	}
+	if req.Timeout != "" {
+		q.Set("timeout", req.Timeout)
+	}
+	path := routeNodeDrain(req.NodeID, "drain")
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	var raw struct {
+		Status          string `json:"status"`
+		Immediate       bool   `json:"immediate"`
+		DrainDeadline   string `json:"drain_deadline"`
+		LeavingReplicas int    `json:"leaving_replicas"`
+	}
+	if err := c.do(ctx, http.MethodPost, path, nil, &raw); err != nil {
+		return nil, err
+	}
+	out.Status, out.Immediate, out.DrainDeadline, out.LeavingReplicas = raw.Status, raw.Immediate, raw.DrainDeadline, raw.LeavingReplicas
+	return out, nil
+}
+
 func (c *Client) SetNodeSplitServer(ctx context.Context, nodeID string, on bool) (*localaitools.NodeSplitServer, error) {
 	var out localaitools.NodeSplitServer
 	if err := c.do(ctx, http.MethodPut, routeNodeSplitServer(nodeID), map[string]bool{"split_server": on}, &out); err != nil {
@@ -781,6 +971,44 @@ func (c *Client) SetNodeVRAMBudget(ctx context.Context, nodeID, budget string) e
 	return c.do(ctx, http.MethodPut, routeNodeVRAMBudget(nodeID), body, nil)
 }
 
+// SetNodeLimits sends PUT /api/nodes/:id/limits, or DELETE with Reset.
+func (c *Client) SetNodeLimits(ctx context.Context, req localaitools.SetNodeLimitsRequest) (*localaitools.NodeLimits, error) {
+	var out localaitools.NodeLimits
+	var err error
+	if req.Reset {
+		err = c.do(ctx, http.MethodDelete, routeNodeLimits(req.NodeID), nil, &out)
+	} else {
+		body := map[string]any{}
+		if req.MaxActiveBackends != nil {
+			body["max_active_backends"] = *req.MaxActiveBackends
+		}
+		if req.VRAMBudget != nil {
+			body["vram_budget"] = *req.VRAMBudget
+		}
+		if req.MemoryReclaimerThreshold != nil {
+			body["memory_reclaimer_threshold"] = *req.MemoryReclaimerThreshold
+		}
+		if req.ModelSwap != nil {
+			body["model_swap"] = *req.ModelSwap
+		}
+		if req.DistributedMemoryEviction != nil {
+			body["distributed_memory_eviction"] = *req.DistributedMemoryEviction
+		}
+		err = c.do(ctx, http.MethodPut, routeNodeLimits(req.NodeID), body, &out)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out.NodeID = req.NodeID
+	return &out, nil
+}
+
+// SetModelMemoryPolicy sends the memory settings to POST /api/settings,
+// which keeps their names.
+func (c *Client) SetModelMemoryPolicy(ctx context.Context, req localaitools.ModelMemoryPolicy) error {
+	return c.do(ctx, http.MethodPost, routeSettings, req, nil)
+}
+
 func (c *Client) VRAMEstimate(ctx context.Context, req localaitools.VRAMEstimateRequest) (*vram.EstimateResult, error) {
 	body := map[string]any{"model": req.ModelName}
 	if req.ContextSize > 0 {
@@ -792,12 +1020,43 @@ func (c *Client) VRAMEstimate(ctx context.Context, req localaitools.VRAMEstimate
 	if req.KVQuantBits > 0 {
 		body["kv_quant_bits"] = req.KVQuantBits
 	}
+	if req.CacheTypeK != "" {
+		body["cache_type_k"] = req.CacheTypeK
+	}
+	if req.CacheTypeV != "" {
+		body["cache_type_v"] = req.CacheTypeV
+	}
+	if req.Batch != nil {
+		body["batch"] = *req.Batch
+	}
+	if req.UBatch != nil {
+		body["ubatch"] = *req.UBatch
+	}
 	// /api/models/vram-estimate returns a wrapper carrying vram.EstimateResult
 	// (size_bytes/size_display/vram_bytes/vram_display) plus context-note
 	// fields. Decode directly into EstimateResult — the LLM gets the
 	// pre-formatted display strings, identical to REST.
 	var out vram.EstimateResult
 	if err := c.do(ctx, http.MethodPost, routeVRAMEstimate, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ParseEngineCommand(ctx context.Context, engine, command string) (*enginesettings.ParseResult, error) {
+	var out enginesettings.ParseResult
+	if err := c.do(ctx, http.MethodPost, engineRoute(engine, "parse-command"), map[string]any{"command": command}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) PreviewEngineCommand(ctx context.Context, engine string, config enginesettings.Config) (*enginesettings.BuildResult, error) {
+	var out enginesettings.BuildResult
+	if config == nil {
+		config = enginesettings.Config{}
+	}
+	if err := c.do(ctx, http.MethodPost, engineRoute(engine, "command-preview"), map[string]any{"config": config}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -824,6 +1083,8 @@ type brandingResponse struct {
 	LogoURL           string `json:"logo_url"`
 	LogoHorizontalURL string `json:"logo_horizontal_url"`
 	FaviconURL        string `json:"favicon_url"`
+	AccentLight       string `json:"accent_light"`
+	AccentDark        string `json:"accent_dark"`
 }
 
 func (c *Client) GetBranding(ctx context.Context) (*localaitools.Branding, error) {
@@ -1238,6 +1499,22 @@ func (c *Client) SetP2PRelayLimits(ctx context.Context, id string, req localaito
 	return &info, nil
 }
 
+func (c *Client) GetP2PUserPairing(ctx context.Context) (*localaitools.P2PUserPairingInfo, error) {
+	var out localaitools.P2PUserPairingInfo
+	if err := c.do(ctx, http.MethodGet, routeP2PUserPairing, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SetP2PUserPairing(ctx context.Context, req localaitools.SetP2PUserPairingRequest) (*localaitools.P2PUserPairingInfo, error) {
+	var out localaitools.P2PUserPairingInfo
+	if err := c.do(ctx, http.MethodPut, routeP2PUserPairing, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) RevokeP2PDevice(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, routeP2PDevices+"/"+url.PathEscape(id), nil, nil)
 }
@@ -1462,6 +1739,86 @@ func (c *Client) ManageFederationGroup(ctx context.Context, req localaitools.Fed
 	}
 	var out localaitools.FederationGroupInfo
 	if err := c.do(ctx, method, path, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ---- Prompt cache ----
+
+func (c *Client) GetPromptCache(ctx context.Context) (*localaitools.PromptCacheStatus, error) {
+	var out localaitools.PromptCacheStatus
+	if err := c.do(ctx, http.MethodGet, routePromptCache, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ClearPromptCache(ctx context.Context, model string) (*localaitools.PromptCacheClearResult, error) {
+	var out localaitools.PromptCacheClearResult
+	body := localaitools.PromptCacheClearRequest{Model: model}
+	if err := c.do(ctx, http.MethodPost, routePromptCacheClear, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ---- Storage reclaim ----
+
+func (c *Client) StorageStatus(ctx context.Context) (*localaitools.StorageStatus, error) {
+	var out localaitools.StorageStatus
+	if err := c.do(ctx, http.MethodGet, routeStorage, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) StorageReclaim(ctx context.Context, category string, dryRun bool, incoming int64) (*localaitools.StoragePlan, error) {
+	var out localaitools.StoragePlan
+	body := map[string]any{"category": category, "dry_run": dryRun}
+	if incoming != 0 {
+		body["incoming_bytes"] = incoming
+	}
+	if err := c.do(ctx, http.MethodPost, routeStorageReclaim, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// NodeStorageStatus sends GET /api/nodes/:id/reclaim.
+func (c *Client) NodeStorageStatus(ctx context.Context, nodeID string) (*localaitools.NodeStorage, error) {
+	var out localaitools.NodeStorage
+	if err := c.do(ctx, http.MethodGet, routeNodeReclaim(nodeID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetNodeStorageLimits sends PUT /api/nodes/:id/reclaim/settings, or DELETE
+// with Reset.
+func (c *Client) SetNodeStorageLimits(ctx context.Context, req localaitools.SetNodeStorageLimitsRequest) (*localaitools.NodeStorage, error) {
+	var out localaitools.NodeStorage
+	path := routeNodeReclaim(req.NodeID) + "/settings"
+	var err error
+	if req.Reset {
+		if req.Category != "" {
+			path += "?category=" + url.QueryEscape(req.Category)
+		}
+		err = c.do(ctx, http.MethodDelete, path, nil, &out)
+	} else {
+		err = c.do(ctx, http.MethodPut, path, map[string]any{"models": req.Models, "staging": req.Staging, "prompt_cache": req.PromptCache}, &out)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReclaimNodeStorage sends POST /api/nodes/:id/reclaim/run.
+func (c *Client) ReclaimNodeStorage(ctx context.Context, nodeID, category string, dryRun bool) (*localaitools.NodeStoragePlan, error) {
+	var out localaitools.NodeStoragePlan
+	body := map[string]any{"category": category, "dry_run": dryRun}
+	if err := c.do(ctx, http.MethodPost, routeNodeReclaim(nodeID)+"/run", body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

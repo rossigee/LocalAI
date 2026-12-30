@@ -38,14 +38,18 @@ type jsonStore struct {
 	mu    sync.Mutex
 	dir   string // empty: memory only
 	chats map[string]*chatSlot
+	// claimMu makes the count of the claims and a limited claim one step.
+	claimMu sync.Mutex
 }
 
 // chatSlot is one chat with its lock. gone is set, under the lock, when the
 // chat is deleted, so a caller that found the slot before the delete and
 // waited for the lock sees that it is gone.
 type chatSlot struct {
-	mu   sync.Mutex
-	gone bool
+	outputs map[string][]byte // memory-only store
+	traces  map[int][]byte    // by turn, memory-only store
+	mu      sync.Mutex
+	gone    bool
 	chatState
 }
 
@@ -61,6 +65,9 @@ type chatState struct {
 	RunSince    time.Time          `json:"run_since,omitempty"`
 	RunBeat     time.Time          `json:"run_beat,omitempty"`
 	Last        TurnStatus         `json:"last,omitempty"`
+	// The place of the chat in the line of an agent at its limit (JoinWaitLine).
+	WaitAgent string    `json:"wait_agent,omitempty"`
+	WaitSince time.Time `json:"wait_since,omitempty"`
 	// The resume fields of an interrupted turn (see TurnInfo).
 	ResumeAttempts  int       `json:"resume_attempts,omitempty"`
 	InterruptedAt   time.Time `json:"interrupted_at,omitempty"`
@@ -68,6 +75,8 @@ type chatState struct {
 	// The text of the assistant message being written (session.PartialStore).
 	PartialText string `json:"partial_text,omitempty"`
 	PartialTurn int    `json:"partial_turn,omitempty"`
+	// TraceFloor is the highest turn a truncate removed (see PutTrace).
+	TraceFloor int `json:"trace_floor,omitempty"`
 	// Owner is the instance that runs the turn (SetTurnOwner). It is kept in
 	// memory only (see SetTurnOwner).
 	Owner string `json:"-"`
@@ -482,9 +491,11 @@ func cloneRec(r session.ChatRecord) session.ChatRecord {
 	r.SkillsOff = append([]string(nil), r.SkillsOff...)
 	r.AddonsOff = append([]string(nil), r.AddonsOff...)
 	r.McpOff = append([]string(nil), r.McpOff...)
+	r.PluginsOff = append([]string(nil), r.PluginsOff...)
 	r.BuiltinsOff = append([]string(nil), r.BuiltinsOff...)
 	r.BuiltinsOn = append([]string(nil), r.BuiltinsOn...)
 	r.AllowedTools = append([]string(nil), r.AllowedTools...)
+	r.SetBy = r.SetBy.Clone()
 	r.PulledProjects = append([]string(nil), r.PulledProjects...)
 	r.Collections = append([]string(nil), r.Collections...)
 	r.Connections = connsets.Clone(r.Connections)
@@ -718,6 +729,10 @@ func (s *jsonStore) SetMcpOff(_ context.Context, principal, id string, off []str
 	return s.set(principal, id, func(next *chatState) { next.Rec.McpOff = append([]string(nil), off...) })
 }
 
+func (s *jsonStore) SetPluginsOff(_ context.Context, principal, id string, off []string) error {
+	return s.set(principal, id, func(next *chatState) { next.Rec.PluginsOff = append([]string(nil), off...) })
+}
+
 func (s *jsonStore) ListChildren(_ context.Context, principal, parentID string) ([]session.ChatRecord, error) {
 	out := s.records(func(r session.ChatRecord) bool {
 		return r.Principal == principal && r.ParentID == parentID && r.Kind == session.KindSubAgent
@@ -800,6 +815,14 @@ func (s *jsonStore) TruncateEntries(_ context.Context, principal, id string, kee
 			kept = append(kept, e)
 		}
 	}
+	// Before the transcript: a failure in between must not leave the trace of
+	// a turn that is gone, or take one of it again.
+	if err := s.raiseTraceFloor(c, c.entries, keep); err != nil {
+		return err
+	}
+	if err := s.cutTraces(id, c, c.entries, keep); err != nil {
+		return err
+	}
 	if s.dir != "" {
 		var buf bytes.Buffer
 		for _, e := range kept {
@@ -824,6 +847,14 @@ func (s *jsonStore) DeleteChat(_ context.Context, principal, id string) error {
 	}
 	defer unlock()
 	if s.dir != "" {
+		// This directory belongs exclusively to this generated chat ID. Remove it
+		// under the same slot lock that admits output publication, before the record.
+		if err := os.RemoveAll(s.file(id, ".outputs")); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(s.file(id, ".trace")); err != nil {
+			return err
+		}
 		files := []string{s.file(id, ".json"), s.file(id, ".entries")}
 		if c.StateGen > 0 {
 			files = append(files, s.stateFile(id, c.StateGen))
@@ -847,6 +878,9 @@ func (s *jsonStore) AppendEntry(_ context.Context, id string, e session.Entry) (
 		return 0, err
 	}
 	defer unlock()
+	return s.appendEntryLocked(id, c, e)
+}
+func (s *jsonStore) appendEntryLocked(id string, c *chatSlot, e session.Entry) (int64, error) {
 	// Continue after the last Seq, not the count: a skipped damaged line leaves a gap.
 	e.Seq = 1
 	if n := len(c.entries); n > 0 {
@@ -908,6 +942,16 @@ func (s *jsonStore) AppendEntries(_ context.Context, id string, entries []sessio
 	return nil
 }
 
+// LastEntries implements session.TailStore.
+func (s *jsonStore) LastEntries(_ context.Context, id string, n int) ([]session.Entry, error) {
+	c, unlock, err := s.lock(id)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return slices.Clone(c.entries[max(0, len(c.entries)-n):]), nil
+}
+
 func (s *jsonStore) Entries(_ context.Context, id string, after int64, limit int) ([]session.Entry, error) {
 	c, unlock, err := s.lock(id)
 	if err != nil {
@@ -931,6 +975,23 @@ func (s *jsonStore) AddPending(ctx context.Context, principal, id, text string) 
 }
 
 func (s *jsonStore) AddPendingFrom(_ context.Context, principal, id, text string, sender *session.Sender) (Pending, error) {
+	return s.addPending(principal, id, Pending{Text: text, Sender: sender})
+}
+
+func (s *jsonStore) AddPendingTyped(_ context.Context, principal, id, text string) (Pending, error) {
+	return s.addPending(principal, id, Pending{Text: text, Typed: true})
+}
+
+func (s *jsonStore) AddPendingTo(_ context.Context, principal, id, text string, to *session.Destination) (Pending, error) {
+	return s.addPending(principal, id, Pending{Text: text, To: to})
+}
+
+func (s *jsonStore) AddPendingSetBy(_ context.Context, principal, id, text string, to *session.Destination, by *session.SetBy) (Pending, error) {
+	return s.addPending(principal, id, Pending{Text: text, To: to, SetBy: by.Clone()})
+}
+
+// addPending queues p, whose ID, place in line and time it sets.
+func (s *jsonStore) addPending(principal, id string, p Pending) (Pending, error) {
 	c, unlock, err := s.get(principal, id)
 	if err != nil {
 		return Pending{}, err
@@ -938,7 +999,7 @@ func (s *jsonStore) AddPendingFrom(_ context.Context, principal, id, text string
 	defer unlock()
 	next := c.chatState
 	next.NextPending++
-	p := Pending{ID: fmt.Sprintf("p%d", next.NextPending), Text: text, Seq: next.NextPending, At: time.Now().UTC(), Sender: sender}
+	p.ID, p.Seq, p.At = fmt.Sprintf("p%d", next.NextPending), next.NextPending, time.Now().UTC()
 	next.Pending = append(append([]Pending(nil), c.Pending...), p)
 	if err := s.save(&next); err != nil {
 		return Pending{}, err
@@ -956,7 +1017,7 @@ func undelivered(ps []Pending) []Pending {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
-	return out
+	return markHeld(out, time.Now())
 }
 
 func (s *jsonStore) Pending(_ context.Context, principal, id string) ([]Pending, error) {
@@ -977,27 +1038,130 @@ func indexOf(ps []Pending, id string) int {
 	return -1
 }
 
-func (s *jsonStore) EditPending(_ context.Context, principal, id, pendingID, text string) error {
+// changePending gives change a copy of the messages of the chat and keeps the
+// copy when change says that it changed something.
+func (s *jsonStore) changePending(principal, id string, change func(ps []Pending) (bool, error)) error {
 	c, unlock, err := s.get(principal, id)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	i := indexOf(c.Pending, pendingID)
-	if i < 0 {
-		return session.ErrNotFound
-	}
-	if c.Pending[i].Delivered {
-		return ErrDelivered
-	}
 	next := c.chatState
 	next.Pending = append([]Pending(nil), c.Pending...)
-	next.Pending[i].Text = text
+	if changed, err := change(next.Pending); err != nil || !changed {
+		return err
+	}
 	if err := s.save(&next); err != nil {
 		return err
 	}
 	c.Pending = next.Pending
 	return nil
+}
+
+// editable finds a message that still waits and that no other hold keeps.
+func editable(ps []Pending, pendingID, hold string) (*Pending, error) {
+	i := indexOf(ps, pendingID)
+	switch {
+	case i < 0:
+		return nil, session.ErrNotFound
+	case ps[i].Delivered:
+		return nil, ErrDelivered
+	case ps[i].HeldBy != hold && ps[i].heldAt(time.Now()):
+		return nil, ErrHeld
+	}
+	return &ps[i], nil
+}
+
+func (s *jsonStore) EditPending(_ context.Context, principal, id, pendingID, text string, typed bool, hold string) error {
+	return s.changePending(principal, id, func(ps []Pending) (bool, error) {
+		p, err := editable(ps, pendingID, hold)
+		if err != nil {
+			return false, err
+		}
+		p.Text, p.Typed, p.SetBy = text, p.Typed && typed, nil
+		p.HeldBy, p.HeldUntil = "", time.Time{}
+		return true, nil
+	})
+}
+
+func (s *jsonStore) HoldPending(_ context.Context, principal, id, pendingID, hold string, d time.Duration) (Pending, error) {
+	var out Pending
+	err := s.changePending(principal, id, func(ps []Pending) (bool, error) {
+		p, err := editable(ps, pendingID, hold)
+		if err != nil {
+			return false, err
+		}
+		p.HeldBy, p.HeldUntil = hold, time.Now().UTC().Add(d)
+		out = *p
+		out.Held = true
+		return true, nil
+	})
+	return out, err
+}
+
+func (s *jsonStore) ReleasePending(_ context.Context, principal, id, pendingID, hold string) error {
+	return s.changePending(principal, id, func(ps []Pending) (bool, error) {
+		i := indexOf(ps, pendingID)
+		if i < 0 || ps[i].HeldBy != hold {
+			return false, nil
+		}
+		ps[i].HeldBy, ps[i].HeldUntil = "", time.Time{}
+		return true, nil
+	})
+}
+
+func (s *jsonStore) OweStart(_ context.Context, principal, id string) (bool, error) {
+	owed := false
+	err := s.changePending(principal, id, func(ps []Pending) (bool, error) {
+		now := time.Now()
+		owed = slices.ContainsFunc(ps, func(p Pending) bool { return !p.Delivered && p.heldAt(now) })
+		for i := range ps {
+			ps[i].StartOwed = ps[i].StartOwed || owed && !ps[i].Delivered
+		}
+		return owed, nil
+	})
+	return owed && err == nil, err
+}
+
+func (s *jsonStore) ForgetStart(_ context.Context, principal, id string) error {
+	return s.changePending(principal, id, func(ps []Pending) (bool, error) {
+		changed := false
+		for i := range ps {
+			changed = changed || ps[i].StartOwed
+			ps[i].StartOwed = false
+		}
+		return changed, nil
+	})
+}
+
+// holdEnded says whether the message waits with a hold that lapsed.
+func holdEnded(p Pending, now time.Time) bool {
+	return !p.Delivered && p.HeldBy != "" && !p.heldAt(now)
+}
+
+func (s *jsonStore) HoldsEnded(context.Context) ([]ReapedTurn, error) {
+	var out []ReapedTurn
+	now := time.Now()
+	for _, c := range s.slots() {
+		c.mu.Lock()
+		if !c.gone && c.Run == "" && slices.ContainsFunc(c.Pending, func(p Pending) bool { return holdEnded(p, now) }) {
+			out = append(out, ReapedTurn{Principal: c.Rec.Principal, ChatID: c.Rec.ID})
+		}
+		c.mu.Unlock()
+	}
+	return out, nil
+}
+
+func (s *jsonStore) DropEndedHolds(_ context.Context, principal, id string) error {
+	return s.changePending(principal, id, func(ps []Pending) (bool, error) {
+		changed, now := false, time.Now()
+		for i := range ps {
+			if holdEnded(ps[i], now) {
+				ps[i].HeldBy, ps[i].HeldUntil, changed = "", time.Time{}, true
+			}
+		}
+		return changed, nil
+	})
 }
 
 func (s *jsonStore) CancelPending(_ context.Context, principal, id, pendingID string) error {
@@ -1028,24 +1192,20 @@ func (s *jsonStore) TakePending(_ context.Context, principal, id string) ([]Pend
 		return nil, err
 	}
 	defer unlock()
-	taken := undelivered(c.Pending)
+	taken := Takeable(undelivered(c.Pending))
 	if len(taken) == 0 {
 		return nil, nil
 	}
 	next := c.chatState
 	next.Pending = append([]Pending(nil), c.Pending...)
-	for i := range next.Pending {
-		if !next.Pending[i].Delivered {
-			next.Pending[i].Delivered, next.Pending[i].Unconfirmed = true, true
-		}
+	for i := range taken {
+		taken[i] = takenOf(taken[i])
+		next.Pending[indexOf(next.Pending, taken[i].ID)] = taken[i]
 	}
 	if err := s.save(&next); err != nil {
 		return nil, err
 	}
 	c.Pending = next.Pending
-	for i := range taken {
-		taken[i].Delivered, taken[i].Unconfirmed = true, true
-	}
 	return taken, nil
 }
 
@@ -1101,12 +1261,14 @@ func (s *jsonStore) ClaimTurn(_ context.Context, principal, id, runID string) er
 	next := c.chatState
 	next.Run, next.RunSince = runID, time.Now().UTC()
 	next.RunBeat = next.RunSince
+	next.WaitAgent, next.WaitSince = "", time.Time{}
 	// A new turn starts the count of resumes again.
 	next.ResumeAttempts, next.InterruptedAt, next.ResumeNotBefore = 0, time.Time{}, time.Time{}
 	if err := s.save(&next); err != nil {
 		return err
 	}
 	c.Run, c.RunSince, c.RunBeat = next.Run, next.RunSince, next.RunBeat
+	c.WaitAgent, c.WaitSince = next.WaitAgent, next.WaitSince
 	c.ResumeAttempts, c.InterruptedAt, c.ResumeNotBefore = next.ResumeAttempts, next.InterruptedAt, next.ResumeNotBefore
 	return nil
 }
@@ -1118,6 +1280,119 @@ func (c *chatState) markInterrupted(now time.Time, delay time.Duration) {
 	if delay >= 0 {
 		c.ResumeNotBefore = now.Add(delay)
 	}
+}
+
+// runCounts counts the claimed turns of agent and of all saved agents.
+func (s *jsonStore) runCounts(agent string) RunCount {
+	var c RunCount
+	for _, slot := range s.slots() {
+		slot.mu.Lock()
+		if !slot.gone && slot.Run != "" && slot.Rec.AgentID != "" && slot.Rec.Kind != session.KindSubAgent {
+			c.Server++
+			if slot.Rec.AgentID == agent {
+				c.Agent++
+			}
+		}
+		slot.mu.Unlock()
+	}
+	return c
+}
+
+func (s *jsonStore) RunsOf(_ context.Context, agent string) (RunCount, error) {
+	return s.runCounts(agent), nil
+}
+
+func (s *jsonStore) ClaimTurnFor(ctx context.Context, principal, id, runID string, l RunLimits) error {
+	if l.Agent == "" || (l.AgentAtOnce <= 0 && l.ServerAtOnce <= 0) {
+		return s.ClaimTurn(ctx, principal, id, runID)
+	}
+	// One limited claim at a time, so the count and the claim are one step.
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
+	c, unlock, err := s.get(principal, id)
+	if err != nil {
+		return err
+	}
+	sub, claimed := c.Rec.Kind == session.KindSubAgent, c.Run != ""
+	unlock()
+	if claimed {
+		return ErrTurnRunning
+	}
+	if !sub {
+		n := s.runCounts(l.Agent)
+		if (l.AgentAtOnce > 0 && n.Agent >= l.AgentAtOnce) || (l.ServerAtOnce > 0 && n.Server >= l.ServerAtOnce) {
+			return ErrAgentBusy
+		}
+	}
+	if err := s.ClaimTurn(ctx, principal, id, runID); err != nil {
+		return err
+	}
+	return s.LeaveWaitLine(ctx, principal, id)
+}
+
+func (s *jsonStore) JoinWaitLine(_ context.Context, principal, id, agent string, max int, timeout time.Duration) (Waiter, error) {
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
+	if c, unlock, err := s.get(principal, id); err != nil {
+		return Waiter{}, err
+	} else {
+		in, since := c.WaitAgent == agent, c.WaitSince
+		unlock()
+		if in && (timeout <= 0 || time.Since(since) < timeout) {
+			return Waiter{Principal: principal, ChatID: id, Agent: agent, Since: since}, nil
+		}
+	}
+	others := 0
+	for _, w := range s.waiters(agent) {
+		if w.ChatID != id && (timeout <= 0 || time.Since(w.Since) < timeout) {
+			others++
+		}
+	}
+	if max > 0 && others >= max {
+		return Waiter{}, ErrWaitLineFull
+	}
+	now := time.Now().UTC()
+	if err := s.set(principal, id, func(next *chatState) { next.WaitAgent, next.WaitSince = agent, now }); err != nil {
+		return Waiter{}, err
+	}
+	return Waiter{Principal: principal, ChatID: id, Agent: agent, Since: now}, nil
+}
+
+func (s *jsonStore) LeaveWaitLine(_ context.Context, principal, id string) error {
+	c, unlock, err := s.get(principal, id)
+	if err != nil {
+		return err
+	}
+	in := c.WaitAgent != ""
+	unlock()
+	if !in {
+		return nil
+	}
+	return s.set(principal, id, func(next *chatState) { next.WaitAgent, next.WaitSince = "", time.Time{} })
+}
+
+// waiters lists the chats in the line of agent, or of every agent when it is
+// empty, the oldest first.
+func (s *jsonStore) waiters(agent string) []Waiter {
+	var out []Waiter
+	for _, slot := range s.slots() {
+		slot.mu.Lock()
+		if !slot.gone && slot.WaitAgent != "" && (agent == "" || slot.WaitAgent == agent) {
+			out = append(out, Waiter{Principal: slot.Rec.Principal, ChatID: slot.Rec.ID, Agent: slot.WaitAgent, Since: slot.WaitSince})
+		}
+		slot.mu.Unlock()
+	}
+	sort.Slice(out, func(i, k int) bool {
+		if !out[i].Since.Equal(out[k].Since) {
+			return out[i].Since.Before(out[k].Since)
+		}
+		return out[i].ChatID < out[k].ChatID
+	})
+	return out
+}
+
+func (s *jsonStore) WaitLine(_ context.Context, agent string) ([]Waiter, error) {
+	return s.waiters(agent), nil
 }
 
 func (s *jsonStore) ClaimResume(_ context.Context, principal, id, runID string) error {
@@ -1240,6 +1515,19 @@ func (s *jsonStore) ReapTurns(_ context.Context, idle time.Duration) ([]ReapedTu
 	return out, nil
 }
 
+func (s *jsonStore) Stranded(_ context.Context, lined bool) ([]ReapedTurn, error) {
+	var out []ReapedTurn
+	for _, c := range s.slots() {
+		c.mu.Lock()
+		if !c.gone && c.Run == "" && c.Last == TurnInterrupted && (lined || c.WaitAgent == "") &&
+			slices.ContainsFunc(c.Pending, func(p Pending) bool { return !p.Delivered }) {
+			out = append(out, ReapedTurn{Principal: c.Rec.Principal, ChatID: c.Rec.ID})
+		}
+		c.mu.Unlock()
+	}
+	return out, nil
+}
+
 // reapTurn ends the turn of c when it has not beaten since olderThan.
 func (s *jsonStore) reapTurn(c *chatSlot, olderThan time.Time) (*ReapedTurn, error) {
 	c.mu.Lock()
@@ -1307,4 +1595,40 @@ func (s *jsonStore) Turn(_ context.Context, principal, id string) (TurnInfo, err
 		info.WillResume, _ = resumeOpen(info.ResumeAttempts, info.InterruptedAt, info.ResumeNotBefore, time.Now().UTC())
 	}
 	return info, nil
+}
+
+func (s *jsonStore) HeldOutputResult(_ context.Context, principal, id string) (string, error) {
+	c, unlock, err := s.get(principal, id)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	for i := len(c.entries) - 1; i >= 0; i-- {
+		e := c.entries[i]
+		switch e.Role {
+		case session.RoleUser, session.RoleCleared:
+			return "", nil
+		case session.RoleTool:
+			if e.Note == session.NoteHeldOutput || strings.HasPrefix(e.Note, session.NoteHeldOutput+":") {
+				return e.Text, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func (s *jsonStore) AppendOutputOnce(_ context.Context, user, id, op, text string) error {
+	c, unlock, err := s.get(user, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	note := session.NoteHeldOutput + ":" + op
+	for _, e := range c.entries {
+		if e.Role == session.RoleTool && e.Note == note {
+			return nil
+		}
+	}
+	_, err = s.appendEntryLocked(id, c, session.Entry{Role: session.RoleTool, Note: note, Text: text})
+	return err
 }

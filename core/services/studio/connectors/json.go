@@ -1,6 +1,7 @@
 package connectors
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +23,8 @@ import (
 // (mode 0600): a key file that others can read is refused. One process owns the
 // directory; a cluster uses the GORM store.
 type jsonStore struct {
+	bindingFence
+
 	mu      sync.Mutex
 	path    string
 	keyPath string
@@ -29,11 +33,14 @@ type jsonStore struct {
 }
 
 type jsonData struct {
-	Bindings map[string]Binding  `json:"bindings"`
-	Offsets  map[string]int64    `json:"offsets"`
-	Senders  map[string][]Sender `json:"senders"`
-	Chats    map[string]string   `json:"chats"` // binding + "\x00" + sender
-	Pairings map[string]Pairing  `json:"pairings,omitempty"`
+	Restores map[string]json.RawMessage `json:"restores,omitempty"`
+	Bindings map[string]Binding         `json:"bindings"`
+	Offsets  map[string]int64           `json:"offsets"`
+	Senders  map[string][]Sender        `json:"senders"`
+	// Known are the groups and channels of each binding, newest first.
+	Known    map[string][]KnownChat `json:"knownChats,omitempty"`
+	Chats    map[string]string      `json:"chats"` // binding + "\x00" + sender
+	Pairings map[string]Pairing     `json:"pairings,omitempty"`
 	// Migrations are the one-time migrations that ran or are running.
 	Migrations map[string]migrationRecord `json:"migrations,omitempty"`
 	// Grants, OAuthClients and LoginStates are the OAuth records (by binding,
@@ -50,7 +57,7 @@ type migrationRecord struct {
 }
 
 func newData() jsonData {
-	return jsonData{Bindings: map[string]Binding{}, Offsets: map[string]int64{}, Senders: map[string][]Sender{}, Chats: map[string]string{}, Pairings: map[string]Pairing{}, Migrations: map[string]migrationRecord{},
+	return jsonData{Bindings: map[string]Binding{}, Offsets: map[string]int64{}, Senders: map[string][]Sender{}, Known: map[string][]KnownChat{}, Chats: map[string]string{}, Pairings: map[string]Pairing{}, Migrations: map[string]migrationRecord{},
 		Grants: map[string]Grant{}, OAuthClients: map[string]OAuthClient{}, LoginStates: map[string]LoginState{}}
 }
 
@@ -103,6 +110,10 @@ func (s *jsonStore) save() error {
 }
 
 func (s *jsonStore) PutBinding(_ context.Context, b Binding) error {
+	if !s.beginWrite(b.ID, b.AddonID) {
+		return ErrRecoveryHeld
+	}
+	defer s.endWrite()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old, had := s.d.Bindings[b.ID]
@@ -159,11 +170,16 @@ func (s *jsonStore) EnabledBindings(context.Context) ([]Binding, error) {
 }
 
 func (s *jsonStore) DeleteBinding(_ context.Context, id string) error {
+	if !s.beginWrite(id, "") {
+		return ErrRecoveryHeld
+	}
+	defer s.endWrite()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.d.Bindings, id)
 	delete(s.d.Offsets, id)
 	delete(s.d.Senders, id)
+	delete(s.d.Known, id)
 	delete(s.d.Pairings, id)
 	delete(s.d.Grants, id)
 	for h, st := range s.d.LoginStates {
@@ -187,6 +203,10 @@ func (s *jsonStore) Offset(_ context.Context, id string) (int64, bool, error) {
 }
 
 func (s *jsonStore) SetOffset(_ context.Context, id string, offset int64) error {
+	if !s.beginWrite(id, "") {
+		return ErrRecoveryHeld
+	}
+	defer s.endWrite()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.d.Offsets[id] = offset
@@ -225,10 +245,53 @@ func (s *jsonStore) NoteSender(_ context.Context, binding, senderID string, n Se
 	for i := range list {
 		if list[i].ID == senderID {
 			list[i].Chat, list[i].ChatName, list[i].Reason = n.Chat, n.ChatName, n.Reason
+			if n.Direct && n.Chat != "" {
+				list[i].DirectChat = n.Chat
+			}
 			return s.save()
 		}
 	}
 	return nil
+}
+
+func (s *jsonStore) NoteChat(_ context.Context, k KnownChat) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := s.d.Known[k.Binding]
+	k.LastSeen = k.LastSeen.UTC()
+	if i := slices.IndexFunc(list, func(o KnownChat) bool { return o.Chat == k.Chat }); i >= 0 {
+		k.Name, k.Accepted = cmp.Or(k.Name, list[i].Name), k.Accepted || list[i].Accepted
+		list = slices.Delete(list, i, i+1)
+	}
+	newest := func(a, b KnownChat) int {
+		return cmp.Or(b.LastSeen.Compare(a.LastSeen), strings.Compare(b.Chat, a.Chat))
+	}
+	list = append(list, k)
+	if len(list) > MaxChatsKept {
+		// Accepted chats stay before the others.
+		slices.SortFunc(list, func(a, b KnownChat) int {
+			if a.Accepted != b.Accepted {
+				if a.Accepted {
+					return -1
+				}
+				return 1
+			}
+			return newest(a, b)
+		})
+		list = list[:MaxChatsKept]
+	}
+	slices.SortFunc(list, newest)
+	if s.d.Known == nil {
+		s.d.Known = map[string][]KnownChat{}
+	}
+	s.d.Known[k.Binding] = list
+	return s.save()
+}
+
+func (s *jsonStore) KnownChats(_ context.Context, binding string) ([]KnownChat, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.d.Known[binding]), nil
 }
 
 func (s *jsonStore) Senders(_ context.Context, binding string, limit int) ([]Sender, error) {
@@ -334,6 +397,10 @@ func (s *jsonStore) ConsumePairing(_ context.Context, binding, hash string, now 
 }
 
 func (s *jsonStore) SetCapsIfEmpty(_ context.Context, id string, caps []string) (bool, error) {
+	if !s.beginWrite(id, "") {
+		return false, ErrRecoveryHeld
+	}
+	defer s.endWrite()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b, ok := s.d.Bindings[id]
@@ -351,6 +418,10 @@ func (s *jsonStore) SetCapsIfEmpty(_ context.Context, id string, caps []string) 
 }
 
 func (s *jsonStore) AddCapIfAbsent(_ context.Context, id, capability string) (bool, error) {
+	if !s.beginWrite(id, "") {
+		return false, ErrRecoveryHeld
+	}
+	defer s.endWrite()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b, ok := s.d.Bindings[id]
@@ -368,6 +439,10 @@ func (s *jsonStore) AddCapIfAbsent(_ context.Context, id, capability string) (bo
 }
 
 func (s *jsonStore) SetAccountID(_ context.Context, id, accountID string) error {
+	if !s.beginWrite(id, "") {
+		return ErrRecoveryHeld
+	}
+	defer s.endWrite()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b, ok := s.d.Bindings[id]

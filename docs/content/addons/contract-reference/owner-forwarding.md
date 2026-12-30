@@ -39,6 +39,56 @@ so upgrade the owner before the frontends. The carrier never forwards browser au
 cookies, or actor headers. It has no proxy discovery, redirects, affinity, fan-out,
 owner election, or failover. An absent owner returns unavailable.
 
+### Test reminders
+
+The owner sends the [reminders of add-ons]({{% relref "/addons/contract-reference/reminders" %}}), so a frontend
+forwards a person's request for a test message with the signed actor. The owner
+takes the person from the actor, checks that the actor may use the add-on and
+lists `reminder-test` in its capabilities. A frontend answers `503` to an owner
+that does not list it: upgrade the owner before the frontends. With sign-in on
+and local-owner mode, this one call carries the named credential of the person,
+and the owner checks it against the account database, as for publisher
+management. The other
+reminder routes use the account database and the inbox that all processes share.
+
+### The branding route
+
+A frontend shows the branding layer that an add-on set on the owner. It asks the
+owner through `GET /addons/branding?known=<version>`. Only a pinned peer can call
+the route. It has no actor, because the branding is public, and its answer holds
+no add-on ID, key or grant. The owner lists `branding` in its capabilities
+(`GET /addons/capabilities`) when it serves the route. A process that has no
+layer store (for example a combined process without a dynamic configuration
+directory) does not advertise the branding capability, and frontends then ask
+again only every five minutes.
+
+`version` is a hash of the whole resolved view: the name, the tagline, both
+accent colours and every image with its media type. `known` is the version that
+the frontend holds. The answer is one of:
+
+| Answer | Meaning |
+|---|---|
+| `{"unchanged": true}` | `known` equals the current version. The frontend keeps what it has. |
+| `{"version", "present": true, "layer": {...}}` | The layer, with its images. |
+| `{"version", "present": false}` | No add-on sets a layer. The frontend shows no layer. |
+| `503` | The owner has not read the add-on journal yet. An empty view then means "not known", so the frontend keeps what it shows. |
+
+How a frontend uses it:
+
+- It asks every 15 seconds. Until the owner has answered once, it asks every
+  5 seconds. A change on the owner shows on a frontend within about 15 seconds.
+- It holds the layer in memory and writes no file. After a restart it asks again,
+  and it shows no layer until the owner answers.
+- If an answer cannot be used (an error, a timeout, a body that is too large or
+  damaged, an asset that does not match its version), it keeps the last good
+  layer and asks again at the next interval.
+- An owner that does not list `branding` (an older release) answers `404`. The
+  frontend then waits 5 minutes before it asks again. Upgrade the owner before
+  the frontends.
+- The browser URL of a branding asset carries the asset version. A request with a
+  `v` value that is not the version of the asset the server holds gets
+  `Cache-Control: no-store`, so a stale URL is not cached.
+
 Two more optional capability fields describe the UI-only resource management (see
 [UI-only resource management]({{% relref "/addons/contract-reference/proposals-and-resources#ui-only-resource-management" %}})).
 
@@ -113,7 +163,7 @@ bot lets in. A tool of another kind than `read` is held to `tools.write` in a me
 like the writes of a credentialed add-on: the owner and the senders paired with the bot hold
 it without a tick on the bot, and every other sender (a listed person who is not paired, a
 channel, a bot that accepts anyone) can read but not change. To let everyone the bot lets in
-change the data, tick **Let people who are not verified change things with add-on tools**
+change the data, tick **Let people who are not verified change things, use MCP tools and make images, video or speech**
 (`tools.write`) in the permissions of that bot. The tick covers every sender, including listed
 people and, for a bot that accepts anyone, any sender, and it applies to these add-ons only:
 for other add-ons `tools.write` still stops short of a sender who is only let in. A trigger or a job runs the writes
@@ -144,12 +194,64 @@ per-agent resources:
   else the manifest is refused.
 - The host names the resources in the agent form with `noun` and `nounPlural`, or
   their translation for the language of the page. `noun` is the singular fallback
-  when there is no plural. Main-app texts name no add-on and no noun.
+  when there is no plural. The add-on's **Your setup** page uses them too, to say
+  what the default agents and connections apply to. Other main-app texts name no
+  add-on and no noun.
 - The add-on is not told about the agent. The host checks the list of the agent
   before it forwards a call that names a resource, and filters the listing and the
   selection of a chat. See
   [Resources of an agent]({{% relref "/features/chats-and-agents/chats-agents" %}}#resources-of-an-agent).
 - A tool that writes in such an add-on needs `tools.write` in a messaging chat.
+
+### Resources of an agent (feature level 33)
+
+An add-on that declares `featureLevel` 33 learns the limit of the agent that makes a call,
+and can make the host know the resources that it keeps itself.
+
+**Default for an agent with no list.** `capabilities.resources.agentDefault` is `all` or
+absent. With `all`, a saved agent that lists no resource of the add-on may use every
+resource the person may use, at the write mode. A list still limits the agent, and an entry
+at `read` still refuses a change. A sub-agent passes the limits of all its parents. An
+empty list in the saved agent means the default, so the form cannot make an agent that
+reaches nothing; an agent that must reach nothing leaves the add-on off.
+
+```json
+{"featureLevel": 33, "capabilities": {"resources": {
+  "noun": "note", "nounPlural": "notes", "agentScoped": true, "agentDefault": "all",
+  "list": {"tool": "notes-list", "items": "notes"}}}}
+```
+
+**The limit in the request.** The request envelope of a read, an action and a preview carries
+`agentLimit` when the call runs for a saved agent that the host limits for this add-on:
+
+```json
+{"agentLimit": {"resources": [{"resourceId": "r1", "mode": "write"}, {"resourceId": "r2", "mode": "read"}]}}
+```
+
+- The field is absent when nothing limits the call: the agent has no limit for the add-on,
+  the add-on defaults to all and the agent lists none, or the call is not made for an agent.
+  Absent means "all that the person may use". An empty `resources` list means none.
+- The host has already refused a call that names a resource outside the limit. The field is
+  for an add-on that works across resources, such as a search, which filters its answer by it.
+  Treat it as an upper bound, not as a grant: the person's own access still applies.
+- At most 100 entries, each resource once, with a valid ID and a mode of `read` or `write`.
+  The same bound holds for the list of a saved agent, so a list that can be saved can be sent.
+  The host never sends a limit that is not valid, and never sends the call without it: it
+  refuses the call (nothing reaches the add-on) and tells the person to fix the agent. In
+  distributed mode the owner also refuses a signed forwarded request whose limit is not valid.
+  The host sets the field and drops any value a caller sent. An add-on
+  below level 33 never sees it. The `apply` of a confirmed proposal carries none, because the
+  person confirmed that exact change.
+- In distributed mode the frontend sends the limit in the signed message to the owner, so
+  the owner writes the same envelope.
+
+**Register a resource.** `resources.register` and `resources.release` let an add-on tell the
+host about a resource that it made itself, so a person can give it to an agent. See
+[Register a resource]({{% relref "/addons/contract-reference/host-operations#register-a-resource-feature-level-33" %}}).
+
+**Delegated agents.** `delegation.get` gives the `limit` of each agent for the calling
+add-on, in the shape above, and [`connector.notify`]({{% relref "/addons/contract-reference/host-operations#delegated-operations" %}})
+takes a `resourceId` to choose the connection.
 
 ### A confirmation the owner can relax
 
@@ -258,7 +360,9 @@ them as `tool_outcomes`. They reset when the server restarts.
 ### Confirming a held write in the chat
 
 A write tool waits for a person when the write mode of its connection is **ask first**.
-In the web UI the owner confirms it on the Add-ons page. In a messaging chat the host
+In the web UI the owner confirms it in the inbox or on the Add-ons page, which both list every change that waits for them (`GET /api/addons/proposals?state=pending`, read again when the tab is shown, every minute, and when a change is decided), each with a **Review and confirm** button; each waiting change also counts in the badge of the inbox entry. Or right from the web chat that made the call: the card of the held change has a **Review and confirm** button that opens
+the host approval of that proposal (see [Changes that wait in a web
+chat]({{% relref "/features/chats-and-agents/chats-tools#changes-that-wait-in-a-web-chat" %}})). In a messaging chat the host
 now asks in the chat itself, when the bot has `proposals.confirm` enabled and at least one
 sender is paired with it.
 
@@ -298,8 +402,11 @@ err)` from its runtime (the 400 answer carries the `X-Addon-Upstream-Status` and
 sentence must hold no token and no text the service sent back.
 
 A write that waits for a person (the write mode of the connection is **propose**, or the
-tool always asks) says so in one sentence. In the web UI the user confirms or cancels it
-on the Add-ons page. In a messaging chat the model tells the sender that the change waits
+tool always asks) comes back to the chat as a `proposal` document: the reference of the
+stored proposal and a `note` that says nothing changed and who can confirm it. The sample
+of the effects stays with the proposal, so the document fits what the chat stores of a
+tool's output and the web chat can draw the card of the held change from it. In the web UI
+the user confirms or cancels it with the **Review and confirm** button on that card. A plain write confirmed there (a tool without chat outputs) is noted in the chat that made the call as an `applied` document with the same operation ID (`NoteApplied`, best effort: a failed note never changes the receipt), so the card draws it as made and the next turn tells the model; a tool with chat outputs keeps its own delivery. In a messaging chat the model tells the sender that the change waits
 for the owner, who confirms it in the web UI: a chat turn never confirms a change.
 
 ### Tools that replace a built-in tool
@@ -403,6 +510,7 @@ definition replaces one with `"shadows": "<name>"`:
   the state of, and download, a private file result of the caller. See
   [Private file results]({{% relref "/addons/contract-reference/proposals-and-resources#private-file-results" %}}).
 - `GET /api/addons/apps`, `GET /api/addons/apps/{id}/icon?generation=N`,
+  `GET /api/addons/apps/{id}/glyph?generation=N`,
   `POST /api/addons/apps/{id}/start` and `.../stop` list and control the addons as
   apps. See [Apps]({{% relref "/addons/contract-reference/apps-and-pages#apps" %}}).
 - `GET`/`POST /api/addons/resources`, `.../resources/{resourceId}/grants`,
@@ -599,3 +707,75 @@ requires an entry for each registered tool, so no test is weakened. The routes a
 in the generated Swagger document under the `Addons` tag.
 
 Run `sh scripts/addons/verify.sh policy` for the policy suite.
+
+## Who asked (feature level 42)
+
+People other than the owner can write to an agent in a chat of a messaging app. For a call
+of a tool in such a chat, the request envelope carries `requester`:
+
+```json
+{"requester": {"owner": false, "name": "Bea"}}
+```
+
+- `owner` is `true` only when every person whose message is part of the turn is the owner:
+  an account marked **This is me**, or the private chat of the notices under the rules of
+  [`sender.owner`]({{% relref "/addons/contract-reference/host-operations" %}}). One other
+  sender makes the whole turn `false`. Work that somebody set up earlier keeps the answer
+  for the people who set it up: a schedule, a wait, a handover, and each run of a trigger or
+  a timer, also the reminders of a watch. A trigger whose prompt somebody else rewrites
+  from a chat becomes theirs. It becomes the owner's when the owner writes another prompt
+  on the Triggers page.
+- `name` is what the platform calls the first of the others. It is for reading only and it
+  can be empty.
+- When `owner` is `false`, the add-on records what is said under that name, saves nothing as
+  the preference of the person, and refuses what only the person may do.
+- The field is absent in a chat that takes no messages of a chat platform, and in the run of
+  a trigger or a timer that nobody else set up. Absent means that nobody else is involved.
+- The host sets the field and drops any value a caller sent. An add-on below level 42 never
+  sees it. In distributed mode the frontend sends it in the signed message to the owner.
+
+## The language of the person (feature level 43)
+
+A person reads the words of an add-on in their own language: the summary of an undo, a
+refusal, the text of a card. The request envelope carries `language` so that the add-on can
+write them:
+
+```json
+{"request": {"language": "it"}}
+```
+
+- `language` is a BCP 47 tag such as `it` or `pt-BR`, as the manifest tags of
+  [`i18n`]({{% relref "/addons/contract-reference/manifest" %}}) are. The host sends the
+  canonical case: the language in lower case, a script in title case, a region in upper case.
+  `contract.MatchLanguage(tag, available)` picks the nearest of the languages an add-on has
+  words for; English and an unknown language fall to the add-on's own default.
+- It is a hint for words and never authority. It changes no permission, no digest and no
+  result of a call that has no words in it.
+- **Where it comes from, in this order.**
+  1. The web UI sends the language of its interface with each request in the header
+     `X-LocalAI-Language`. A call that the request makes (a chat turn, the confirmation of a
+     change, an undo) carries it.
+  2. Without it, the first language of the `Accept-Language` header, by quality. The
+     wildcard and a malformed value say nothing.
+  3. A run that nobody started at that moment (a trigger, a job, the worker of an add-on)
+     has no request. It uses the language the same account last used in the web UI, which
+     the service remembers per process for 30 days. After a restart, or on another frontend
+     of a cluster that did not see the person, the field is absent.
+  4. A chat of a messaging app uses the language of its connection: the reply language it is
+     set to, else the interface language of the owner, else the language the sender writes in.
+- The field is absent when none of these knows the language. An add-on then uses its default
+  and never guesses from the text of the call.
+- The host sets the field and drops any value a caller sent. An add-on below level 43 never
+  sees it, because the strict request reader of an older SDK refuses a field it does not know:
+  declare `featureLevel: 43` in the manifest to receive it. In distributed mode the frontend
+  sends it in the signed message to the owner.
+- In Go, the field is `contract.Request.Language`. Because it is a plain string, an add-on
+  that ignores it keeps working unchanged.
+
+The host also writes a few notes for the model in the language of the request: the note after
+a change that can be undone (it names the button as the interface shows it, for example
+`Annulla`), the note for a change that waits (it names the review button, for example
+`Controlla e conferma`), the note for a change that cannot be undone and the note when no
+resource is selected. They are in the languages
+of the host message catalog (English, Italian, German, Spanish, French and Brazilian
+Portuguese); another language gets English. An add-on need not do anything for these.

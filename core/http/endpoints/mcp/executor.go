@@ -28,6 +28,34 @@ type ToolExecutor interface {
 	HasTools() bool
 }
 
+// ServerNamer is an executor that knows which configured server serves a
+// tool.
+type ServerNamer interface {
+	// ServerOf is the name of the server that a call of tool goes to, or
+	// empty.
+	ServerOf(tool string) string
+}
+
+// ServerOf implements ServerNamer.
+func (e *LocalToolExecutor) ServerOf(tool string) string {
+	for _, t := range e.tools {
+		if t.ToolName == tool {
+			return t.ServerName
+		}
+	}
+	return ""
+}
+
+// ServerOf implements ServerNamer.
+func (e *DistributedToolExecutor) ServerOf(tool string) string {
+	for _, t := range e.toolDefs {
+		if t.ToolName == tool {
+			return t.ServerName
+		}
+	}
+	return ""
+}
+
 // LocalToolExecutor uses in-process MCP sessions for tool operations.
 type LocalToolExecutor struct {
 	tools []MCPToolInfo
@@ -93,6 +121,23 @@ func NewDistributedToolExecutor(ctx context.Context, agentControl AgentControl, 
 	return e
 }
 
+// enabledToolDefs keeps the tools of the enabled servers, as
+// NamedSessionsFromMCPConfig keeps their sessions. No enabled servers keeps
+// every tool. The slice it returns is a new one, so a cached answer is not
+// changed.
+func enabledToolDefs(defs []mcpRemote.MCPToolDef, enabledServers []string) []mcpRemote.MCPToolDef {
+	if len(enabledServers) == 0 {
+		return defs
+	}
+	var kept []mcpRemote.MCPToolDef
+	for _, td := range defs {
+		if slices.Contains(enabledServers, td.ServerName) {
+			kept = append(kept, td)
+		}
+	}
+	return kept
+}
+
 func (e *DistributedToolExecutor) DiscoverTools(_ context.Context) ([]functions.Function, error) {
 	var fns []functions.Function
 	for _, td := range e.toolDefs {
@@ -124,9 +169,11 @@ func NewToolExecutor(ctx context.Context, agentControl AgentControl, modelName s
 	enabledServers []string,
 ) ToolExecutor {
 	if agentControl != nil {
-		return NewDistributedToolExecutor(ctx, agentControl, modelName, remote, stdio)
+		e := NewDistributedToolExecutor(ctx, agentControl, modelName, remote, stdio)
+		e.toolDefs = enabledToolDefs(e.toolDefs, enabledServers)
+		return e
 	}
-	sessions, err := NamedSessionsFromMCPConfig(modelName, remote, stdio, enabledServers)
+	sessions, err := namedSessions(ctx, modelName, remote, stdio, enabledServers)
 	if err != nil || len(sessions) == 0 {
 		if err != nil {
 			xlog.Error("Failed to create MCP sessions", "error", err)

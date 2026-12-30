@@ -8,7 +8,7 @@ import { classifyResponse } from '../catalog/catalogState.js'
 export const RECOVERY_TYPES = new Set([
   'needs_recovery', 'addon_running', 'busy', 'backup_not_found', 'not_installed', 'backup_corrupt',
   'incompatible_format', 'identity_changed', 'mapping_required', 'mapping_invalid', 'downgrade_unsupported',
-  'sole_recovery_copy', 'confirmation_mismatch', 'operation_conflict', 'invalid_request', 'insufficient_storage',
+  'sole_recovery_copy', 'confirmation_mismatch', 'operation_conflict', 'invalid_request', 'insufficient_storage', 'required_by_deployment',
 ])
 
 export function classifyRecovery(status, body) {
@@ -69,6 +69,8 @@ export function recoveryErrorKey(error) {
 // keeps a request from being sent that cannot succeed.
 export function restoreBlocked(addon, status) {
   if (!addon || !status) return 'loading'
+  // The server stops a required add-on itself for the restore.
+  if (addon.required && addon.enabled) return ''
   if (addon.state === 'running' || addon.state === 'starting') return 'running'
   return ''
 }
@@ -90,8 +92,17 @@ export function purgeBody({ operationId, addonId, scope }) {
   return { operationId, confirm: addonId, scope: { data: Boolean(scope.data), backups: Boolean(scope.backups), recoveryCopies: Boolean(scope.recoveryCopies) } }
 }
 
-export function purgeBlocked(addon, scope) {
+// What a purge dialog starts with: the data, or, where the data is known to be
+// gone, what is left.
+export function firstScope(kept) {
+  if (kept.hasData !== false) return { data: true, backups: false, recoveryCopies: false }
+  return { data: false, backups: kept.backups > 0, recoveryCopies: kept.previousCopies > 0 }
+}
+
+export function purgeBlocked(addon, scope, status) {
   if (!scope.data && !scope.backups && !scope.recoveryCopies) return 'scope'
+  // A required add-on gives up its data only, and only when it needs recovery.
+  if (addon.required) return status?.state === 'needs-recovery' && !scope.backups && !scope.recoveryCopies ? '' : 'required'
   if (addon.enabled || addon.state === 'running' || addon.state === 'starting') return 'running'
   return ''
 }

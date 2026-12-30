@@ -137,6 +137,7 @@ mcp:
 Behaviour:
 
 - The token is fetched on the first request to the server, cached, and sent as `Authorization: Bearer <token>` on every request, for both streamable HTTP and SSE transports.
+- If the server rejects the access token with HTTP 401, LocalAI requests a replacement. It retries discovery and read-only requests once. It never automatically repeats a tool call. A static token cannot be refreshed.
 - It is refreshed proactively once **half** of its lifetime (`expires_in`) has elapsed. If the provider omits `expires_in`, a lifetime of 5 minutes is assumed.
 - If a refresh fails, the current token keeps being used until 30 seconds before it expires (retries wait at least 5 seconds after a failed fetch, including the first fetch). After that, requests to the MCP server fail with an error; LocalAI never falls back to an unauthenticated request.
 - Configuring both `token` and `oauth2` for the same server is rejected when the model configuration is loaded, as are missing or duplicated `client_id`/`client_secret` sources. An environment variable named in `*_env` that is unset or empty makes the connection to that server fail, and the server is reported with an error in the server listing.
@@ -179,6 +180,10 @@ names. `/v1/responses` already enables all servers when the request sends no
 permission. Otherwise the request is answered as a plain chat: no server is
 contacted and no tools are added. It is not rejected, because the client did not
 ask for MCP.
+
+The model calls of the built-in [chats]({{% relref "/features/chats-and-agents/chats-tools" %}}),
+saved agents, triggers and agent jobs are different: the server runs no tool for
+them. They offer the model's MCP servers as their own tools.
 
 #### Client tools (`client_tools`)
 
@@ -555,59 +560,44 @@ response = client.chat.completions.create(
 
 ### MCP and adding packages
 
-It might be handy to install packages before starting the container to setup the environment. This is an example on how you can do that with docker-compose (installing and configuring docker)
+An MCP server that runs `docker` needs the Docker CLI in the container and access to a Docker daemon. This Compose example installs the CLI when the container starts and mounts the Docker socket of the host:
 
 ```yaml
 services:
-  local-ai:
+  localai:
     image: localai/localai:latest
-    #image: localai/localai:latest-gpu-nvidia-cuda-13
-    #image: localai/localai:latest-gpu-nvidia-cuda-12
-    container_name: local-ai
-    restart: always
-    entrypoint: [ "/bin/bash" ]
-    command: >
-     -c "apt-get update &&
-         apt-get install -y docker.io &&
-         /entrypoint.sh"
+    # image: localai/localai:latest-gpu-nvidia-cuda-12
+    init: true
+    restart: unless-stopped
+    # Install the Docker CLI as root, then start LocalAI as usual.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        apt-get update -qq && apt-get install -y -qq docker.io
+        exec /entrypoint.sh
     environment:
-      - DEBUG=true
-      - LOCALAI_WATCHDOG_IDLE=true
-      - LOCALAI_WATCHDOG_BUSY=true
-      - LOCALAI_WATCHDOG_IDLE_TIMEOUT=15m
-      - LOCALAI_WATCHDOG_BUSY_TIMEOUT=15m
       - LOCALAI_API_KEY=my-beautiful-api-key
-      - DOCKER_HOST=tcp://docker:2376
-      - DOCKER_TLS_VERIFY=1
-      - DOCKER_CERT_PATH=/certs/client
+      - LOCALAI_WATCHDOG_IDLE=true
+      - LOCALAI_WATCHDOG_IDLE_TIMEOUT=15m
     ports:
       - "8080:8080"
     volumes:
-      - /data/models:/models
-      - /data/backends:/backends
-      - certs:/certs:ro
-    # uncomment for nvidia
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices:
-    #         - capabilities: [gpu]
-    #           device_ids: ['7']
-    # runtime: nvidia
+      - models:/models
+      - backends:/backends
+      - data:/data
+      - configuration:/configuration
+      - /var/run/docker.sock:/var/run/docker.sock
 
-  docker:
-    image: docker:dind
-    privileged: true
-    container_name: docker
-    volumes:
-      - certs:/certs
-    healthcheck:
-      test: ["CMD", "docker", "info"]
-      interval: 10s
-      timeout: 5s
 volumes:
-  certs:
+  models:
+  backends:
+  data:
+  configuration:
 ```
+
+LocalAI does not run as root in the container. The entrypoint adds the group that owns `/var/run/docker.sock` to the user of LocalAI, so the MCP servers can use the socket. Access to the Docker socket is equal to root access on the host. Use it only on a host that you trust. When root owns the socket with group `root`, as on Docker Desktop, the user cannot join that group: set `LOCALAI_RUN_AS_ROOT=true` there. See [Container user and permissions]({{% relref "/start/install/containers#container-user-and-permissions" %}}).
+
+To use a Docker-in-Docker (`docker:dind`) service instead of the socket, set `DOCKER_HOST`, `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` and mount its client certificates. The user of LocalAI must be able to read the certificate files.
 
 An example model config (to append to any existing model you have) can be:
 

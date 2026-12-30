@@ -58,6 +58,8 @@ func natsSubject(nodeID, verb string) string {
 		return messaging.SubjectNodeBackendDelete(nodeID)
 	case workerctl.VerbBackendList:
 		return messaging.SubjectNodeBackendList(nodeID)
+	case workerctl.VerbBackendPrevious:
+		return messaging.SubjectNodeBackendPrevious(nodeID)
 	case workerctl.VerbModelsRunning:
 		return messaging.SubjectNodeModelsRunning(nodeID)
 	case workerctl.VerbModelUnload:
@@ -80,6 +82,16 @@ func natsSubject(nodeID, verb string) string {
 		return messaging.SubjectNodeFilesListDir(nodeID)
 	case workerctl.VerbFilesRelease:
 		return messaging.SubjectNodeFilesRelease(nodeID)
+	case workerctl.VerbPromptCacheSync:
+		return messaging.SubjectNodePromptCacheSync(nodeID)
+	case workerctl.VerbPromptCacheUsage:
+		return messaging.SubjectNodePromptCacheUsage(nodeID)
+	case workerctl.VerbPromptCachePull:
+		return messaging.SubjectNodePromptCachePull(nodeID)
+	case workerctl.VerbReclaimStatus:
+		return messaging.SubjectNodeReclaimStatus(nodeID)
+	case workerctl.VerbReclaimRun:
+		return messaging.SubjectNodeReclaimRun(nodeID)
 	}
 	return ""
 }

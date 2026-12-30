@@ -1,11 +1,14 @@
 /* eslint-disable no-unused-vars -- components used only inside JSX look unused to this config, which has no eslint-plugin-react */
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Icon from '../Icon'
 import Button from '../ui/Button'
+import MoreRows from './MoreRows'
 import PreviewBody, { TEXT_LIMIT } from '../files/PreviewBody'
+import { openViewer } from '../../utils/viewerBus'
+import { conversationItems, fileItem } from '../../utils/viewerModel'
 import { filesApi } from '../../utils/api'
-import { fileIcon, fileSize } from '../../utils/fileInfo'
+import { IMAGE_EXT, fileIcon, fileSize } from '../../utils/fileInfo'
 import { groupChatFiles } from '../../hooks/useChatFiles'
 import { wellKnownTag } from '../../utils/changeNotes'
 import { DOCS_MAKE_YOURS } from '../../utils/discovery'
@@ -17,6 +20,17 @@ import { findChatFile } from '../../utils/chatMedia'
 // The rows of the list are the Files page's rows.
 import '../../pages/workspace.css'
 
+// A picture shows itself in the list; any other file, its type.
+function RowThumb({ file }) {
+  const [broken, setBroken] = useState(false)
+  if (broken || !IMAGE_EXT.test(file.name)) return <Icon name={fileIcon(file.name, file.mime)} className="ws-row__icon" />
+  return (
+    <button type="button" className="cx-files__thumb" tabIndex={-1} aria-hidden="true" data-testid="chat-file-thumb" onClick={() => openViewer(fileItem(file))}>
+      <img src={filesApi.contentUrl(file.path, true)} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
+    </button>
+  )
+}
+
 // fresh: the file arrived while the pane was open ('on', then 'fade': an
 // accent wash that fades). recent: the assistant wrote it in the last turn (a 2 px accent edge).
 function FileRow({ file, selected, fresh, recent, onSelect, t, tw }) {
@@ -27,7 +41,7 @@ function FileRow({ file, selected, fresh, recent, onSelect, t, tw }) {
       data-testid="chat-file-row" data-origin={file.origin} data-path={file.path} data-kind={file.kind || undefined}
       data-fresh={fresh} data-recent={recent || undefined}
     >
-      <Icon name={fileIcon(file.name, file.mime)} className="ws-row__icon" />
+      <RowThumb file={file} />
       <div className="cx-files__main">
         <button
           type="button" className="cx-files__name" onClick={() => onSelect(selected ? null : file)}
@@ -118,12 +132,30 @@ function SelectedPreview({ item, file, focusToken, t }) {
           </Button>
         )}
         {isFile && (
+          <Button size="sm" variant="ghost" icon="maximize" onClick={() => openViewer(fileItem(item))} data-testid="chat-preview-expand">{t('preview.expand')}</Button>
+        )}
+        {isFile && (
           <Button size="sm" variant="ghost" icon="folder" to={`/app/files?path=${encodeURIComponent(folderOf(item.path))}`} data-testid="chat-preview-files">{t('preview.openInFiles')}</Button>
         )}
       </div>
       {/* Keyed by the item, so a new file starts from its own loading state. */}
       <PreviewBody key={isFile ? `f:${item.path}:${item.size}` : `b:${item.id}`} item={item} />
     </section>
+  )
+}
+
+// How many rows a group of files draws at a time.
+const PAGE = 100
+
+// The rows of one group, a page at a time: a chat can hold thousands of files.
+// row draws one file.
+function FileList({ files, row, id, label }) {
+  const [limit, setLimit] = useState(PAGE)
+  return (
+    <ul className="ws-list" id={id}>
+      {files.slice(0, limit).map(row)}
+      {files.length > limit && <MoreRows count={limit} onMore={() => setLimit(n => n + PAGE)} label={label} testId="chat-files-pane-next" />}
+    </ul>
   )
 }
 
@@ -141,7 +173,7 @@ function SelectedPreview({ item, file, focusToken, t }) {
 // { block, n, by } for a code block of a reply (an item of blocks). A new n
 // asks again. by 'user' (a chip or a button) moves the focus to the preview;
 // 'auto' (the turn produced it) never moves the focus.
-export default function ChatFilesPane({ state, chatId = '', focus, blocks = [], onClose, onDropFiles, addToast }) {
+function ChatFilesPane({ state, chatId = '', focus, blocks = [], onClose, onDropFiles, addToast }) {
   const { t } = useTranslation('chat')
   const { t: tw } = useTranslation('workspace')
   const [selected, setSelected] = useState(null)
@@ -272,14 +304,15 @@ export default function ChatFilesPane({ state, chatId = '', focus, blocks = [], 
             <h3 className="cx-files__heading" id={`cx-files-${s.key}`}>
               {t(`files.groups.${s.key}`)} <span className="cx-files__count">{s.files.length}</span>
             </h3>
-            <ul className="ws-list">
-              {s.files.map(f => (
+            <FileList
+              files={s.files} label={t('preview.chip.showMore')}
+              row={f => (
                 <FileRow
                   key={f.path} file={f} selected={currentFile?.path === f.path} onSelect={select} t={t} tw={tw}
                   fresh={fresh.get(f.path)} recent={f.origin !== 'user' && lastTurn > 0 && f.turn === lastTurn}
                 />
-              ))}
-            </ul>
+              )}
+            />
           </section>
         ))}
         {groups.working.length > 0 && (
@@ -297,14 +330,15 @@ export default function ChatFilesPane({ state, chatId = '', focus, blocks = [], 
             {showWorking && (
               <>
                 <p className="cx-files__fold-note">{t('files.workingNote')}</p>
-                <ul className="ws-list" id="cx-files-working-list">
-                  {groups.working.map(f => (
+                <FileList
+                  id="cx-files-working-list" files={groups.working} label={t('preview.chip.showMore')}
+                  row={f => (
                     <FileRow
                       key={f.path} file={f} selected={currentFile?.path === f.path} onSelect={select} t={t} tw={tw}
                       fresh={fresh.get(f.path)} recent={false}
                     />
-                  ))}
-                </ul>
+                  )}
+                />
               </>
             )}
           </section>
@@ -321,3 +355,6 @@ export default function ChatFilesPane({ state, chatId = '', focus, blocks = [], 
     </>
   )
 }
+
+// Memoised: the page renders for every piece of a streamed answer.
+export default memo(ChatFilesPane)

@@ -2,10 +2,15 @@ package localaitools
 
 import (
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/mudler/LocalAI/core/http/auth"
 	"github.com/mudler/LocalAI/core/schema"
+	"github.com/mudler/LocalAI/core/services/nodes"
+	"github.com/mudler/LocalAI/core/services/reclaim"
 	"github.com/mudler/LocalAI/core/services/voiceprofile"
+	"github.com/mudler/LocalAI/core/services/workerctl"
 	"github.com/mudler/LocalAI/pkg/modelsearch"
 )
 
@@ -176,6 +181,13 @@ type Node struct {
 	PeerID string `json:"peer_id,omitempty"`
 	// SplitServer is true when the node may serve model-split workers.
 	SplitServer bool `json:"split_server,omitempty"`
+	// Status is the node status: healthy, unhealthy, offline, draining or
+	// pending.
+	Status string `json:"status,omitempty"`
+	// DrainDeadline and LeavingReplicas describe a drain: when the replicas
+	// left on the node are removed, and how many are still on it.
+	DrainDeadline   string `json:"drain_deadline,omitempty"`
+	LeavingReplicas int    `json:"leaving_replicas,omitempty"`
 	// Routes says, for each route of the node, if it is live: what the health
 	// monitor judges the node by. A node stays healthy while one route that
 	// carries work (nats or tunnel) is live.
@@ -190,6 +202,37 @@ type NodeRouteState struct {
 	Transport string `json:"transport,omitempty"`
 	State     string `json:"state"`
 	Reason    string `json:"reason,omitempty"`
+}
+
+// DrainNodeRequest is the input of drain_node.
+type DrainNodeRequest struct {
+	NodeID string `json:"node_id" jsonschema:"backend node ID from list_nodes"`
+	Action string `json:"action" jsonschema:"drain or resume"`
+	// Force removes the node's replicas at once instead of waiting for
+	// their replacements.
+	Force bool `json:"force,omitempty" jsonschema:"drain only: remove the node's replicas at once instead of waiting until replacements load on other nodes"`
+	// Timeout is the drain deadline as a duration such as 10m. Empty uses
+	// the server default.
+	Timeout string `json:"timeout,omitempty" jsonschema:"drain only: deadline as a duration such as 10m, after which the replicas left on the node are removed; empty uses the server default"`
+}
+
+// The actions of drain_node.
+const (
+	DrainActionDrain  = "drain"
+	DrainActionResume = "resume"
+)
+
+// NodeDrain is the result of drain_node.
+type NodeDrain struct {
+	NodeID string `json:"node_id"`
+	// Status is the node status after the action: draining or healthy.
+	Status string `json:"status"`
+	// Immediate is true when the replicas were removed at once.
+	Immediate bool `json:"immediate,omitempty"`
+	// DrainDeadline is when the replicas left on the node are removed.
+	DrainDeadline string `json:"drain_deadline,omitempty"`
+	// LeavingReplicas is the number of loaded replicas still on the node.
+	LeavingReplicas int `json:"leaving_replicas"`
 }
 
 // NodeSplitServer is the result of set_node_split_server.
@@ -223,6 +266,54 @@ func NodeRoute(attached []string, peerID string) string {
 type SetNodeVRAMBudgetRequest struct {
 	NodeID string `json:"node_id"          jsonschema:"The federated node id (from list_nodes) whose VRAM budget to set."`
 	Budget string `json:"budget,omitempty" jsonschema:"VRAM allocation cap as a percentage (e.g. 80%) or absolute amount (e.g. 12GB). Empty string clears the override."`
+}
+
+// SetNodeLimitsRequest is the input for set_node_limits. Each field that is
+// set becomes an admin override for the node; Reset clears every override
+// so the worker's env and the cluster settings apply again.
+type SetNodeLimitsRequest struct {
+	NodeID                    string   `json:"node_id" jsonschema:"The node id (from list_nodes)."`
+	MaxActiveBackends         *int     `json:"max_active_backends,omitempty" jsonschema:"Models kept loaded on the node; 0 means no limit."`
+	VRAMBudget                *string  `json:"vram_budget,omitempty" jsonschema:"GPU memory budget of the node, e.g. 80% or 12GB; empty string clears this override."`
+	MemoryReclaimerThreshold  *float64 `json:"memory_reclaimer_threshold,omitempty" jsonschema:"Memory use from 0 to 1 above which idle models on the node are unloaded."`
+	ModelSwap                 *bool    `json:"model_swap,omitempty" jsonschema:"Whether the node may unload an idle model to make room for another."`
+	DistributedMemoryEviction *string  `json:"distributed_memory_eviction,omitempty" jsonschema:"allow, never or inherit (the cluster setting): whether the node may unload idle models to make room for a model whose size is estimated from its weight file."`
+	Reset                     bool     `json:"reset,omitempty" jsonschema:"Clear every override of the node instead of setting values."`
+}
+
+// NodeLimits is the effective memory limits of a node, and the source of
+// each value: override, worker, cluster or default.
+type NodeLimits struct {
+	NodeID                    string            `json:"node_id"`
+	MaxActiveBackends         int               `json:"max_active_backends"`
+	VRAMBudget                string            `json:"vram_budget"`
+	MemoryReclaimerEnabled    bool              `json:"memory_reclaimer_enabled"`
+	MemoryReclaimerThreshold  float64           `json:"memory_reclaimer_threshold"`
+	ModelSwap                 bool              `json:"model_swap"`
+	DistributedMemoryEviction bool              `json:"distributed_memory_eviction"`
+	Sources                   map[string]string `json:"sources"`
+}
+
+// ModelMemoryPolicy is the input for set_model_memory_policy: the memory
+// settings to change. A field left out keeps its value.
+type ModelMemoryPolicy struct {
+	MaxActiveBackends         *int     `json:"max_active_backends,omitempty" jsonschema:"Models kept loaded (per node in distributed mode); 0 means no limit."`
+	ModelSwap                 *bool    `json:"model_swap,omitempty" jsonschema:"Unload the least recently used idle model to make room for another. Off: the request waits, then gets a 503 with Retry-After."`
+	DistributedMemoryEviction *bool    `json:"distributed_memory_eviction,omitempty" jsonschema:"Distributed mode: unload idle models on a worker node to make room for a model whose size is estimated from its weight file. Such a load is never refused."`
+	SizeAwareEviction         *bool    `json:"size_aware_eviction,omitempty" jsonschema:"Unload the largest model first instead of the least recently used."`
+	ForceEvictionWhenBusy     *bool    `json:"force_eviction_when_busy,omitempty" jsonschema:"Also unload models that are serving requests. Interrupts those requests."`
+	LRUEvictionMaxRetries     *int     `json:"lru_eviction_max_retries,omitempty" jsonschema:"How many times a load waits for a busy model to become idle."`
+	LRUEvictionRetryInterval  *string  `json:"lru_eviction_retry_interval,omitempty" jsonschema:"The wait between those tries, e.g. 1s."`
+	WatchdogIdleEnabled       *bool    `json:"watchdog_idle_enabled,omitempty" jsonschema:"Unload models that stay idle longer than watchdog_idle_timeout."`
+	WatchdogIdleTimeout       *string  `json:"watchdog_idle_timeout,omitempty" jsonschema:"Idle time before a model is unloaded, e.g. 15m."`
+	MemoryReclaimerEnabled    *bool    `json:"memory_reclaimer_enabled,omitempty" jsonschema:"Unload idle models when memory use passes memory_reclaimer_threshold."`
+	MemoryReclaimerThreshold  *float64 `json:"memory_reclaimer_threshold,omitempty" jsonschema:"Memory use from 0 to 1, e.g. 0.9."`
+	VRAMBudget                *string  `json:"vram_budget,omitempty" jsonschema:"GPU memory budget, e.g. 80% or 12GB (on each worker node in distributed mode); empty string removes it."`
+
+	PromptCacheCluster             *bool `json:"prompt_cache_cluster,omitempty" jsonschema:"Distributed mode: copy disk prompt cache entries to a central store so another node can restore them. Entries hold prompts in clear."`
+	PromptCacheClusterMaxSizeMiB   *int  `json:"prompt_cache_cluster_max_size_mib,omitempty" jsonschema:"Cap of that store; 0 is automatic."`
+	PromptCacheClusterUserQuotaMiB *int  `json:"prompt_cache_cluster_user_quota_mib,omitempty" jsonschema:"Most one user may keep in it; 0 is no quota."`
+	PromptCacheClusterUploadMbps   *int  `json:"prompt_cache_cluster_upload_mbps,omitempty" jsonschema:"Upload limit of one node; 0 is no limit."`
 }
 
 // ModelSchedulingConfig is the MCP wire shape for one per-model distributed
@@ -294,6 +385,22 @@ type ImportModelURIResponse struct {
 	Hint                string   `json:"hint,omitempty"`
 }
 
+// InstallModelFileRequest is the input for install_model_file.
+type InstallModelFileRequest struct {
+	URI       string `json:"uri"                 jsonschema:"https URL of the file. A Hugging Face resolve URL works, for example https://huggingface.co/owner/repo/resolve/main/lora.safetensors."`
+	Path      string `json:"path"                jsonschema:"Target path relative to the models directory, for example loras/style.safetensors. Never absolute, never with ... Must end in .safetensors, .gguf, .bin, .pt, .pth, .ckpt or .onnx."`
+	SHA256    string `json:"sha256,omitempty"    jsonschema:"Optional expected SHA-256 of the file, 64 hex characters."`
+	MaxBytes  int64  `json:"max_bytes,omitempty" jsonschema:"Optional size cap in bytes. Default 2 GiB, at most 8 GiB."`
+	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"Set true to replace an existing file. Default false: an existing file is an error."`
+}
+
+// InstallModelFileResponse is what install_model_file returns.
+type InstallModelFileResponse struct {
+	Path   string `json:"path"`
+	Bytes  int64  `json:"bytes"`
+	SHA256 string `json:"sha256"`
+}
+
 // Branding is the LLM-facing view of the instance's whitelabel settings.
 // Only the configurable text fields and the resolved asset URLs are
 // surfaced — the backing filenames on disk stay an implementation detail.
@@ -303,6 +410,9 @@ type Branding struct {
 	LogoURL           string `json:"logo_url"`
 	LogoHorizontalURL string `json:"logo_horizontal_url"`
 	FaviconURL        string `json:"favicon_url"`
+	// The accent colours an add-on set; empty for the bundled theme.
+	AccentLight string `json:"accent_light,omitempty"`
+	AccentDark  string `json:"accent_dark,omitempty"`
 }
 
 // SetBrandingRequest is the input for set_branding. Both fields are
@@ -523,6 +633,10 @@ type VRAMEstimateRequest struct {
 	ContextSize int    `json:"context_size,omitempty"  jsonschema:"Context size in tokens."`
 	GPULayers   int    `json:"gpu_layers,omitempty"    jsonschema:"Number of layers to offload to GPU. -1 for all."`
 	KVQuantBits int    `json:"kv_quant_bits,omitempty" jsonschema:"KV cache quantization bits (e.g. 4, 8, 16)."`
+	CacheTypeK  string `json:"cache_type_k,omitempty"  jsonschema:"llama.cpp K cache type (f16, q8_0, q4_0, ...). Empty uses the model's config."`
+	CacheTypeV  string `json:"cache_type_v,omitempty"  jsonschema:"llama.cpp V cache type (f16, q8_0, q4_0, ...). Empty uses the model's config."`
+	Batch       *int   `json:"batch,omitempty"         jsonschema:"Logical batch size. Absent uses the model's config; 0 uses LocalAI's default."`
+	UBatch      *int   `json:"ubatch,omitempty"        jsonschema:"Physical batch size, capped by the batch. Absent uses the model's config; 0 follows the batch."`
 }
 
 // CarrierWeightsInfo is the LLM-facing view of routing.carrier_weights.
@@ -780,6 +894,10 @@ type P2PDeviceInfo struct {
 	// Models and AllModels say what a remote device may use.
 	Models    []string `json:"models,omitempty"`
 	AllModels bool     `json:"all_models,omitempty"`
+	// OwnerName is the user whose invite paired the device.
+	OwnerName string `json:"owner_name,omitempty"`
+	// SignIn is true when the device signs in as its owner.
+	SignIn bool `json:"sign_in,omitempty"`
 }
 
 // P2PInviteInfo is the LLM-facing view of one invite. The link is never part
@@ -881,6 +999,29 @@ type SetP2PRelayLimitsRequest struct {
 	RateBPS        *int64 `json:"rate_bps,omitempty" jsonschema:"bandwidth of one circuit in each direction, in bytes per second (0 removes the limit)"`
 }
 
+// P2PUserPairingInfo is the setting p2p_user_pairing: what an invite that a
+// user mints for their own device carries, and the limits of each user.
+type P2PUserPairingInfo struct {
+	// Relays is auto or none.
+	Relays         string `json:"relays"`
+	AllowOpenRelay bool   `json:"allow_open_relay"`
+	OmitLANAddrs   bool   `json:"omit_lan_addrs"`
+	MaxDevices     int    `json:"max_devices"`
+	MaxPending     int    `json:"max_pending"`
+	MaxTTLSeconds  int    `json:"max_ttl_seconds"`
+}
+
+// SetP2PUserPairingRequest is the input of set_p2p_user_pairing. A field
+// that is left out stays as it is.
+type SetP2PUserPairingRequest struct {
+	Relays         *string `json:"relays,omitempty" jsonschema:"auto (the server's relays) or none"`
+	AllowOpenRelay *bool   `json:"allow_open_relay,omitempty" jsonschema:"let the invites of users name an open relay"`
+	OmitLANAddrs   *bool   `json:"omit_lan_addrs,omitempty" jsonschema:"keep the local network addresses of the server out of the invites of users"`
+	MaxDevices     *int    `json:"max_devices,omitempty" jsonschema:"active devices one user may pair, 1 to 100"`
+	MaxPending     *int    `json:"max_pending,omitempty" jsonschema:"pending invites one user may have, 1 to 20"`
+	MaxTTLSeconds  *int    `json:"max_ttl_seconds,omitempty" jsonschema:"longest life of an invite of a user, in seconds, 60 to 86400"`
+}
+
 // P2PRelayInfo is the LLM-facing view of one relay.
 type P2PRelayInfo struct {
 	ID    string `json:"id"`
@@ -903,6 +1044,20 @@ const (
 	UpgradeModelActionUnhold     = "unhold"
 	UpgradeModelActionAdopt      = "adopt"
 )
+
+// The actions of roll_back.
+const (
+	RollBackActionRollBack    = "roll_back"
+	RollBackActionDelete      = "delete"
+	RollBackActionReleaseHold = "release_hold"
+)
+
+// RollBackRequest is the input of roll_back.
+type RollBackRequest struct {
+	Action string `json:"action" jsonschema:"roll_back, delete or release_hold."`
+	Kind   string `json:"kind"   jsonschema:"backend or model."`
+	Name   string `json:"name"   jsonschema:"Installed name (from list_previous_versions)."`
+}
 
 // UpgradeModelRequest is the input of upgrade_model. One flat schema for the
 // seven actions; the handler checks what each action needs.
@@ -937,4 +1092,238 @@ type ModelRemoveOldResult struct {
 type ModelHoldResult struct {
 	Name string `json:"name"`
 	Hold bool   `json:"hold"`
+}
+
+// UpgradeRunItemRef is one item of upgrade_run_start: a backend of a gallery
+// (gallery), of a library (library, name "<source>/<backend>") or a gallery
+// model (model). Add-ons are not assistant items.
+type UpgradeRunItemRef struct {
+	Kind       string `json:"kind"                  jsonschema:"gallery, library or model."`
+	Name       string `json:"name"                  jsonschema:"Backend or model name (library: <source>/<backend>), from backend_updates or model_updates."`
+	ExpectedTo string `json:"expected_to,omitempty" jsonschema:"The version or digest the update was shown to move to; the start is refused when it moved since."`
+}
+
+// UpgradeRunStartRequest is the input of upgrade_run_start.
+type UpgradeRunStartRequest struct {
+	Items []UpgradeRunItemRef `json:"items" jsonschema:"The items to update in one run."`
+}
+
+// UpgradeRunItem is one item of an upgrade run (REST upgraderun.Item).
+type UpgradeRunItem struct {
+	Key          string `json:"key"`
+	Kind         string `json:"kind"`
+	Name         string `json:"name"`
+	Title        string `json:"title,omitempty"`
+	From         string `json:"from,omitempty"`
+	To           string `json:"to,omitempty"`
+	Phase        string `json:"phase"`
+	Progress     int    `json:"progress"`
+	Message      string `json:"message,omitempty"`
+	ErrorKey     string `json:"error_key,omitempty"`
+	Error        string `json:"error,omitempty"`
+	JobID        string `json:"job_id,omitempty"`
+	QueuedReason string `json:"queued_reason,omitempty"`
+	Cancellable  bool   `json:"cancellable"`
+	Retryable    bool   `json:"retryable"`
+	Resolved     bool   `json:"resolved,omitempty"`
+}
+
+// UpgradeRun is an upgrade run (REST upgraderun.Run).
+type UpgradeRun struct {
+	ID              string           `json:"id"`
+	Source          string           `json:"source"`
+	State           string           `json:"state"`
+	CreatedAt       string           `json:"created_at,omitempty"`
+	FinishedAt      string           `json:"finished_at,omitempty"`
+	CancelRequested bool             `json:"cancel_requested,omitempty"`
+	Items           []UpgradeRunItem `json:"items"`
+}
+
+// PromptCacheModel is the disk prompt cache of one model on one node.
+type PromptCacheModel struct {
+	Model   string `json:"model,omitempty"`
+	Model16 string `json:"model16"`
+	Bytes   int64  `json:"bytes"`
+	Files   int    `json:"files"`
+}
+
+// PromptCacheDisk is the disk state of a node at its last janitor sweep.
+// State is on, paused_low_disk, disabled_disk_full or unknown.
+type PromptCacheDisk struct {
+	State                  string `json:"state"`
+	CacheBytes             int64  `json:"cache_bytes"`
+	FreeBytes              uint64 `json:"free_bytes"`
+	TotalBytes             uint64 `json:"total_bytes"`
+	LowWatermarkBytes      uint64 `json:"low_watermark_bytes"`
+	CriticalWatermarkBytes uint64 `json:"critical_watermark_bytes"`
+	MaxBytes               int64  `json:"max_bytes"`
+	EffectiveCapBytes      int64  `json:"effective_cap_bytes"`
+	SharesModelsDisk       bool   `json:"shares_models_disk"`
+}
+
+// PromptCacheNode is the disk prompt cache of one node.
+type PromptCacheNode struct {
+	Node string `json:"node"`
+	// Enabled is false when the tier is off on the node; Error says why a
+	// node gave no usage (offline, no answer).
+	Enabled bool `json:"enabled"`
+	// OffReason says why the tier is off on the node: no_path,
+	// switched_off, network_disk or not_writable.
+	OffReason  string             `json:"off_reason,omitempty"`
+	Error      string             `json:"error,omitempty"`
+	Bytes      int64              `json:"bytes"`
+	Files      int                `json:"files"`
+	Namespaces int                `json:"namespaces"`
+	Status     PromptCacheDisk    `json:"status"`
+	Models     []PromptCacheModel `json:"models"`
+	// Cluster is what the node does for the cluster copy; absent outside
+	// distributed mode and for a node that did not answer.
+	Cluster *PromptCacheNodeCluster `json:"cluster,omitempty"`
+}
+
+// PromptCacheNodeCluster is what one node does for the cluster copy, since
+// its worker started. Supported is false for a worker of an older version.
+type PromptCacheNodeCluster struct {
+	Supported      bool             `json:"supported"`
+	BacklogFiles   int              `json:"backlog_files"`
+	BacklogBytes   int64            `json:"backlog_bytes"`
+	UploadedBytes  int64            `json:"uploaded_bytes"`
+	Pulls          int64            `json:"pulls"`
+	Hits           int64            `json:"hits"`
+	Misses         int64            `json:"misses"`
+	Skipped        map[string]int64 `json:"skipped,omitempty"`
+	LastError      string           `json:"last_error,omitempty"`
+	LastErrorAgeMs int64            `json:"last_error_age_ms,omitempty"`
+}
+
+// PromptCacheCluster is the cluster copy: entries in a central store that
+// every node can read.
+type PromptCacheCluster struct {
+	Enabled bool `json:"enabled"`
+	// OffReason says why the copy does not run although it is switched on:
+	// disk_cache_off or no_common_store.
+	OffReason string            `json:"off_reason,omitempty"`
+	Store     *PromptCacheStore `json:"store,omitempty"`
+	Pulls     int64             `json:"pulls"`
+	Hits      int64             `json:"hits"`
+	Misses    int64             `json:"misses"`
+}
+
+// PromptCacheStore is what the central store holds. Kind is s3 or frontend.
+type PromptCacheStore struct {
+	Kind     string `json:"kind"`
+	Files    int    `json:"files"`
+	Bytes    int64  `json:"bytes"`
+	MaxBytes int64  `json:"max_bytes"`
+}
+
+// PromptCacheStatus is the answer of get_prompt_cache.
+type PromptCacheStatus struct {
+	Enabled bool              `json:"enabled"`
+	Shared  bool              `json:"shared"`
+	Nodes   []PromptCacheNode `json:"nodes"`
+	Total   PromptCacheTotal  `json:"total"`
+	// Cluster is the cluster copy; absent outside distributed mode.
+	Cluster *PromptCacheCluster `json:"cluster,omitempty"`
+}
+
+// PromptCacheTotal sums the nodes that answered.
+type PromptCacheTotal struct {
+	Bytes       int64 `json:"bytes"`
+	Files       int   `json:"files"`
+	CapBytes    int64 `json:"cap_bytes"`
+	Nodes       int   `json:"nodes"`
+	Unreachable int   `json:"unreachable"`
+}
+
+// PromptCacheClearRequest is the input of clear_prompt_cache.
+type PromptCacheClearRequest struct {
+	Model string `json:"model,omitempty" jsonschema:"Model whose cached prompts to delete. Empty deletes the cache of every model."`
+}
+
+// PromptCacheClearResult says what clear_prompt_cache deleted.
+type PromptCacheClearResult struct {
+	Files int   `json:"files"`
+	Bytes int64 `json:"bytes"`
+}
+
+// UserAddonAccess is one user and the add-ons the user may use.
+type UserAddonAccess struct {
+	ID            string              `json:"id"`
+	Name          string              `json:"name"`
+	Role          string              `json:"role"`
+	Status        string              `json:"status"`
+	AllowedAddons auth.AddonAllowlist `json:"allowed_addons"`
+}
+
+// UserAddonName is the name of a user as the assistant may see it. An account
+// registered without a name holds its email address as the name, so a name
+// that equals the email or looks like an address is replaced by the ID.
+func UserAddonName(id, name, email string) string {
+	n := strings.TrimSpace(name)
+	if strings.Contains(n, "@") || strings.EqualFold(n, strings.TrimSpace(email)) {
+		return id
+	}
+	return name
+}
+
+// UserAddonAccessList is the answer of list_user_addons.
+type UserAddonAccessList struct {
+	Users  []UserAddonAccess `json:"users"`
+	Addons []auth.AddonMeta  `json:"addons"`
+}
+
+// SetUserAddonsRequest is the input for set_user_addons.
+type SetUserAddonsRequest struct {
+	UserID  string   `json:"user_id" jsonschema:"The user ID from list_user_addons."`
+	Enabled *bool    `json:"enabled" jsonschema:"Required. false: all add-ons. true: only the ids in addons."`
+	Addons  []string `json:"addons,omitempty" jsonschema:"Add-on ids, used when enabled is true."`
+}
+
+// SetUserAddonsResult is the saved access of a user.
+type SetUserAddonsResult struct {
+	UserID        string              `json:"user_id"`
+	AllowedAddons auth.AddonAllowlist `json:"allowed_addons"`
+	// Warning says what of taking the removed add-ons away did not finish.
+	// The saved access stands.
+	Warning string `json:"warning,omitempty"`
+}
+
+// StorageStatus is the answer of storage_status: the storage reclaim state of
+// every category and the last deletions. It is the JSON of GET /api/storage.
+type StorageStatus = reclaim.StatusView
+
+// StoragePlan is the answer of storage_status with action plan and of
+// reclaim_storage: the items in deletion order, the protected items and what
+// was freed. It is the JSON of POST /api/storage/reclaim.
+type StoragePlan = reclaim.PlanView
+
+// StorageReclaimRequest is the input of reclaim_storage.
+type StorageReclaimRequest struct {
+	Category string `json:"category" jsonschema:"models, outputs or staging."`
+}
+
+// NodeStorage is the storage reclaim of one worker node, the JSON of GET
+// /api/nodes/:id/reclaim.
+type NodeStorage = nodes.NodeStorageView
+
+// NodeStoragePlan is the plan or run of one worker node, the JSON of POST
+// /api/nodes/:id/reclaim/run.
+type NodeStoragePlan = nodes.NodeStorageRunView
+
+// SetNodeStorageLimitsRequest is the input of set_node_storage_limits.
+type SetNodeStorageLimitsRequest struct {
+	NodeID      string                              `json:"node_id" jsonschema:"The node ID."`
+	Models      *workerctl.ReclaimLimitsPatch       `json:"models,omitempty" jsonschema:"Changes to the override for staged models: enabled, max_size, min_free, ttl. Merged into the override: an omitted field keeps its value, null removes it."`
+	Staging     *workerctl.ReclaimLimitsPatch       `json:"staging,omitempty" jsonschema:"Changes to the override for staged output files, with the same fields."`
+	PromptCache *workerctl.PromptCacheOverridePatch `json:"prompt_cache,omitempty" jsonschema:"Low free space mark of the disk prompt cache of this node: {low_free_mib: N} in MiB, or null to use the cluster setting."`
+	Reset       bool                                `json:"reset,omitempty" jsonschema:"Clear the override instead. Not together with settings."`
+	// Category limits a reset to one category.
+	Category string `json:"category,omitempty" jsonschema:"With reset: models, staging or prompt_cache. Empty clears all."`
+}
+
+// ReclaimNodeStorageRequest is the input of reclaim_node_storage.
+type ReclaimNodeStorageRequest struct {
+	NodeID   string `json:"node_id" jsonschema:"The node ID."`
+	Category string `json:"category" jsonschema:"models or staging."`
 }

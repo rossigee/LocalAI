@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ import (
 	"github.com/mudler/LocalAI/core/gallery"
 	"github.com/mudler/LocalAI/core/services/workerctl"
 	grpc "github.com/mudler/LocalAI/pkg/grpc"
+	pb "github.com/mudler/LocalAI/pkg/grpc/proto"
 	"github.com/mudler/LocalAI/pkg/model"
 	"github.com/mudler/LocalAI/pkg/system"
 	process "github.com/mudler/go-processmanager"
@@ -134,7 +136,7 @@ type backendSupervisor struct {
 	// run. nil means installBackend and upgradeBackend; specs set them to drive
 	// the verbs without a gallery.
 	installFn func(req workerctl.BackendInstallRequest, force bool, downloadCb func(file, current, total string, percentage float64)) (string, error)
-	upgradeFn func(req workerctl.BackendUpgradeRequest, downloadCb func(file, current, total string, percentage float64)) ([]string, error)
+	upgradeFn func(req workerctl.BackendUpgradeRequest, downloadCb func(file, current, total string, percentage float64)) (upgradeOutcome, error)
 
 	mu        sync.Mutex
 	processes map[string]*backendProcess // key: backend name
@@ -180,7 +182,37 @@ type backendSupervisor struct {
 	opKillTTL time.Duration
 	opTick    time.Duration
 	readyFn   func(addr string) bool
+	// readBytesFn and pidOf feed the progress sampler (operations_progress.go).
+	// nil means /proc and the process manager's pid.
+	readBytesFn func(pid int) (int64, bool)
+	pidOf       func(bp *backendProcess) int
+	// loadProgressFn asks a backend for its load progress. nil means the
+	// LoadProgress RPC over gRPC.
+	loadProgressFn func(ctx context.Context, addr string) (*pb.LoadProgressResponse, error)
+	// startTimeout bounds the readiness wait of startBackend. Overridden only
+	// by tests; zero means defaultStartTimeout.
+	startTimeout time.Duration
+	// shuttingDown is set when the worker starts to shut down: it refuses new
+	// installs and upgrades from then on. See shutdown.go.
+	shuttingDown atomic.Bool
+	// stoppingWait bounds how long a stop request waits for a process that
+	// another stop is already ending. Overridden only by tests; zero means
+	// defaultStoppingWait.
+	stoppingWait time.Duration
+	// loads counts the installs registered by beginLoad that have not
+	// returned: a shutdown waits for them (abortLoadOperations).
+	loads sync.WaitGroup
+	// loadCtx is the context of the downloads of loads, cancelled when the
+	// shutdown starts. See loadContext.
+	loadCtxOnce sync.Once
+	loadCtx     context.Context
+	cancelLoads context.CancelFunc
 }
+
+// defaultStartTimeout is how long startBackend waits for a new process to
+// answer a health check. Slow nodes (Jetson Orin doing first-boot CUDA init,
+// large CGO libs) can take 10-15 s before the gRPC port accepts connections.
+const defaultStartTimeout = 30 * time.Second
 
 // defaultPortQuarantine is how long a released gRPC port waits before it can be
 // re-bound by another backend.
@@ -521,7 +553,7 @@ func (s *backendSupervisor) startBackend(backend, backendName, backendPath strin
 		snapshot = maps.Clone(env[0])
 	}
 	if !s.processMatchesEnv(backend, snapshot) {
-		if err := s.stopBackendExact(backend, false); err != nil {
+		if err := s.stopBackendExactFor(backend, false, model.StopReplaced); err != nil {
 			return "", err
 		}
 	}
@@ -535,7 +567,7 @@ func (s *backendSupervisor) startBackend(backend, backendName, backendPath strin
 	// newly installed directory. Forced, because a graceful Free() into a
 	// process whose CWD no longer resolves buys nothing and can hang.
 	if s.getAddr(backend) != "" && !s.backendDirIntact(backend) {
-		if err := s.stopBackendExact(backend, true); err != nil {
+		if err := s.stopBackendExactFor(backend, true, model.StopBackendChange); err != nil {
 			return "", fmt.Errorf("stopping backend process running from a replaced directory %s: %w", backend, err)
 		}
 	}
@@ -556,6 +588,13 @@ func (s *backendSupervisor) startBackend(backend, backendName, backendPath strin
 		s.reapDeadProcess(backend, bp)
 	}
 
+	// A shutdown has aborted the loads it saw. A process started now would
+	// outlive them: the worker already told the frontend its loads ended.
+	if s.shuttingDown.Load() {
+		s.mu.Unlock()
+		return "", errWorkerShuttingDown
+	}
+
 	port, err := s.allocateFreePort(backend)
 	if err != nil {
 		s.mu.Unlock()
@@ -564,7 +603,11 @@ func (s *backendSupervisor) startBackend(backend, backendName, backendPath strin
 	bindAddr := net.JoinHostPort(s.backendBindHost(), strconv.Itoa(port))
 	clientAddr := fmt.Sprintf("127.0.0.1:%d", port)
 
-	proc, err := s.ml.StartProcess(backendPath, backend, bindAddr, snapshot)
+	start := s.ml.StartProcess
+	if strings.HasSuffix(backend, upgradeCheckKeySuffix) {
+		start = s.ml.StartCheckProcess
+	}
+	proc, err := start(backendPath, backend, bindAddr, snapshot)
 	if err != nil {
 		s.releasePortForKey(backend, port)
 		s.mu.Unlock()
@@ -610,10 +653,12 @@ func (s *backendSupervisor) startBackend(backend, backendName, backendPath strin
 	// which manifested upstream as "connect: connection refused" on the
 	// frontend's first LoadModel dial.
 	client := grpc.NewClientWithToken(clientAddr, false, nil, false, s.cfg.dataToken)
-	const (
-		readinessPollInterval = 200 * time.Millisecond
-		readinessTimeout      = 30 * time.Second
-	)
+	defer grpc.CloseBackend(client)
+	const readinessPollInterval = 200 * time.Millisecond
+	readinessTimeout := s.startTimeout
+	if readinessTimeout <= 0 {
+		readinessTimeout = defaultStartTimeout
+	}
 	deadline := time.Now().Add(readinessTimeout)
 	var lastHealthErr error
 	for time.Now().Before(deadline) {
@@ -647,7 +692,7 @@ func (s *backendSupervisor) startBackend(backend, backendName, backendPath strin
 			stderrTail := readLastLinesFromFile(proc.StderrPath(), 20)
 			xlog.Warn("Backend process died during startup", "backend", backend, "healthError", lastHealthErr, "stderr", stderrTail)
 			s.releaseBackendStart(backend, bp)
-			return "", fmt.Errorf("backend process %s died during startup. Last stderr:\n%s", backend, stderrTail)
+			return "", &workerStartError{reason: fmt.Sprintf("backend process %s died during startup", backend), output: stderrTail}
 		}
 	}
 
@@ -658,11 +703,29 @@ func (s *backendSupervisor) startBackend(backend, backendName, backendPath strin
 	// surface the failure to the caller with the backend's stderr tail.
 	stderrTail := readLastLinesFromFile(proc.StderrPath(), 20)
 	xlog.Error("Backend gRPC server not ready before deadline; aborting install", "backend", backend, "addr", clientAddr, "timeout", readinessTimeout, "healthError", lastHealthErr, "stderr", stderrTail)
+	s.ml.NoteStop(proc, model.StopFailedLoad)
 	if killErr := proc.Stop(); killErr != nil {
 		xlog.Warn("Failed to stop unready backend process", "backend", backend, "error", killErr)
 	}
 	s.releaseBackendStart(backend, bp)
-	return "", fmt.Errorf("backend %s did not become ready within %s. Last stderr:\n%s", backend, readinessTimeout, stderrTail)
+	return "", &workerStartError{reason: fmt.Sprintf("backend %s did not become ready within %s", backend, readinessTimeout), output: stderrTail}
+}
+
+// workerStartError is a backend process that did not become ready: it died,
+// or it did not answer a health check in time. output is the end of its
+// stderr, kept apart so an upgrade can report it as the cause.
+type workerStartError struct {
+	reason string
+	output string
+}
+
+// Error is the reason, then the output when the process wrote any: an empty
+// "Last stderr:" label read as a cause that was lost.
+func (e *workerStartError) Error() string {
+	if strings.TrimSpace(e.output) == "" {
+		return e.reason
+	}
+	return e.reason + ". Last stderr:\n" + e.output
 }
 
 // markBackendServing verifies that a successful readiness probe still belongs
@@ -935,9 +998,9 @@ func (s *backendSupervisor) backendDirIntact(key string) bool {
 // stopBackend stops the backend process(es) matching the given identifier.
 // Accepts a bare modelID (stops every replica) or a full processKey
 // (stops just that replica).
-func (s *backendSupervisor) stopBackend(id string, force bool) {
+func (s *backendSupervisor) stopBackend(id string, force bool, reason model.StopReason) {
 	for _, key := range s.resolveProcessKeys(id) {
-		if err := s.stopBackendExact(key, force); err != nil {
+		if err := s.stopBackendExactFor(key, force, reason); err != nil {
 			xlog.Error("Failed to stop backend process", "processKey", key, "error", err)
 		}
 	}
@@ -953,17 +1016,23 @@ func (s *backendSupervisor) stopBackend(id string, force bool) {
 // success to an operator (backend.delete) must not claim success while the
 // process keeps serving requests from a directory they just removed.
 func (s *backendSupervisor) stopBackendExact(key string, force bool) error {
+	return s.stopBackendExactFor(key, force, model.StopUnload)
+}
+
+// stopBackendExactFor is stopBackendExact with the reason that the record of
+// the process gets.
+func (s *backendSupervisor) stopBackendExactFor(key string, force bool, reason model.StopReason) error {
 	bp := s.beginBackendStop(key)
 	if bp == nil {
 		return nil
 	}
-	return s.finishStopping(key, bp, force)
+	return s.finishStopping(key, bp, force, reason)
 }
 
 // stopBackendExactBP stops exactly bp, and only if it is still the process the
 // supervisor holds under key. The watchdog uses it: it chose its victim earlier
 // and the key may have been reused since.
-func (s *backendSupervisor) stopBackendExactBP(key string, bp *backendProcess, force bool) error {
+func (s *backendSupervisor) stopBackendExactBP(key string, bp *backendProcess, force bool, reason model.StopReason) error {
 	s.mu.Lock()
 	current, ok := s.processes[key]
 	if !ok || current != bp || bp.proc == nil || bp.stopping {
@@ -972,10 +1041,10 @@ func (s *backendSupervisor) stopBackendExactBP(key string, bp *backendProcess, f
 	}
 	bp.stopping = true
 	s.mu.Unlock()
-	return s.finishStopping(key, bp, force)
+	return s.finishStopping(key, bp, force, reason)
 }
 
-func (s *backendSupervisor) finishStopping(key string, bp *backendProcess, force bool) error {
+func (s *backendSupervisor) finishStopping(key string, bp *backendProcess, force bool, reason model.StopReason) error {
 	if !force {
 		client := grpc.NewClientWithToken(bp.addr, false, nil, false, s.cfg.dataToken)
 		freeCtx, cancel := context.WithTimeout(context.Background(), workerBackendFreeTimeout)
@@ -984,10 +1053,11 @@ func (s *backendSupervisor) finishStopping(key string, bp *backendProcess, force
 			xlog.Warn("Free() failed (best-effort)", "backend", key, "error", err)
 		}
 		cancel()
+		grpc.CloseBackend(client)
 	}
 
 	xlog.Info("Stopping backend process", "backend", key, "addr", bp.addr, "force", force, "backendName", bp.backendName)
-	s.ml.NoteIntentionalStop(bp.proc)
+	s.ml.NoteStop(bp.proc, reason)
 	stopErr := bp.proc.Stop()
 	if stopErr != nil {
 		xlog.Error("Error stopping backend process", "backend", key, "error", stopErr)
@@ -1024,6 +1094,15 @@ func (s *backendSupervisor) stopModelExact(req workerctl.ModelStopRequest) worke
 	}
 	if bp.stopping {
 		s.mu.Unlock()
+		// Another stop (the watchdog, a shutdown, an unload) is ending the
+		// process. The caller asked for the same end: wait for it, and
+		// acknowledge once the process exited, so a load job is released at
+		// once instead of after its stop window.
+		if s.waitStopped(bp) {
+			s.forgetOperation(req.OperationID)
+			reply.Terminated = true
+			return reply
+		}
 		reply.Error = fmt.Sprintf("process %s is already stopping", req.ProcessKey)
 		return reply
 	}
@@ -1046,6 +1125,7 @@ func (s *backendSupervisor) stopModelExact(req workerctl.ModelStopRequest) worke
 		freeCtx, cancel := context.WithTimeout(context.Background(), workerBackendFreeTimeout)
 		freeErr := client.Free(freeCtx)
 		cancel()
+		grpc.CloseBackend(client)
 		if freeErr != nil {
 			reply.Error = fmt.Sprintf("freeing process %s: %v", req.ProcessKey, freeErr)
 		} else {
@@ -1053,7 +1133,7 @@ func (s *backendSupervisor) stopModelExact(req workerctl.ModelStopRequest) worke
 		}
 	}
 
-	s.ml.NoteIntentionalStop(bp.proc)
+	s.ml.NoteStop(bp.proc, model.KnownStopReason(model.StopReason(req.Reason)))
 	stopErr := bp.proc.Stop()
 	if stopErr == nil {
 		<-bp.proc.Done()
@@ -1128,13 +1208,13 @@ func (s *backendSupervisor) cleanupProcessRuntime(proc *process.Process) {
 // stopAllBackends stops all running backend processes and returns the process
 // keys it attempted, so a caller answering a backend.stop request can report
 // what it acted on.
-func (s *backendSupervisor) stopAllBackends(force bool) []string {
+func (s *backendSupervisor) stopAllBackends(force bool, reason model.StopReason) []string {
 	s.mu.Lock()
 	backends := slices.Collect(maps.Keys(s.processes))
 	s.mu.Unlock()
 
 	for _, b := range backends {
-		s.stopBackend(b, force)
+		s.stopBackend(b, force, reason)
 	}
 	return backends
 }

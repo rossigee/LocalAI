@@ -8,6 +8,7 @@ import (
 
 	"github.com/mudler/LocalAI/core/services/studio/connectors"
 	"github.com/mudler/LocalAI/core/services/studio/hostmsg"
+	"github.com/mudler/LocalAI/core/services/studio/session"
 	"github.com/mudler/LocalAI/core/services/studio/triggers"
 	"github.com/mudler/LocalAI/pkg/addons/contract"
 )
@@ -170,11 +171,16 @@ func (c *Connectors) voiceOf(ctx context.Context, bindingID, sender, chat string
 	return c.voice(ctx, b, sender, chat)
 }
 
-// voiceOf is the voice of the chat where a trigger was proposed: it has no
-// sender, so the language of the chat decides.
+// voiceOf is the voice of the chat where a trigger was proposed, or of the
+// channel it reports to when it was made in Studio: it has no sender, so the
+// language of the chat decides.
 func (h *Triggers) voiceOf(ctx context.Context, t triggers.Trigger) hostmsg.Voice {
 	if c := h.svc.connectors; c != nil {
-		return c.voiceOf(ctx, t.Route.Binding, "", t.Route.Chat)
+		chat := t.Route.Chat
+		if t.Route.Binding == "" && t.Route.TargetOrDefault() == triggers.TargetChannel {
+			chat = t.Route.Channel
+		}
+		return c.voiceOf(ctx, t.Route.ChannelBinding(), "", chat)
 	}
 	return hostmsg.Voice{}
 }
@@ -190,3 +196,20 @@ func (c *Connectors) msg(ctx context.Context, b connectors.Binding, sender, key 
 // byTextFrom is the detail of an audit line for an answer that came by text.
 // It is for the log and never reaches a chat.
 func byTextFrom(sender string) string { return "by text from sender " + sender }
+
+// toolLanguage is the language an add-on tool call of a messaging chat
+// carries: the language of the sentences for its sender (see languageOf).
+func (c *Connectors) toolLanguage(ctx context.Context, rec session.ChatRecord) string {
+	b, err := c.o.Store.GetBinding(ctx, rec.OriginID)
+	if err != nil {
+		return ""
+	}
+	sender, chat := "", ""
+	if g, ok := c.svc.access.get(rec.ID); ok {
+		if len(g.Senders) == 1 {
+			sender = g.Senders[0]
+		}
+		chat = g.Where.Chat
+	}
+	return c.languageOf(ctx, b, sender, chat)
+}

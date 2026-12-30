@@ -1,6 +1,5 @@
 {
   "title": "Aggiornamenti",
-  "supporting": "Backend, backend di libreria, add-on e modelli della galleria che hanno una versione più recente.",
   "loading": "Caricamento degli aggiornamenti",
   "adminOnly": {
     "title": "Gli aggiornamenti sono per gli amministratori",
@@ -52,13 +51,6 @@
     "failed": "controllo fallito: {{error}}",
     "addonsUnreadable": "non è stato possibile leggere gli add-on"
   },
-  "auto": {
-    "backends": "Aggiorna i backend automaticamente:",
-    "addons": "Aggiorna gli add-on automaticamente:",
-    "on": "attivo",
-    "off": "disattivato",
-    "settings": "Impostazioni"
-  },
   "disabled": {
     "title": "Gli aggiornamenti dei backend sono disattivati su questo server.",
     "body": "I backend qui sotto sono elencati, ma qui nulla può aggiornarli. La configurazione del server ha disattivato l'installazione dei backend."
@@ -79,27 +71,20 @@
     "all": "Tutti",
     "ready": "Pronti",
     "needs-you": "Richiedono te",
-    "updating": "In corso",
     "current": "Aggiornati",
     "none": "Nulla corrisponde a questo filtro."
   },
   "group": {
-    "needs": "Richiedono te",
-    "updating": "In corso",
-    "ready": "Pronti da aggiornare",
     "current_one": "{{count}} aggiornato",
     "current_other": "{{count}} aggiornati",
-    "selectAll": "Seleziona tutti i pronti",
-    "selectNone": "Non selezionare nulla",
     "show": "Mostra",
-    "hide": "Nascondi",
-    "other": "Altri modelli"
+    "hide": "Nascondi"
   },
   "row": {
     "tag": {
       "gallery": "Backend",
       "library": "Backend di libreria",
-      "addon": "Add-on",
+      "addon": "Componente aggiuntivo",
       "model": "Modello"
     },
     "origin": {
@@ -116,7 +101,6 @@
     "drift_one": "{{count}} differisce",
     "drift_other": "{{count}} differiscono",
     "old": "da un controllo precedente",
-    "select": "Seleziona {{name}}",
     "update": "Aggiorna",
     "updateNamed": "Aggiorna {{name}}",
     "check": "Controlla",
@@ -143,19 +127,18 @@
     "updatingPhase": "In aggiornamento: {{phase}}",
     "updatingPlain": "In aggiornamento",
     "queued": "In coda, in attesa di uno slot libero",
-    "addonConfirm": "Richiede la tua conferma in questo browser",
     "nodesAction": "Nodi",
     "nodesNamed": "Mostra i nodi di {{name}}",
-    "needsConfirm": "{{name}} gira su dei nodi e richiede prima la tua conferma. Usa Aggiorna sulla sua riga."
+    "heldBack": "Trattenuta: questa versione non si è avviata. Gli aggiornamenti automatici la saltano finché non esce una nuova versione. Aggiornala da qui per riprovare.",
+    "onHold": "Bloccato dopo un ritorno indietro: gli aggiornamenti automatici lo saltano.",
+    "releaseFailed": "Lo sblocco non è riuscito: {{message}}"
   },
   "bulk": {
     "start": "Aggiorna {{count}} pronti",
     "running": "Aggiornamento {{current}} di {{total}}",
     "summary": "{{done}} aggiornati, {{failed}} falliti, {{skipped}} saltati",
-    "details": "Dettagli",
-    "cancelAll": "Annulla tutto",
     "retryFailed": "Riprova i falliti ({{count}})",
-    "dismiss": "Chiudi"
+    "review": "Rivedi gli aggiornamenti"
   },
   "check": {
     "result_one": "Controllo terminato: {{count}} aggiornamento.",
@@ -164,10 +147,6 @@
     "failedSources_other": "{{count}} fonti sono fallite.",
     "throttled": "Un controllo è stato eseguito un momento fa. Questo è il suo risultato."
   },
-  "live": {
-    "updated": "{{name}} è stato aggiornato.",
-    "failed": "{{name}} non è stato aggiornato."
-  },
   "empty": {
     "title": "Ancora nulla da aggiornare",
     "body": "Installa un backend o un add-on e i suoi aggiornamenti compariranno qui.",
@@ -175,26 +154,7 @@
     "addons": "Apri le app"
   },
   "dialog": {
-    "title": "Aggiorna i pronti",
-    "intro": "Scegli cosa aggiornare. Ognuno viene aggiornato per conto suo, uno dopo l'altro, e conta come finito solo quando un nuovo controllo non lo elenca più. Un errore non ferma gli altri.",
-    "selection": "Scegli cosa aggiornare",
-    "selectAll": "Seleziona tutto",
-    "selectNone": "Non selezionare nulla",
-    "item": "Aggiorna {{name}}",
-    "versions": "da {{from}} a {{to}}",
-    "blocked": "Non può partire",
-    "start": "Aggiorna selezione",
-    "starting": "Aggiornamento...",
-    "retry": "Riprova i falliti ({{count}})",
-    "again": "Nuova selezione",
-    "close": "Chiudi",
-    "closeRunning": "Chiudi (continua in background)",
-    "runningNote": "Chiudere questa finestra non ferma gli aggiornamenti.",
-    "progress": "Aggiornamento {{current}} di {{total}}",
-    "summary": "{{done}} aggiornati, {{failed}} falliti, {{skipped}} saltati",
-    "empty": "Nulla da aggiornare.",
-    "selectedCount_one": "{{count}} selezionato",
-    "selectedCount_other": "{{count}} selezionati"
+    "close": "Chiudi"
   },
   "item": {
     "queued": "In coda",
@@ -208,7 +168,7 @@
     "reload": "Riprova",
     "noneTitle": "{{name}} non ha nodi da aggiornare",
     "noneBody": "Nessun aggiornamento è elencato per questo backend su alcun nodo. Potrebbe essere aggiornato ovunque o appena aggiornato.",
-    "back": "Torna agli aggiornamenti",
+    "back": "Torna alle modifiche",
     "supporting_one": "La versione {{version}} è disponibile. {{nodes}} l’hanno installata e {{count}} di essi ha bisogno dell’aggiornamento.",
     "supporting_other": "La versione {{version}} è disponibile. {{nodes}} l’hanno installata e {{count}} di essi hanno bisogno dell’aggiornamento.",
     "supportingDrift_one": "I nodi non hanno tutti la stessa build. {{count}} su {{nodes}} differisce dal cluster.",
@@ -267,7 +227,7 @@
     "othersLabel": "Altri aggiornamenti da avviare",
     "othersIntro": "Questi non girano sui nodi. Partono uno dopo l’altro alla conferma. Un add-on si ferma mentre i suoi dati vengono salvati e migrati. Se la nuova versione non parte, quella attuale continua a funzionare.",
     "otherKind": {
-      "addon": "Add-on",
+      "addon": "Componente aggiuntivo",
       "library": "Backend di libreria",
       "gallery": "Backend"
     },
@@ -329,7 +289,10 @@
       "releaseNamed": "Sblocca {{name}}",
       "more": "Altre azioni per {{name}}",
       "adopt": "Adotta",
-      "adoptNamed": "Adotta {{name}}"
+      "adoptNamed": "Adotta {{name}}",
+      "retryAdopt": "Riprova l'adozione",
+      "retryAdoptNamed": "Riprova l'adozione di {{name}}",
+      "choose": "Scegli galleria e voce"
     },
     "dialog": {
       "title": "Aggiornare {{name}}?",
@@ -396,8 +359,8 @@
     "card": {
       "title": "Aggiornamenti",
       "current": "Aggiornato",
-      "open": "Apri Aggiornamenti",
-      "holdHint": "Non proporre aggiornamenti per questo modello finché non disattivi questa opzione."
+      "open": "Apri Modifiche",
+      "holdHint": "Gli aggiornamenti multipli saltano questo modello finché non disattivi questa opzione o lo aggiorni tu."
     },
     "adopt": {
       "title": "Adotta {{name}}",
@@ -405,7 +368,155 @@
       "legend": "Voci della galleria",
       "gallery": "Galleria {{gallery}}",
       "after": "LocalAI registra la voce e ne controlla gli aggiornamenti. La tua configurazione non cambia.",
-      "failed": "Impossibile adottare: {{message}}"
+      "failed": "Impossibile adottare: {{message}}",
+      "introNone": "Indica la galleria e la voce da cui proviene questo modello.",
+      "galleryLabel": "Galleria",
+      "galleryAny": "Qualsiasi galleria",
+      "search": "Cerca voci",
+      "match": "corrisponde a questo modello",
+      "loading": "Caricamento delle voci...",
+      "none": "Nessuna voce trovata in questa galleria. Prova un'altra ricerca o scrivi galleria@voce qui sotto.",
+      "pickGallery": "Scegli una galleria per elencarne le voci, o scrivi galleria@voce qui sotto.",
+      "freeLabel": "Oppure scrivi galleria@voce",
+      "freePlaceholder": "galleria@voce",
+      "needsInput": "Serve la tua scelta: {{message}}",
+      "rowFailed": "Impossibile adottare: {{message}}"
+    },
+    "bulk": {
+      "title": "Modelli senza galleria registrata",
+      "count": "{{count}} modelli non hanno un'origine di galleria registrata.",
+      "adoptAll": "Adotta tutti ({{count}})",
+      "dismissAll": "Ignora tutti",
+      "summary": "{{adopted}} adottati, {{input}} richiedono la tua scelta, {{failed}} falliti.",
+      "leftInput": "{{name}} richiede una galleria e una voce: {{message}}",
+      "leftFailed": "{{name}} non riuscito: {{message}}",
+      "retry": "Riprova i {{count}} rimasti",
+      "done": "Adotta tutti: {{adopted}} adottati, {{input}} richiedono la tua scelta, {{failed}} falliti."
+    },
+    "dismiss": {
+      "action": "Ignora (non seguire)",
+      "done": "{{count}} modelli non sono più seguiti.",
+      "restored": "{{count}} modelli sono di nuovo seguiti.",
+      "failed": "Impossibile cambiare cosa viene seguito: {{message}}",
+      "restore": "Ripristina",
+      "restoreNamed": "Ripristina {{name}}",
+      "restoreAll": "Ripristina tutti",
+      "group": "Non seguiti: {{count}}",
+      "chip": "Non seguito"
     }
+  },
+  "review": {
+    "title_one": "Rivedi {{count}} aggiornamento",
+    "title_other": "Rivedi {{count}} aggiornamenti",
+    "loadingTitle": "Rivedi gli aggiornamenti",
+    "intro": "Non cambia nulla finché non avvii.",
+    "loading": "Lettura del piano",
+    "loadError": "Impossibile leggere il piano degli aggiornamenti.",
+    "selectAll": "Seleziona tutto",
+    "selectNone": "Deseleziona tutto",
+    "selected_one": "{{count}} di {{total}} selezionato",
+    "selected_other": "{{count}} di {{total}} selezionati",
+    "order": "Prima i backend, poi i modelli, poi i componenti aggiuntivi uno alla volta. Ogni aggiornamento mantiene la versione precedente finché la nuova non è in funzione. Una volta avviato, puoi chiudere questa finestra e lasciare la pagina.",
+    "group": {
+      "backends": "Backend ({{count}})",
+      "addons": "Componenti aggiuntivi ({{count}})",
+      "models": "Modelli ({{count}})"
+    },
+    "item": "Aggiorna {{name}}",
+    "backsUp": "Fa il backup dei tuoi dati",
+    "modelNote": "Non selezionato per impostazione predefinita: aggiornare un modello lo ricarica. I vecchi file restano finché non confermi.",
+    "blocked": "Impossibile avviare: {{reason}}",
+    "empty": "Niente da aggiornare.",
+    "start_one": "Aggiorna {{count}} elemento",
+    "start_other": "Aggiorna {{count}} elementi",
+    "startOne": "Aggiorna",
+    "cancel": "Annulla",
+    "singleTitle": "Aggiornare {{name}}?",
+    "singleLoading": "Aggiorna",
+    "holdRollback": "È bloccato perché è stato riportato alla versione precedente. Se lo aggiorni ora, il blocco finisce.",
+    "holdPerson": "Lo hai bloccato su questa versione. Se lo aggiorni ora, il blocco finisce.",
+    "singleNote": "La vecchia versione resta finché la nuova non è in funzione.",
+    "risk": {
+      "stopsModels_one": "Ferma {{count}} modello caricato durante il passaggio",
+      "stopsModels_other": "Ferma {{count}} modelli caricati durante il passaggio",
+      "stopsModelsNodes_one": "Ferma {{count}} modello caricato su {{nodes}} nodi durante il passaggio",
+      "stopsModelsNodes_other": "Ferma {{count}} modelli caricati su {{nodes}} nodi durante il passaggio",
+      "migratesData": "I tuoi dati vengono migrati. Prima viene fatto un backup verificato.",
+      "editedKeys_one": "Hai modificato {{count}} impostazione di questo modello. Usa {{action}} sulla sua riga per scegliere cosa tenere.",
+      "editedKeys_other": "Hai modificato {{count}} impostazioni di questo modello. Usa {{action}} sulla sua riga per scegliere cosa tenere.",
+      "held": "Questa versione attende la tua approvazione.",
+      "cluster_one": "Si aggiorna su {{count}} nodo",
+      "cluster_other": "Si aggiorna su {{count}} nodi",
+      "drift_one": "{{count}} nodo ha ora una build diversa. L’aggiornamento porta ogni nodo alla nuova.",
+      "drift_other": "{{count}} nodi hanno ora una build diversa. L’aggiornamento porta ogni nodo alla nuova.",
+      "configOnly": "Cambia solo le impostazioni del modello. Non viene scaricato nulla."
+    },
+    "follow": "Mostra la serie"
+  },
+  "run": {
+    "title_one": "Aggiornamento di {{count}} elemento",
+    "title_other": "Aggiornamento di {{count}} elementi",
+    "count": {
+      "updated_one": "{{count}} aggiornato",
+      "updated_other": "{{count}} aggiornati",
+      "running_one": "{{count}} in corso",
+      "running_other": "{{count}} in corso",
+      "waiting_one": "{{count}} in attesa",
+      "waiting_other": "{{count}} in attesa",
+      "attention_one": "{{count}} richiede attenzione",
+      "attention_other": "{{count}} richiedono attenzione"
+    },
+    "started": "Avviata {{when}}",
+    "result": {
+      "attention_one": "{{updated}} aggiornati, {{count}} richiede attenzione",
+      "attention_other": "{{updated}} aggiornati, {{count}} richiedono attenzione",
+      "done_one": "{{count}} aggiornato",
+      "done_other": "{{count}} aggiornati",
+      "cancelled_one": "Serie annullata, {{count}} aggiornato",
+      "cancelled_other": "Serie annullata, {{count}} aggiornati"
+    },
+    "progress": "Avanzamento della serie di aggiornamenti",
+    "cancelRemaining": "Annulla i rimanenti",
+    "retryFailed": "Riprova i non riusciti",
+    "actionFailed": "La richiesta non è riuscita: {{message}}",
+    "phase": {
+      "queued": "In coda",
+      "running": "In aggiornamento",
+      "updated": "Aggiornato",
+      "failed": "Non riuscito",
+      "rolled_back": "Ripristinato",
+      "cancelled": "Annullato",
+      "skipped": "Saltato",
+      "unconfirmed": "Non confermato"
+    },
+    "queued": {
+      "afterBackends": "In attesa dei backend.",
+      "oneAddon": "I componenti aggiuntivi si aggiornano uno alla volta.",
+      "waitingFor": "In attesa di {{name}}.",
+      "plain": "In attesa di iniziare.",
+      "afterModels": "In attesa dei modelli.",
+      "backendLimit": "In attesa di un posto libero per i backend.",
+      "sameBackend": "In attesa di un’altra operazione su questo backend.",
+      "oneModel": "I modelli si aggiornano uno alla volta."
+    },
+    "detail": {
+      "updating": "Aggiornamento in corso",
+      "node": "Nodo {{index}} di {{count}}: {{message}}",
+      "failed": "{{reason}}. {{name}} è ancora alla {{version}} e i tuoi dati non sono cambiati.",
+      "rolledBack": "La nuova versione non si è avviata: {{reason}}. {{name}} è ancora alla {{version}} e i tuoi dati non sono cambiati.",
+      "unconfirmed": "Impossibile confermare. Controlla di nuovo quale versione ha {{name}}.",
+      "cancelled": "Annullato. {{name}} è ancora alla {{version}}.",
+      "skipped": "Saltato.",
+      "skippedWhy": "Saltato: {{reason}}.",
+      "checking": "Verifica che l’aggiornamento sia stato applicato."
+    },
+    "details": {
+      "toggle": "Dettagli",
+      "code": "Codice: {{code}}",
+      "node": "{{name}}: {{phase}}",
+      "none": "Il server non ha fornito altri dettagli."
+    },
+    "busy": "È in corso una serie di aggiornamenti.",
+    "unavailable": "Le serie di aggiornamenti non sono disponibili su questo server."
   }
 }

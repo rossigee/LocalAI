@@ -21,6 +21,7 @@ const (
 	CodeCooldown        = "model_cooldown"         // a recent load failed and the model rests
 	CodeLoadFailed      = "model_load_failed"      // the model's backend did not start
 	CodeModelNotFound   = "model_not_found"        // no such model
+	CodeModelLoading    = "model_loading"          // the model was still loading when the turn's wait ran out
 	CodeUpstream        = "upstream"               // the provider or proxy behind the model failed
 	CodeUpstreamKey     = "upstream_key"           // the upstream refused the key
 	CodeUpstreamPath    = "upstream_path"          // the upstream has no such endpoint at that address
@@ -31,6 +32,7 @@ const (
 	CodeQuota           = "quota"
 	CodeContext         = "context_too_small"
 	CodeUnknownTool     = "unknown_tool"
+	CodeToolBudget      = "tool_budget"
 	CodeToolSchema      = "tool_schema" // the model refused the definition of a tool
 	CodeAgent           = "agent"       // anything else
 )
@@ -48,7 +50,19 @@ const (
 	// upstream answered 401 or 403, or 404 or 405.
 	MarkUpstreamKey  = "[studio:upstream-key]"
 	MarkUpstreamPath = "[studio:upstream-path]"
+	// MarkStillLoading says that the model was still loading when the turn
+	// had waited as long as it may.
+	MarkStillLoading = "[studio:still-loading]"
 )
+
+// ToolBudgetError contains counts only. Tool definitions can contain private data.
+type ToolBudgetError struct {
+	Tokens, Window, Percent int
+}
+
+func (e *ToolBudgetError) Error() string {
+	return fmt.Sprintf("Tool definitions need an estimated %d tokens, above the %d%% limit for this %d-token context. Disable unused tools in the Tools menu or create task-specific agents with only the tools each needs.", e.Tokens, e.Percent, e.Window)
+}
 
 // Failure is why a turn ended, in a form that is safe to show to the user.
 type Failure struct {
@@ -110,6 +124,10 @@ var (
 // error in Reason: an internal address or a stack would not belong in a chat.
 // Detail carries the error, cleaned.
 func Classify(err error) Failure {
+	var budget *ToolBudgetError
+	if errors.As(err, &budget) {
+		return Failure{Code: CodeToolBudget, Reason: budget.Error()}
+	}
 	if err == nil {
 		return Failure{Code: CodeAgent, Reason: reasonAgent}
 	}
@@ -121,6 +139,10 @@ func Classify(err error) Failure {
 		f.Code, f.Reason = CodeNotAllowed, ReasonNotAllowed
 	case strings.Contains(msg, MarkQuota):
 		f.Code, f.Reason = CodeQuota, ReasonQuota
+	case strings.Contains(msg, MarkStillLoading):
+		f.Code = CodeModelLoading
+		f.Model = firstModel(quotedModelRe.FindStringSubmatch(msg))
+		f.Reason = namedModel("The model", f.Model, " is still loading, so the turn was stopped. A large model can take many minutes to load: try again later.")
 	case isLoadFailure(lower):
 		f = loadFailure(f, msg, lower)
 	case strings.Contains(msg, MarkUpstreamKey):

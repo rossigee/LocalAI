@@ -1,11 +1,6 @@
 import { test, expect } from './coverage-fixtures.js'
 import { mockLedger, mockPlacement, GALLERY, GB, PROFILES, vramFor } from './ledger-fixtures.js'
 
-// The Placement section: where a model runs. On the model page's Configuration
-// tab it saves on its own; in the model editor it feeds the editor's own Save.
-// Both write gpu_layers, tensor_split, main_gpu and context_size and nothing
-// else, and every figure comes from the device list and the estimate.
-
 const page_ = (id, tab = 'config') => `/app/models/${id}?tab=${tab}`
 const mode = (page, id) => page.getByTestId(`placement-mode-${id}`)
 const file = (page) => page.getByTestId('placement-file')
@@ -21,6 +16,18 @@ async function setup(page, { url = page_('qwen3-14b-instruct'), ledger = {}, pla
 }
 
 const entry = (name) => GALLERY.find(e => e.name === name)
+
+// A page of a loaded model whose memory_fit report GET /system returns.
+async function loaded(page, memoryFit) {
+  await mockLedger(page)
+  await mockPlacement(page)
+  // Registered last, so it answers first.
+  await page.route('**/system', route => route.fulfill({
+    json: { loaded_models: [{ id: 'qwen3-14b-instruct', backend: 'llama-cpp', memory_fit: memoryFit }] },
+  }))
+  await page.goto(page_('qwen3-14b-instruct'))
+  await expect(page.getByTestId('placement')).toBeVisible({ timeout: 15_000 })
+}
 
 // The laptop's GPU with plenty of system memory behind it, for the spill cases
 // that are about the GPU and not about running out of memory.
@@ -40,6 +47,82 @@ test.describe('Placement - modes', () => {
     await expect(save(page)).toBeDisabled()
     await expect(save(page)).toContainText('Saved')
     expect(patches).toEqual([])
+  })
+
+  test('Auto is the recommended choice and, for a loaded model, says what llama.cpp fitted', async ({ page }) => {
+    await loaded(page, { status: 'adjusted', auto_layers: true, gpu_layers: 30, total_layers: 40, expert_host_layers: 10, context_size: 8192, context_requested: 8192 })
+    await expect(mode(page, 'auto')).toContainText('Auto (recommended)')
+    await expect(page.getByTestId('placement-autofit')).toHaveText('Placement chosen by llama.cpp: 30 of 40 layers on the GPU, experts of 10 layers in system memory.')
+    await expect(page.getByTestId('placement-streaming')).toHaveCount(0)
+    // Only for Auto: a placement set by hand is not what fit chose.
+    await mode(page, 'custom').click()
+    await expect(page.getByTestId('placement-autofit')).toHaveCount(0)
+  })
+
+  test('on Auto, a model that is not loaded says how to see its placement', async ({ page }) => {
+    await setup(page)
+    await expect(page.getByTestId('placement-autofit-unloaded')).toHaveText('Load the model to see where llama.cpp places it.')
+    await mode(page, 'custom').click()
+    await expect(page.getByTestId('placement-autofit-unloaded')).toHaveCount(0)
+  })
+
+  test('a fit that changed nothing says every layer is on the GPU', async ({ page }) => {
+    await loaded(page, { status: 'unchanged', auto_layers: true, gpu_layers: 41, total_layers: 41, expert_host_layers: 0, context_size: 8192, context_requested: 8192 })
+    await expect(page.getByTestId('placement-autofit')).toHaveText('Placement chosen by llama.cpp: all 41 layers on the GPU.')
+  })
+
+  test('a fit that gave up says why in a plain line', async ({ page }) => {
+    await loaded(page, { status: 'failed', reason: 'no device has enough free memory', auto_layers: true, gpu_layers: 0, total_layers: 41, expert_host_layers: 0 })
+    await expect(page.getByTestId('placement-autofit')).toHaveText('Auto could not place the model, so the load used the values of the model file: no device has enough free memory')
+  })
+
+  test('a fit that could not measure the model says so', async ({ page }) => {
+    await loaded(page, { status: 'error', auto_layers: true, gpu_layers: 0, total_layers: 0, expert_host_layers: 0 })
+    await expect(page.getByTestId('placement-autofit')).toHaveText('Auto could not measure the model.')
+  })
+
+  test('no line when the fit is off or the model was not placed by Auto', async ({ page }) => {
+    await loaded(page, { status: 'off', auto_layers: false, gpu_layers: 41, total_layers: 41, expert_host_layers: 0 })
+    await expect(page.getByTestId('placement-auto-hint')).toBeVisible()
+    await expect(page.getByTestId('placement-autofit')).toHaveCount(0)
+    await expect(page.getByTestId('placement-streaming')).toHaveCount(0)
+  })
+
+  test('a model read from the SSD says so with the numbers, whatever the placement', async ({ page }) => {
+    await loaded(page, {
+      status: 'adjusted', auto_layers: true, gpu_layers: 30, total_layers: 40, expert_host_layers: 10,
+      fit_stream: 'auto', streaming: true, host_weights_mib: 48128, ram_avail_mib: 22630, moe_cache_mib: 6144,
+      stream_reasons: ['host memory needs 48128 MiB, 22630 MiB available less 2048 MiB: streaming the host weights from the mapped file'],
+    })
+    const line = page.getByTestId('placement-streaming')
+    await expect(line).toContainText('Disk streaming is on.')
+    await expect(line).toContainText('The model needs 47.0 GiB of system memory and 22.1 GiB are available, so experts are read from the SSD. The expert cache on the GPU is 6.0 GiB. Expect slower replies.')
+    // The fit line is Auto's; the SSD line is true of every placement.
+    await expect(page.getByTestId('placement-autofit')).toBeVisible()
+    await mode(page, 'custom').click()
+    await expect(page.getByTestId('placement-autofit')).toHaveCount(0)
+    await expect(line).toBeVisible()
+    await mode(page, 'cpu').click()
+    await expect(line).toBeVisible()
+  })
+
+  test('streaming set to On says so when the model fits, and a mode of Off or no streaming has no line', async ({ page }) => {
+    await loaded(page, { status: 'adjusted', auto_layers: true, gpu_layers: 41, total_layers: 41, expert_host_layers: 0, fit_stream: 'on', streaming: true, host_weights_mib: 8192, ram_avail_mib: 32768 })
+    await expect(page.getByTestId('placement-streaming')).toContainText('Streaming is set to On, so experts are read from the SSD even when the model fits in memory.')
+    await expect(page.getByTestId('placement-streaming')).not.toContainText('expert cache')
+  })
+
+  test('a model that fits in memory has no SSD line', async ({ page }) => {
+    await loaded(page, { status: 'unchanged', auto_layers: true, gpu_layers: 41, total_layers: 41, expert_host_layers: 0, fit_stream: 'auto', streaming: false, host_weights_mib: 8192, ram_avail_mib: 32768 })
+    await expect(page.getByTestId('placement-autofit')).toBeVisible()
+    await expect(page.getByTestId('placement-streaming')).toHaveCount(0)
+  })
+
+  test('a model that is not loaded, or a server that says nothing, has no fit line', async ({ page }) => {
+    await setup(page)
+    await expect(page.getByTestId('placement-auto-hint')).toBeVisible()
+    await expect(page.getByTestId('placement-autofit')).toHaveCount(0)
+    await expect(page.getByTestId('placement-streaming')).toHaveCount(0)
   })
 
   test('CPU only writes gpu_layers: 0, says the model runs on the CPU and saves exactly that', async ({ page }) => {
@@ -66,7 +149,7 @@ test.describe('Placement - modes', () => {
     const { patches } = await setup(page)
     await mode(page, 'custom').click()
     await expect(page.getByTestId('placement-layers')).toHaveValue('All')
-    await expect(file(page)).toContainText('gpu_layers: 99999999')
+    await expect(file(page)).toContainText(/gpu_layers: 999(?!\d)/)
     await page.getByTestId('placement-layers').fill('12')
     await expect(file(page).locator('[data-written="true"]', { hasText: 'gpu_layers: 12' })).toBeVisible()
     await expect(mode(page, 'custom')).toContainText('gpu_layers: 12')
@@ -74,24 +157,25 @@ test.describe('Placement - modes', () => {
     await expect.poll(() => patches).toEqual([{ name: 'qwen3-14b-instruct', patch: { gpu_layers: 12 } }])
   })
 
-  test('All layers writes the value LocalAI already uses by default', async ({ page }) => {
+  test('All layers writes 999, which forces every layer, never the 99999999 that means Auto', async ({ page }) => {
     const { patches } = await setup(page)
     await mode(page, 'custom').click()
     await page.getByTestId('placement-layers').fill('7')
     await expect(file(page)).toContainText('gpu_layers: 7')
     await page.getByTestId('placement-all-layers').click()
-    await expect(file(page)).toContainText('gpu_layers: 99999999')
+    await expect(file(page)).toContainText(/gpu_layers: 999(?!\d)/)
+    await expect(file(page)).not.toContainText('99999999')
     await expect(page.getByTestId('placement-layers')).toHaveValue('All')
     await expect(page.getByTestId('placement-all-layers')).toHaveAttribute('aria-pressed', 'true')
     await save(page).click()
-    await expect.poll(() => patches).toEqual([{ name: 'qwen3-14b-instruct', patch: { gpu_layers: 99999999 } }])
+    await expect.poll(() => patches).toEqual([{ name: 'qwen3-14b-instruct', patch: { gpu_layers: 999 } }])
   })
 
   test('typing the word all, in any case, means all layers', async ({ page }) => {
     await setup(page, { url: page_('llama-3.3-70b-instruct-iq2') })
     await expect(page.getByTestId('placement-layers')).toHaveValue('20')
     await page.getByTestId('placement-layers').fill('ALL')
-    await expect(file(page)).toContainText('gpu_layers: 99999999')
+    await expect(file(page)).toContainText(/gpu_layers: 999(?!\d)/)
   })
 
   test('a model already set to all layers opens in Custom with All selected', async ({ page }) => {
@@ -133,7 +217,7 @@ test.describe('Placement - modes', () => {
     await mode(page, 'custom').click()
     await expect(page.getByTestId('placement-slider')).toHaveCount(0)
     await expect(page.getByTestId('placement-no-slider')).toContainText('not reported')
-    await expect(page.getByTestId('placement-no-slider')).toContainText('99999999')
+    await expect(page.getByTestId('placement-no-slider')).toContainText(/which writes 999\./)
   })
 })
 
@@ -259,12 +343,28 @@ test.describe('Placement - two GPUs', () => {
 
   test('the split slider writes tensor_split as percentages that sum to 100', async ({ page }) => {
     const { patches } = await setup(page, { ledger: { profile: 'twogpu' } })
+    await expect(page.getByTestId('placement-split-auto')).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('placement-split-slider')).toHaveCount(0)
+    await expect(page.getByTestId('placement-split-0')).toHaveCount(0)
+    await expect(save(page)).toBeDisabled()
+    await page.getByTestId('placement-split-custom').click()
     await page.getByTestId('placement-split-slider').fill('70')
     await expect(page.getByTestId('placement-split-0')).toHaveValue('70')
     await expect(page.getByTestId('placement-split-1')).toHaveValue('30')
     await expect(file(page).locator('[data-written="true"]', { hasText: 'tensor_split: 70,30' })).toBeVisible()
     await save(page).click()
     await expect.poll(() => patches).toEqual([{ name: 'qwen3-14b-instruct', patch: { tensor_split: '70,30' } }])
+  })
+
+  test('Auto clears a saved split without changing the main GPU', async ({ page }) => {
+    const name = 'qwen3-14b-instruct'
+    const configs = { [name]: 'backend: llama-cpp\ntensor_split: 3,1\nmain_gpu: "1"\n' }
+    const { patches } = await setup(page, { ledger: { profile: 'twogpu' }, placement: { configs } })
+    await expect(page.getByTestId('placement-split-0')).toHaveValue('75')
+    await page.getByTestId('placement-split-auto').click()
+    await expect(file(page)).not.toContainText('tensor_split')
+    await save(page).click()
+    await expect.poll(() => patches).toEqual([{ name, patch: { tensor_split: null } }])
   })
 
   test('Split by free memory writes the shares from what each card has free', async ({ page }) => {
@@ -282,6 +382,7 @@ test.describe('Placement - two GPUs', () => {
     const bytes = (id, card) => page.getByTestId(`placement-bar-gpu-${id}`).locator('[data-segment="model"]')
       .evaluate((el, size) => el.getBoundingClientRect().width * size, card)
     const ratio = async () => (await bytes(0, 24)) / (await bytes(1, 12))
+    await page.getByTestId('placement-split-custom').click()
     await page.getByTestId('placement-split-slider').fill('50')
     await expect.poll(async () => Math.abs((await ratio()) - 1)).toBeLessThan(0.05)
     await page.getByTestId('placement-split-slider').fill('90')
@@ -455,7 +556,7 @@ test.describe('Placement - Fit it for me', () => {
     await setup(page)
     await page.getByTestId('placement-fit').click()
     await expect(page.getByTestId('placement-applied')).toContainText('Set to all layers')
-    await expect(file(page)).toContainText('gpu_layers: 99999999')
+    await expect(file(page)).toContainText(/gpu_layers: 999(?!\d)/)
   })
 
   test('when not even one layer fits it changes nothing and says what to lower', async ({ page }) => {
@@ -483,74 +584,49 @@ test.describe('Placement - Fit it for me', () => {
 })
 
 test.describe('Placement - in the model editor', () => {
+  // Exercise the generic fields independently of the server's installed engines.
+  test.beforeEach(async ({ page }) => {
+    await page.route(url => url.pathname === '/api/engines', route => route.fulfill({ json: { engines: [] } }))
+  })
+
   async function editor(page, name = 'qwen3-14b-instruct', ledger = {}, placement = {}) {
     await mockLedger(page, ledger)
     const handle = await mockPlacement(page, placement)
     await page.goto(`/app/model-editor/${name}`)
-    await expect(page.getByTestId('editor-placement')).toBeVisible({ timeout: 15_000 })
+    await expect(page.locator('.me-section-head').first()).toBeVisible({ timeout: 15_000 })
     return handle
   }
 
-  test('the section is in the editor with a link in the section rail and keeps the YAML tab and field search', async ({ page }) => {
-    await editor(page)
-    await expect(page.getByTestId('rail-placement')).toBeVisible()
+  test('the full editor keeps the context field and estimate without a Placement panel', async ({ page }) => {
+    const { patches } = await editor(page)
+    await expect(page.getByTestId('rail-placement')).toHaveCount(0)
+    await expect(page.getByTestId('placement')).toHaveCount(0)
     await expect(page.locator('input[placeholder="Search fields to add..."]')).toBeVisible()
     await expect(page.getByRole('button', { name: /YAML/ })).toBeVisible()
-    await expect(page.getByTestId('placement-mode-auto')).toHaveAttribute('aria-checked', 'true')
+    const context = page.locator('input.cfr-num')
+    await expect(context).toHaveValue('8192')
+    await context.fill('16384')
+    await expect(page.getByText(/GB VRAM/)).toBeVisible()
+    await page.getByTestId('editor-save').click()
+    await expect.poll(() => patches[0]?.patch.context_size).toBe(16384)
+    expect(patches[0].patch).not.toHaveProperty('tensor_split')
   })
 
-  test('a choice dirties the editor and the editor save sends it with the other fields', async ({ page }) => {
-    const { patches } = await editor(page)
-    await expect(page.getByRole('button', { name: 'Saved' })).toBeDisabled()
-    await page.getByTestId('placement-mode-cpu').click()
-    const saveButton = page.getByRole('button', { name: 'Save Changes' })
-    await expect(saveButton).toBeEnabled()
-    await saveButton.click()
-    await expect.poll(() => patches.length).toBe(1)
-    expect(patches[0].name).toBe('qwen3-14b-instruct')
-    expect(patches[0].patch.gpu_layers).toBe(0)
-    expect(patches[0].patch.context_size).toBe(8192)
-    expect(patches[0].patch.name).toBe('qwen3-14b-instruct')
-    await expect(page.getByRole('button', { name: 'Saved' })).toBeDisabled()
-  })
-
-  test('Auto after a number sends null so the key leaves the file', async ({ page }) => {
-    const { patches } = await editor(page, 'llama-3.3-70b-instruct-iq2')
-    await expect(page.getByTestId('placement-layers')).toHaveValue('20')
-    await page.getByTestId('placement-mode-auto').click()
-    await page.getByRole('button', { name: 'Save Changes' }).click()
-    await expect.poll(() => patches.length).toBe(1)
-    expect(patches[0].patch.gpu_layers).toBeNull()
-    expect('gpu_layers' in patches[0].patch).toBe(true)
-  })
-
-  test('the generic fields and the section agree: editing one moves the other', async ({ page }) => {
-    await editor(page, 'llama-3.3-70b-instruct-iq2')
-    await page.getByTestId('placement-layers').fill('9')
-    await expect(page.getByText('GPU Layers').first()).toBeVisible()
-    await expect(page.locator('input[type="number"]').nth(1)).toHaveValue('9')
-  })
-
-  test('the context presets write context_size into the same form', async ({ page }) => {
-    const { patches } = await editor(page)
-    await page.getByTestId('placement-context-16384').click()
-    await page.getByRole('button', { name: 'Save Changes' }).click()
-    await expect.poll(() => patches.length).toBe(1)
-    expect(patches[0].patch.context_size).toBe(16384)
-  })
-
-  test('Fit it for me works in the editor and Undo returns to the saved state, which is clean again', async ({ page }) => {
-    await editor(page, 'qwen3-14b-instruct', { profile: 'laptop' })
-    await page.getByTestId('placement-fit').click()
-    await expect(page.getByTestId('placement-applied')).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
-    await page.getByTestId('placement-undo').click()
-    await expect(page.getByRole('button', { name: 'Saved' })).toBeDisabled()
+  test('a cloud proxy keeps the full editor link and context without local placement', async ({ page }) => {
+    const name = 'qwen3-14b-instruct'
+    await mockLedger(page, { profile: 'twogpu' })
+    await mockPlacement(page, { configs: { [name]: 'backend: cloud-proxy\ncontext_size: 8192\n' } })
+    await page.goto(page_(name))
+    await expect(file(page)).toContainText('cloud-proxy')
+    await expect(page.getByTestId('placement')).toHaveCount(0)
+    await expect(save(page)).toHaveCount(0)
+    await page.getByTestId('open-full-editor').click()
+    await expect(page.locator('input.cfr-num')).toHaveValue('8192')
+    await expect(page.getByTestId('placement')).toHaveCount(0)
   })
 
   test('a key that was set back to Auto and saved as null opens as Auto, with no empty field', async ({ page }) => {
     await editor(page, 'qwen3-14b-instruct', {}, { configs: { 'qwen3-14b-instruct': 'name: qwen3-14b-instruct\nbackend: llama-cpp\ncontext_size: 8192\ngpu_layers: null\n' } })
-    await expect(page.getByTestId('placement-mode-auto')).toHaveAttribute('aria-checked', 'true')
     await expect(page.getByRole('button', { name: 'Saved' })).toBeDisabled()
     await expect(page.locator('input[type="number"]')).toHaveCount(1)
   })
@@ -561,13 +637,5 @@ test.describe('Placement - in the model editor', () => {
     await page.goto('/app/model-editor')
     await expect(page.locator('h1', { hasText: 'Add Model' })).toBeVisible()
     await expect(page.getByTestId('editor-placement')).toHaveCount(0)
-  })
-
-  test('the section fits a phone', async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 })
-    await editor(page)
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
-    expect(overflow).toBeLessThanOrEqual(1)
-    await expect(page.getByTestId('placement-mode-custom')).toBeVisible()
   })
 })

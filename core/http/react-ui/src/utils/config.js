@@ -5,7 +5,13 @@ export const API_CONFIG = {
     operationsHistory: '/api/operations/history',
     cancelOperation: (jobID) => `/api/operations/${jobID}/cancel`,
     pauseOperation: (jobID) => `/api/operations/${jobID}/pause`,
+    resumeOperation: (jobID) => `/api/operations/${jobID}/resume`,
     dismissOperation: (jobID) => `/api/operations/${jobID}/dismiss`,
+    retryOperation: (jobID) => `/api/operations/${jobID}/retry`,
+    previousVersions: '/api/previous-versions',
+    previousVersion: (kind, name) => `/api/previous-versions/${kind}/${encodeURIComponent(name)}`,
+    rollBack: (kind, name) => `/api/previous-versions/${kind}/${encodeURIComponent(name)}/rollback`,
+    releaseBackendHold: (name) => `/api/backends/release-hold/${encodeURIComponent(name)}`,
 
     // Models gallery
     models: '/api/models',
@@ -21,6 +27,7 @@ export const API_CONFIG = {
     // Model updates: the read model, a check, the upgrade and its actions.
     modelUpdates: '/api/models/updates',
     modelUpdatesCheck: '/api/models/updates/check',
+    modelUpdatesDismiss: '/api/models/updates/dismiss',
     modelUpgrade: (name) => `/api/models/upgrade/${encodeURIComponent(name)}`,
     modelUpgradeRetry: (name) => `/api/models/${encodeURIComponent(name)}/upgrade/retry`,
     modelRemoveOld: (name) => `/api/models/${encodeURIComponent(name)}/remove-old`,
@@ -43,11 +50,28 @@ export const API_CONFIG = {
     backendUpdatesCheck: '/api/backends/updates/check',
     upgradeBackend: (name) => `/api/backends/upgrade/${name}`,
 
+    // Update runs: the server plans, runs and reports a set of updates of
+    // every kind (backends, add-ons, models) as one run.
+    updateRunsPreview: '/api/updates/runs/preview',
+    updateRuns: '/api/updates/runs',
+    updateRun: (id) => `/api/updates/runs/${encodeURIComponent(id)}`,
+    updateRunCancel: (id) => `/api/updates/runs/${encodeURIComponent(id)}/cancel`,
+    updateRunItemCancel: (id, key) => `/api/updates/runs/${encodeURIComponent(id)}/items/${encodeURIComponent(key)}/cancel`,
+    updateRunRetry: (id) => `/api/updates/runs/${encodeURIComponent(id)}/retry`,
+
     // Resources
     resources: '/api/resources',
 
     // Settings
     settings: '/api/settings',
+    storage: '/api/storage',
+    storageReclaim: '/api/storage/reclaim',
+
+    // Disk prompt cache
+    promptCache: '/api/prompt-cache',
+    promptCacheClear: '/api/prompt-cache/clear',
+    promptCacheReclaim: '/api/prompt-cache/reclaim',
+    promptCacheMine: '/api/prompt-cache/mine',
 
     // Traces
     traces: '/api/traces',
@@ -59,16 +83,29 @@ export const API_CONFIG = {
     clearBackendTraces: '/api/backend-traces/clear',
 
     // Backend Logs
+    backendRuns: '/api/backend-runs',
+    dismissBackendRun: '/api/backend-runs/dismiss',
+    loadOutcomes: '/api/load-outcomes',
+    dismissLoadOutcome: '/api/load-outcomes/dismiss',
     backendLogs: '/api/backend-logs',
     backendLogsModel: (modelId) => `/api/backend-logs/${encodeURIComponent(modelId)}`,
     clearBackendLogs: (modelId) => `/api/backend-logs/${encodeURIComponent(modelId)}/clear`,
 
     // P2P layer (p2pnet): status, invites, devices, relays, identity
+    p2pLan: '/api/p2p/lan',
+    p2pLanDecision: '/api/p2p/lan/decision',
     p2pStatus: '/api/p2p/status',
     p2pInvites: '/api/p2p/invites',
     p2pInvite: (id) => `/api/p2p/invites/${encodeURIComponent(id)}`,
     p2pDevices: '/api/p2p/devices',
     p2pDevice: (id) => `/api/p2p/devices/${encodeURIComponent(id)}`,
+    // A user's own devices (feature p2p_pair) and the admin policy of them
+    p2pMe: '/api/p2p/me',
+    p2pMyInvites: '/api/p2p/me/invites',
+    p2pMyInvite: (id) => `/api/p2p/me/invites/${encodeURIComponent(id)}`,
+    p2pMyDevices: '/api/p2p/me/devices',
+    p2pMyDevice: (id) => `/api/p2p/me/devices/${encodeURIComponent(id)}`,
+    p2pUserPairing: '/api/p2p/user-pairing',
     p2pRelays: '/api/p2p/relays',
     p2pRelay: (id) => `/api/p2p/relays/${encodeURIComponent(id)}`,
     p2pRelayCheck: (id) => `/api/p2p/relays/${encodeURIComponent(id)}/check`,
@@ -77,6 +114,10 @@ export const API_CONFIG = {
     p2pRelayClaim: (id) => `/api/p2p/relays/${encodeURIComponent(id)}/claim`,
     p2pIdentityRegenerate: '/api/p2p/identity/regenerate',
     // Federation: groups of instances behind one model name
+    p2pGroups: '/api/p2p/groups',
+    p2pGroup: (id) => `/api/p2p/groups/${encodeURIComponent(id)}`,
+    p2pGroupShares: (id) => `/api/p2p/groups/${encodeURIComponent(id)}/shares`,
+    p2pGroupMatrix: '/api/p2p/groups/matrix',
     federation: '/api/federation',
     federationGroups: '/api/federation/groups',
     federationGroup: (name) => `/api/federation/groups/${encodeURIComponent(name)}`,
@@ -90,7 +131,9 @@ export const API_CONFIG = {
     chat: (id) => `/api/chats/${encodeURIComponent(id)}`,
     chatMessages: (id) => `/api/chats/${encodeURIComponent(id)}/messages`,
     chatPending: (id, pid) => `/api/chats/${encodeURIComponent(id)}/pending/${encodeURIComponent(pid)}`,
+    chatPendingHold: (id, pid) => `/api/chats/${encodeURIComponent(id)}/pending/${encodeURIComponent(pid)}/hold`,
     chatSendNow: (id) => `/api/chats/${encodeURIComponent(id)}/send-now`,
+    chatStopWaiting: (id) => `/api/chats/${encodeURIComponent(id)}/stop-waiting`,
     chatStop: (id) => `/api/chats/${encodeURIComponent(id)}/stop`,
     chatGoal: (id) => `/api/chats/${encodeURIComponent(id)}/goal`,
     chatGoalResume: (id) => `/api/chats/${encodeURIComponent(id)}/goal/resume`,
@@ -168,6 +211,11 @@ export const API_CONFIG = {
     modelsImportUri: '/models/import-uri',
     modelsImport: '/models/import',
     vramEstimate: '/api/models/vram-estimate',
+    engines: '/api/engines',
+    engineSettingsSchema: (engine) => `/api/engines/${encodeURIComponent(engine)}/settings-schema`,
+    engineCommandPreview: (engine) => `/api/engines/${encodeURIComponent(engine)}/command-preview`,
+    engineParseCommand: (engine) => `/api/engines/${encodeURIComponent(engine)}/parse-command`,
+    enginePlacement: (engine) => `/api/engines/${encodeURIComponent(engine)}/placement`,
     modelsStorage: '/api/models/storage',
     modelsJobStatus: (uid) => `/models/jobs/${uid}`,
     modelEditGet: (name) => `/api/models/edit/${encodeURIComponent(name)}`,
@@ -206,9 +254,17 @@ export const API_CONFIG = {
     nodeLabelKey: (id, key) => `/api/nodes/${id}/labels/${key}`,
     nodeMaxReplicasPerModel: (id) => `/api/nodes/${id}/max-replicas-per-model`,
     nodeVramBudget: (id) => `/api/nodes/${id}/vram-budget`,
+    nodeWeight: (id) => `/api/nodes/${id}/weight`,
+    nodeLimits: (id) => `/api/nodes/${id}/limits`,
+    nodeReclaim: (id) => `/api/nodes/${id}/reclaim`,
+    nodeReclaimSettings: (id) => `/api/nodes/${id}/reclaim/settings`,
+    nodeReclaimRun: (id) => `/api/nodes/${id}/reclaim/run`,
     nodeSplitServer: (id) => `/api/nodes/${id}/split-server`,
     clusterSettings: '/api/cluster/settings',
     clusterJoinTokens: '/api/cluster/join-tokens',
+    instanceJoin: '/api/instance-join',
+    instanceJoinPreview: '/api/instance-join/preview',
+    instanceJoinOffer: '/api/instance-join/offer',
     clusterJoinToken: (id) => `/api/cluster/join-tokens/${encodeURIComponent(id)}`,
     nodesScheduling: '/api/nodes/scheduling',
     nodesModels: '/api/nodes/models',

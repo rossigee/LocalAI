@@ -8,8 +8,11 @@
 // the page closed) every service refuses, and the host server denies a stale
 // generation anyway, so a copy of old code that stays in memory can do nothing.
 
+import { remindersRequest } from './remindersCalls.js'
 import { resourceOperationId, resourceRequest } from './resourceCalls.js'
 import { userSettingsRequest } from './userSettingsCalls.js'
+import { addonSetupAddress, subscribeSetup, validSetupRole } from './setupEvents.js'
+import { pickOptions } from '../components/places/placesModel.js'
 import { addonShareClient } from '../components/share/shareClients.js'
 
 export const SDK_VERSION = 2
@@ -161,6 +164,15 @@ export function coreRequestUrl(path, basePath = '') {
 const APP_PATH = /^\/app(?:\/[A-Za-z0-9._~%-]+)*\/?$/
 const APP_QUERY = /^[A-Za-z0-9._~%&=+,:@/-]{0,1024}$/
 
+// isAddonEntry says that an address is an add-on and nothing more: no tab of
+// the host's page and no request for its setup.
+export function isAddonEntry(address) {
+  const m = /^\/app\/addons\/[a-z][a-z0-9-]{0,63}\/?(\?[^#]*)?(#.*)?$/.exec(address)
+  if (!m) return false
+  const query = new URLSearchParams(m[1] || '')
+  return !query.has('tab') && !query.has('setup')
+}
+
 // appAddress returns an address of the web app (/app/..., with an optional
 // query and hash) or null. Dot segments, other schemes and API routes never pass.
 export function appAddress(input) {
@@ -212,6 +224,10 @@ function anySignal(a, b) {
 //   bindings              instance callbacks supplied by the shell: navigate,
 //                         notify, setDirty, openLayer, current
 //   host                  the host services (React, components, theme, ...)
+// SETUP_ASK_GAP_MS is the least time between two asks to open the setup, so
+// an add-on cannot keep the person from its page.
+const SETUP_ASK_GAP_MS = 2000
+
 export function createHostSDK({ addonId, generation, signal, pages = [], bindings = {}, host } = {}) {
   if (!addonId || !Number.isInteger(generation) || generation < 1 || !signal || !host || !host.React) {
     throw new AddonSdkError('invalid_sdk', 'The host SDK needs an add-on, a generation, a signal and host services')
@@ -221,6 +237,7 @@ export function createHostSDK({ addonId, generation, signal, pages = [], binding
   let disposed = false
   let dirty = false
   const bundles = new Map()
+  let lastSetupAsk = 0
 
   const alive = () => {
     if (disposed || signal.aborted) throw new AddonSdkError('withdrawn', 'This add-on was withdrawn')
@@ -260,6 +277,9 @@ export function createHostSDK({ addonId, generation, signal, pages = [], binding
   for (const [name, Component] of Object.entries(host.components || {})) {
     ui[name] = wrap(Component, {})
   }
+  // What the viewer of this host can do beyond its first views, so that a page
+  // can tell a host that draws a PDF from one that shows a download card.
+  if (ui.ArtifactViewer) ui.artifactViewerPdf = true
   // Shared hooks of the host, exposed as the host's own functions. They run in
   // the host's React, so a hook of an add-on page and a hook of a core page are
   // the same code.
@@ -338,6 +358,14 @@ export function createHostSDK({ addonId, generation, signal, pages = [], binding
     get: (options) => userSettingsCall({ op: 'get' }, options),
     set: (key, value, options) => userSettingsCall({ op: 'set', key: text(key), value: text(value) }, options),
   })
+  // The person's reminders for one resource of this add-on.
+  const reminderCall = async (call, options) => {
+    alive()
+    const body = { ...call, addonId }
+    // A malformed call is refused here, before the host sees it.
+    remindersRequest(body)
+    return host.api.reminderSettings(body, anySignal(signal, options?.signal))
+  }
   const operation = (options) => (typeof options?.operationId === 'string' && options.operationId ? options.operationId : resourceOperationId())
   const text = (v) => (typeof v === 'string' ? v : '')
   const resources = {
@@ -442,6 +470,37 @@ export function createHostSDK({ addonId, generation, signal, pages = [], binding
       },
       t: translate,
     }),
+    // The reminders of the person's watches for the items of this add-on, so
+    // its page can mark them. The add-on reads only its own items: the host
+    // asks for this add-on's ID, never one the add-on names.
+    reminders: Object.freeze({
+      async list() {
+        alive()
+        if (typeof host.reminders !== 'function') return []
+        const rows = await host.reminders(addonId)
+        return (Array.isArray(rows) ? rows : []).map((r) => Object.freeze({
+          id: String(r.id || ''), itemId: String(r.item_id || ''), watchId: String(r.watch_id || ''),
+          due: typeof r.due === 'string' ? r.due : null, itemTime: typeof r.item_time === 'string' ? r.item_time : null,
+          skipped: r.skipped === true,
+        }))
+      },
+      async skip(watchId, id) {
+        alive()
+        if (typeof host.skipReminder !== 'function') throw new AddonSdkError('unavailable', 'This host has no reminders')
+        // The host names the add-on, so the server refuses a reminder of a
+        // watch on another add-on's items.
+        return host.skipReminder(addonId, String(watchId), String(id))
+      },
+      // What the signed-in person chose for one resource of this add-on
+      // (manifest events with recipients). The host sends these reminders
+      // itself; where they arrive is chosen in the person's setup of the
+      // add-on.
+      settings: (resourceId, options) => reminderCall({ op: 'get', resourceId }, options),
+      // The language of the reminders is the one the person reads the app in.
+      saveSettings: (resourceId, setting, options) => reminderCall({ op: 'save', resourceId, setting, language: String(host.language?.() || 'en') }, options),
+      dismiss: (resourceId, options) => reminderCall({ op: 'dismiss', resourceId }, options),
+      test: (resourceId, options) => reminderCall({ op: 'test', resourceId }, options),
+    }),
     navigation: Object.freeze({
       navigate(subpath, options) {
         alive()
@@ -469,7 +528,11 @@ export function createHostSDK({ addonId, generation, signal, pages = [], binding
         const state = typeof from === 'string' && from.startsWith('/app') && from.length <= 2048 && typeof fromLabel === 'string' && fromLabel.length <= 80
           ? { from, fromLabel }
           : undefined
-        bindings.navigate?.(target, { replace: options?.replace === true, ...(state ? { state } : {}) })
+        // The bare address of an add-on has always meant "go to that add-on".
+        // The host's page of it is at that address now, so say which is meant.
+        const entry = isAddonEntry(target)
+        const carried = entry ? { ...state, addonEntry: true } : state
+        bindings.navigate?.(target, { replace: options?.replace === true, ...(carried ? { state: carried } : {}) })
         return true
       },
       current: () => {
@@ -492,7 +555,7 @@ export function createHostSDK({ addonId, generation, signal, pages = [], binding
     // Reads that answer with private files. The result is the host's own
     // description of each file (identifier, name, media type, size): the
     // add-on's handle, a path or a URL never reaches the add-on's page. The
-    // file is drawn by sdk.ui.ArtifactCard from the identifier.
+    // file is drawn by sdk.ui.ArtifactViewer or ArtifactCard from the identifier.
     files: Object.freeze({
       read: (request, options) => callApi('dispatchFile', { ...request, action: 'read' }, options),
     }),
@@ -522,6 +585,40 @@ export function createHostSDK({ addonId, generation, signal, pages = [], binding
     },
     isDirty: () => dirty,
     layers: Object.freeze({ openDialog: layer('dialog'), openPanel: layer('panel') }),
+    // The setup of this add-on with the person: its connections, its agents
+    // and their roles. The add-on may only ask the host to show it, and hear
+    // that it changed; the person ticks and applies everything in the host's
+    // own page, and the add-on reads the result with delegation.get.
+    delegation: Object.freeze({
+      openSetup(options = {}) {
+        alive()
+        const role = options?.role
+        if (!validSetupRole(role)) throw new TypeError('A role is the id of one of the add-on\'s agentRoles')
+        const now = Date.now()
+        if (now - lastSetupAsk < SETUP_ASK_GAP_MS) return Promise.resolve({ opened: false, via: 'none', reason: 'too_soon' })
+        lastSetupAsk = now
+        const spec = { role: role || '' }
+        // A host with the setup panel shows it over the page; any other
+        // host opens the add-on's details, where the person sets it up.
+        if (typeof bindings.openSetup === 'function' && bindings.openSetup(spec)) return Promise.resolve({ opened: true, via: 'panel' })
+        if (typeof bindings.navigate !== 'function') return Promise.resolve({ opened: false, via: 'none', reason: 'unavailable' })
+        bindings.navigate(addonSetupAddress(addonId, spec.role), { replace: false })
+        return Promise.resolve({ opened: true, via: 'page' })
+      },
+      // Opens the host's place picker: "where should this reach you?". The
+      // host draws it and saves what the person confirms; the add-on only
+      // opens it and reads the answer. It resolves to a list of
+      // {connectionId, destinationId, name} for connector.notify, or to null
+      // when the person cancels, which changes nothing. A host without it has
+      // no pickPlace: test for the function and keep the add-on's own UI.
+      pickPlace(options = {}) {
+        alive()
+        const spec = pickOptions(options)
+        if (typeof bindings.pickPlace !== 'function') return Promise.reject(new Error('This page cannot choose places'))
+        return Promise.resolve(bindings.pickPlace(spec))
+      },
+      onSetupChanged: subscribeGuard((fn) => (bindings.subscribeSetup ? bindings.subscribeSetup(() => fn()) : subscribeSetup(addonId, () => fn()))),
+    }),
     onDispose(fn) {
       if (typeof fn !== 'function') throw new TypeError('A disposer must be a function')
       if (disposed) { try { fn() } catch { /* ignore */ } return }

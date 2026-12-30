@@ -5,7 +5,7 @@ weight = 50
 aliases = ["/features/longcat-video/", "/features/video-generation/"]
 +++
 
-LocalAI can generate videos from text prompts and optional image or audio conditioning via the `/video` endpoint. Supported backends include `diffusers`, `stablediffusion` (including MiniMax-H3, which generates video **and** audio together), `vllm-omni`, `mlx-video` on Apple Silicon, and the dedicated `longcat-video` backend.
+LocalAI can generate videos from text prompts and optional image or audio conditioning via the `/video` endpoint. Supported backends include `diffusers`, `stablediffusion` (including MiniMax-H3, which generates video **and** audio together), `vllm-omni`, `mlx-video` on Apple Silicon, the dedicated `longcat-video` backend, and `avatarforcing-cpp` for talking-head video from a portrait and speech.
 
 ## MLX-Video on Apple Silicon
 
@@ -30,7 +30,9 @@ The backend accepts text-to-video and start-image conditioning through `/video`.
 LTX-2 also accepts an `end_image`. Converted Wan2.1/Wan2.2 checkpoints must be
 configured as a local model directory and do not support `end_image`. Useful
 backend-specific `params` include `pipeline` and `tiling` for LTX-2, and
-`scheduler`, `shift`, and `tiling` for Wan.
+`scheduler`, `shift`, and `tiling` for Wan. The text encoder of LTX-2 is a
+setting of the model, not of a request: set `text_encoder_repo:<repository>` in
+its `options`.
 
 ## API
 
@@ -59,11 +61,15 @@ The request body is JSON with the following fields:
 | `seconds`         | `string` | No       |         | Duration in seconds                                      |
 | `size`            | `string` | No       |         | Size specification (alternative to width/height)         |
 | `input_reference` | `string` | No       |         | Input reference for the generation                       |
-| `seed`            | `int`    | No       |         | Random seed for reproducibility                          |
-| `cfg_scale`       | `float`  | No       |         | Classifier-free guidance scale                           |
-| `step`            | `int`    | No       |         | Number of inference steps                                |
+| `seed`            | `int`    | No       | config  | Random seed for reproducibility. Without it, the `seed` of the model configuration applies; if that is not set, the backend picks its default (random on `stablediffusion`) |
+| `cfg_scale`       | `float`  | No       | config  | Classifier-free guidance scale. Without it, the `cfg_scale` of the model configuration applies; if that is not set, the backend picks its default |
+| `step`            | `int`    | No       | config  | Number of inference steps. Without it, the `step` of the model configuration applies; if that is not set, the backend picks its default |
 | `response_format` | `string` | No       | `url`   | `url` to return a file URL, `b64_json` for base64 output |
 | `params`          | `object` | No       |         | Backend-specific string parameters                        |
+
+`params` cannot name a file or a repository. A key such as `ref_image`, `video` or `multi_reference_cond`, a key that ends in `_path`, `_file`, `_dir`, `_repo` or `_gguf`, and a value that is an absolute path or contains a `..` segment are refused with a 400, for administrators too. Free text (such as `prompt`, `instruction`, `style`, `lyrics`, `abc`, `context`, `keywords`, and keys that end in `_text`) is not checked for paths. Send media in `start_image`, `end_image`, `audio`, `ref_images`, `ref_videos` and `ref_audios`; `ref_images` and `ref_videos` replace `params.ref_image` and `params.ref_video`.
+
+A prompt can select a LoRA with `<lora:NAME:WEIGHT>` on the backends that support it. The [rules for the name]({{% relref "/models/capabilities/vision/image-generation" %}}#lora-in-the-prompt) are the ones of image generation.
 
 ### Response
 
@@ -306,6 +312,116 @@ With distillation enabled, Avatar uses eight inference steps and fixed text/audi
 - **Out of memory while loading**: use BF16 on unified-memory hardware, close other GPU workloads, or reduce model concurrency. INT8 is not guaranteed to reduce peak load memory.
 - **Slow first request**: the backend and checkpoints are downloaded and loaded on demand; subsequent requests reuse the loaded pipeline.
 
+## avatarforcing.cpp talking heads
+
+The `avatarforcing-cpp` backend runs [avatarforcing.cpp](https://github.com/mudler/avatarforcing.cpp), a C++/GGML port of the AvatarForcing talking-head model. You send one portrait and a speech clip. The backend returns an MP4 in which the face speaks the clip, with lip movement that follows the audio.
+
+| Gallery model | Inputs | Output |
+|---------------|--------|--------|
+| `avatarforcing` | portrait (`start_image`), speech (`audio`) | 512x512 video at 25 FPS, with the speech as its audio track |
+
+{{% callout style="warning" %}}
+The `avatarforcing` weights are licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). Use them for non-commercial purposes only. The backend code is MIT.
+{{% /callout %}}
+
+LocalAI publishes this backend for the CPU (x86_64 and ARM64) and for NVIDIA CUDA 12 and CUDA 13, including NVIDIA Jetson (L4T), for AMD ROCm (x86_64), and for Vulkan (x86_64 and ARM64). An AMD host gets the ROCm image by default; install `vulkan-avatarforcing-cpp` to use Vulkan instead. There are no Metal or Intel SYCL images: the engine has CPU, CUDA, ROCm and Vulkan kernels only. The backend needs `ffmpeg` on `PATH`. The LocalAI container images include it.
+
+### Install
+
+```bash
+local-ai models install avatarforcing
+```
+
+LocalAI installs the backend when it first loads the model.
+
+The weights come in three files, each with its own gallery entry:
+
+| Gallery model | File | Size | Notes |
+|---------------|------|------|-------|
+| `avatarforcing` | F16 | 700 MB | The build most users should install |
+| `avatarforcing-q8_0` | Q8_0 | 490 MB | The smallest file, with lower fidelity: the motion drifts from the F32 output over the length of a clip |
+| `avatarforcing-f32` | F32 | 1.18 GB | The reference precision of the port |
+
+`avatarforcing` lists `avatarforcing-q8_0` as a variant. When you install `avatarforcing`, LocalAI installs F16, or Q8_0 on a host that does not have the memory for F16. The install picker offers both. To choose a build yourself, pass it:
+
+```bash
+local-ai models install avatarforcing --variant avatarforcing-q8_0
+```
+
+To install F32, install its entry by name: `local-ai models install avatarforcing-f32`.
+
+### Generate a talking-head video
+
+```bash
+curl http://localhost:8080/video \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"model\": \"avatarforcing\",
+    \"start_image\": \"$(base64 --wrap=0 portrait.png)\",
+    \"audio\": \"$(base64 --wrap=0 speech.wav)\",
+    \"seed\": 42
+  }"
+```
+
+The model is driven by the audio, so `prompt` is not used and you can omit it.
+
+- **Portrait.** Use one face near the centre of the image. The model does not detect faces. A 512x512 PNG or JPEG goes to the model as it is. The backend crops any other image to a centred square and scales it to 512x512.
+- **Audio.** Any format that ffmpeg reads, for example WAV, MP3 or FLAC. The video has the length of the audio, up to `max_seconds` (30 seconds by default). The video is at least 2 seconds long: the backend pads shorter audio with silence to 2 seconds.
+- **Speed.** On a 16-core x86_64 CPU, a 2.6 second clip takes about 45 seconds with the F32 file and the default settings. On an NVIDIA Jetson Thor GPU, the engine runs faster than real time.
+
+`width`, `height`, `fps` and `num_frames` have no effect: the model renders 512x512 at 25 FPS, and the audio sets the length. `end_image` and the reference inputs are refused.
+
+### Request options
+
+| Field | Meaning |
+|-------|---------|
+| `seed` | Seed of the noise generator. Omitted or `0`: the default seed, 42 |
+| `step` | Denoising steps per block of 10 frames. Omitted: 5. Fewer steps are faster and less detailed. The minimum is 2 |
+| `cfg_scale` | Audio guidance scale. Omitted or `0`: the model default, 2.0 |
+| `params.nfe` | Sampler time points, the same setting as `step` counted differently: `nfe` = `step` + 1. Minimum 3 |
+| `params.cfg_scale`, `params.seed` | The same as the fields above |
+| `params.audio_mode` | `normalized` (default) or `raw`: how the audio features are scaled |
+| `params.max_seconds` | Use only the first N seconds of audio. `0`: no limit. Default 30 |
+
+Values in `params` take precedence over the request fields. An unknown `params` key is an error (HTTP 400).
+
+### Model configuration
+
+The `avatarforcing` gallery entry writes this config. The other entries differ only in `name` and the model file. To change a default, add `options:` with entries in `key:value` form, for example `options: [backend:cpu, nfe:4]`.
+
+```yaml
+name: avatarforcing
+backend: avatarforcing-cpp
+known_usecases:
+  - video
+known_input_modalities:
+  - image
+  - audio
+known_output_modalities:
+  - video
+parameters:
+  model: avatarforcing-cpp/avatarforcing-f16.gguf
+```
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `backend` | `auto` | `auto` tries the GPU, then falls back to the CPU. `cpu`, `gpu`, `cuda`, `rocm`, `vulkan`, `cuda:N`, `rocm:N` or `vulkan:N` select one device |
+| `threads` | the `threads` setting of the model config | CPU threads. `0`: all cores |
+| `decode_batch` | 1 on the CPU, 10 on a GPU | Frames per decoder graph. `0`: a whole block |
+| `overlap` | `true` on a GPU, `false` on the CPU | Decode one block while the sampler computes the next |
+| `ffmpeg` | `ffmpeg` on `PATH` | The ffmpeg program to use |
+| `nfe`, `cfg_scale`, `seed`, `audio_mode`, `max_seconds` | as above | Defaults for every request |
+
+### Talk to a face
+
+The [Talking Head add-on]({{% relref "/addons/catalogue/models-and-media/talking-head" %}}) puts this model in a conversation. You speak or type, a chat model writes the reply, a text-to-speech model speaks it, and the page plays the clip of the portrait saying it.
+
+### avatarforcing.cpp troubleshooting
+
+- **HTTP 400, needs speech audio (audio)** or **needs a portrait (start_image)**: send both inputs.
+- **The model does not load: `ffmpeg "ffmpeg" not found`**: install ffmpeg, or set `options: [ffmpeg:<path>]`.
+- **The face is distorted or off-centre**: crop the portrait so that the face fills the centre of a square image.
+
 ## MiniMax-H3
 
 MiniMax-H3 generates **video and audio jointly**. The clip comes back as an MP4 with a real AAC track rather than a silent render. It runs on the `stablediffusion-ggml` backend (stable-diffusion.cpp), through the `-ggml` gallery entries:
@@ -384,6 +500,8 @@ Muxing the finished frames and audio into an MP4 needs `ffmpeg` on the host.
 ### Reference inputs
 
 A MiniMax-H3 Ref2VA checkpoint (`minimax-h3-ref2va-pruned-q4-ggml`) takes several reference images, reference videos (each with an fps and an optional paired audio clip) and reference audio clips through `ref_images`, `ref_videos` and `ref_audios`. The single `audio` field counts as one more reference audio. Reference inputs need the Ref2VA checkpoint and cannot be mixed with `start_image` or `end_image`. A request accepts at most 16 entries of each kind and at most 512 frames per reference video. Reference audio must be WAV.
+
+The `vllm-cpp` backend takes at most one reference image, one reference video and one reference audio, ignores the `fps` of a reference video, and does not accept its paired `audio`.
 
 ### MiniMax-H3 troubleshooting
 

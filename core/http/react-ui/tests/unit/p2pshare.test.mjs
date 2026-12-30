@@ -56,6 +56,13 @@ test('p2p: an invite link is read with its relays, the open ones and the pass', 
   assert.equal(r.link.expiresAt.getTime(), future * 1000)
 })
 
+test('p2p: the remote must accept a public hint even without an open carrier', () => {
+  const addr = encodeURIComponent(RELAY.replace(PEER, '12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo'))
+  for (const [extra, expected] of [['', false], [`&r=${addr}`, false], [`&r=${addr}&o=0`, true], [`&h=${addr}`, true]]) {
+    assert.equal(parseInviteLink(link(extra)).link.requiresOpenRelayConsent, expected)
+  }
+})
+
 test('p2p: a link that is not an invite, or of another version, is refused', () => {
   assert.deepEqual(parseInviteLink('  '), { ok: false, reason: 'empty' })
   assert.equal(parseInviteLink('https://example.com/pair?v=1').reason, 'scheme')
@@ -95,6 +102,13 @@ test('p2p: relay_unreachable replaces no_relay, unknown warnings are dropped', (
   assert.deepEqual(inviteWarnings({ warnings: ['no_relay', 'relay_unreachable', 'something'] }), ['relay_unreachable'])
   assert.deepEqual(inviteWarnings({ warnings: ['no_public_addr', 'open_relay'] }), ['open_relay', 'no_public_addr'])
   assert.deepEqual(inviteWarnings({}), [])
+})
+
+test('p2p: punch_only shows after the relay warnings and before no_public_addr, and replaces no_relay', () => {
+  assert.deepEqual(inviteWarnings({ warnings: ['no_public_addr', 'punch_only'] }), ['punch_only', 'no_public_addr'])
+  assert.deepEqual(inviteWarnings({ warnings: ['punch_only', 'no_relay'] }), ['punch_only'])
+  assert.deepEqual(inviteWarnings({ warnings: ['open_relay', 'punch_only', 'relay_unreachable'] }), ['relay_unreachable', 'punch_only', 'open_relay'])
+  assert.deepEqual(inviteWarnings({ warnings: ['no_public_addr', 'no_relay'] }), ['no_relay', 'no_public_addr'])
 })
 
 test('p2p: a path reads as a tone and words; a limited relay needs a look', () => {

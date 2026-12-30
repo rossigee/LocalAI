@@ -22,7 +22,7 @@ import (
 
 // Languages lists the translated languages. English is the source and has no
 // file.
-var Languages = []string{"it", "de", "es", "fr", "id", "ko", "pt-BR", "zh-CN"}
+var Languages = []string{"it", "de", "es", "fr", "id", "ko", "pt-BR", "tr", "zh-CN"}
 
 //go:embed locales/*.json
 var localeFS embed.FS
@@ -60,6 +60,9 @@ func lookup(lang, key string) (string, bool) {
 func Negotiate(explicit, acceptLanguage string) string {
 	return contract.NegotiateLanguage(explicit, acceptLanguage, Languages)
 }
+
+// AddonChangesKey is the verb phrase of tools.write for the add-on tools alone.
+const AddonChangesKey = "action.addon_changes"
 
 // Key builders, shared with the tests.
 func CapabilityKey(name, field string) string { return "cap." + name + "." + field }
@@ -105,6 +108,11 @@ func Block(lang, code, capability string) (string, bool) {
 	action, ok := Action(lang, capability)
 	if !ok {
 		action, _ = lookup(lang, "action.unknown")
+	}
+	// The resources of an agent limit the tools of its add-ons alone, so
+	// these two sentences do not name the rest that tools.write covers.
+	if capability == contract.CapToolsWrite && (code == "agent_resources_none" || code == "agent_resources_read_only") {
+		action, _ = lookup(lang, AddonChangesKey)
 	}
 	return strings.ReplaceAll(tpl, "{action}", action), true
 }

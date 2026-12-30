@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { test, expect } from './coverage-fixtures.js'
 import { composer, transcript, startChat, watchProblems, b64, offerMockModel } from './journey-fixtures.js'
 
@@ -62,17 +64,19 @@ test.describe('Chat journeys', () => {
     await expect(page.getByTestId('pending-row')).toHaveCount(0)
   })
 
-  test('a reload in the middle of a turn shows the same turn still running, then its end', async ({ page }) => {
-    // The turn lasts about 10 seconds: a reload of the coverage build on a
-    // busy runner takes 4 to 5, longer than the 3 of a short turn, which then
-    // ended before the page could show it running.
-    test.setTimeout(60_000)
-    await startChat(page, 'MOCK_LONG_STREAM MOCK_LONG_STREAM_MEDIUM reload me')
+  test('a reload in the middle of a turn shows the same turn still running, then its end', async ({ page }, testInfo) => {
+    // The turn stays open until the spec creates the release file, so it is
+    // still running after the reload however long a slow runner takes.
+    const release = testInfo.outputPath('release-turn')
+    test.setTimeout(90_000)
+    await startChat(page, `MOCK_LONG_STREAM MOCK_RELEASE_FILE=${release} reload me`)
     await expect(working(page)).toBeVisible()
     await page.reload()
-    await expect(transcript(page).getByText('reload me')).toBeVisible()
-    await expect(working(page)).toBeVisible()
-    await expect(working(page)).toBeHidden({ timeout: 25_000 })
+    await expect(transcript(page).getByText('reload me')).toBeVisible({ timeout: 30_000 })
+    await expect(working(page)).toBeVisible({ timeout: 30_000 })
+    await mkdir(dirname(release), { recursive: true })
+    await writeFile(release, '')
+    await expect(working(page)).toBeHidden({ timeout: 30_000 })
     await expect(transcript(page)).toContainText('tick')
     // The chat takes a new message after the resumed turn.
     await composer(page).fill('and again')
@@ -83,12 +87,14 @@ test.describe('Chat journeys', () => {
   test('a tool the model calls shows as a line in the transcript and its result reaches the answer', async ({ page }) => {
     const args = b64({ path: '/' })
     await startChat(page, `list my files ADDON_TOOL_CALL:list_files:${args}`)
-    // The tool line, not the tool's name: the user's own message names
-    // list_files too, and so does the model's call once it streams, so a text
-    // match passes before any tool ran or fails on two matches.
-    const line = transcript(page).getByTestId('chat-activity').filter({ hasText: 'Listed /' })
-    await expect(line.first()).toBeVisible({ timeout: 20_000 })
     await expect(working(page)).toBeHidden({ timeout: 20_000 })
+    // A stored turn starts folded: its steps show under the one line above the
+    // answer. The tool line, not the tool's name: the user's own message names
+    // list_files too, and so does the model's call, so a text match passes
+    // before any tool ran or fails on two matches.
+    const fold = transcript(page).getByTestId('chat-activity').first()
+    await fold.getByRole('button', { expanded: false }).first().click()
+    await expect(fold.getByRole('button', { name: /^Listed \// }).first()).toBeVisible()
   })
 
   test('a file the model writes lands in Files, in the history, and Undo removes it', async ({ page }) => {

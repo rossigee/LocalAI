@@ -194,7 +194,7 @@ func (s *server) GenerateImage(ctx context.Context, in *pb.GenerateImageRequest)
 		s.llm.Lock()
 		defer s.llm.Unlock()
 	}
-	err := s.llm.GenerateImage(in)
+	err := s.llm.GenerateImage(ctx, in)
 	if err != nil {
 		return &pb.Result{Message: fmt.Sprintf("Error generating image: %s", err.Error()), Success: false}, err
 	}
@@ -456,9 +456,10 @@ func (s *server) AudioTranscription(ctx context.Context, in *pb.TranscriptReques
 		words := make([]*pb.TranscriptWord, 0, len(s.Words))
 		for _, w := range s.Words {
 			words = append(words, &pb.TranscriptWord{
-				Start: int64(w.Start),
-				End:   int64(w.End),
-				Text:  w.Text,
+				Start:      int64(w.Start),
+				End:        int64(w.End),
+				Text:       w.Text,
+				Confidence: w.Confidence,
 			})
 		}
 		tresult.Segments = append(tresult.Segments,

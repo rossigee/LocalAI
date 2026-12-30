@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/mudler/LocalAI/core/services/messaging"
 	"github.com/mudler/LocalAI/core/services/workerctl"
+	"github.com/mudler/LocalAI/pkg/downloader"
 	"github.com/mudler/LocalAI/pkg/system"
 )
 
@@ -129,11 +131,12 @@ var _ = Describe("Worker control verbs over NATS", func() {
 		s = newLifecycleTestSupervisor(sigCh)
 	})
 
-	It("subscribes exactly the eleven lifecycle subjects of the node", func() {
+	It("subscribes exactly the twelve lifecycle subjects of the node", func() {
 		Expect(registerLifecycleForTest(s, bus)).To(Succeed())
 		Expect(bus.subscribed()).To(ConsistOf(
 			messaging.SubjectNodeBackendInstall("n1"),
 			messaging.SubjectNodeBackendUpgrade("n1"),
+			messaging.SubjectNodeBackendPrevious("n1"),
 			messaging.SubjectNodeBackendStop("n1"),
 			messaging.SubjectNodeBackendDelete("n1"),
 			messaging.SubjectNodeBackendList("n1"),
@@ -157,6 +160,8 @@ var _ = Describe("Worker control verbs over NATS", func() {
 			`{"success":false,"error":"invalid request: unexpected end of JSON input"}`),
 		Entry("backend.upgrade", messaging.SubjectNodeBackendUpgrade,
 			`{"success":false,"error":"invalid request: unexpected end of JSON input"}`),
+		Entry("backend.previous", messaging.SubjectNodeBackendPrevious,
+			`{"success":false,"error":"invalid request: unexpected end of JSON input"}`),
 		Entry("backend.stop", messaging.SubjectNodeBackendStop,
 			`{"success":false,"error":"invalid request: decoding backend stop request: unexpected end of JSON input","reports_stopped_processes":true}`),
 		Entry("backend.delete", messaging.SubjectNodeBackendDelete,
@@ -175,7 +180,7 @@ var _ = Describe("Worker control verbs over NATS", func() {
 			replies := bus.deliver(subject("n1"), []byte(malformedBody))
 			Eventually(replies).Should(Receive(Equal(want)))
 		},
-		Entry("backend.list", messaging.SubjectNodeBackendList, `{"backends":null}`),
+		Entry("backend.list", messaging.SubjectNodeBackendList, `{"backends":null,"keeps_previous":true}`),
 		Entry("models.running", messaging.SubjectNodeModelsRunning, `{"models":[],"reports_operations":true}`),
 	)
 
@@ -313,9 +318,9 @@ var _ = Describe("Worker control verbs: install progress and malformed requests"
 	})
 
 	It("publishes upgrade progress on the per-op subject before replying", func() {
-		s.upgradeFn = func(_ workerctl.BackendUpgradeRequest, onDownload func(string, string, string, float64)) ([]string, error) {
+		s.upgradeFn = func(_ workerctl.BackendUpgradeRequest, onDownload func(string, string, string, float64)) (upgradeOutcome, error) {
 			emitTwo(onDownload)
-			return nil, nil
+			return upgradeOutcome{}, nil
 		}
 		body, err := json.Marshal(workerctl.BackendUpgradeRequest{Backend: "vllm", OpID: "op1"})
 		Expect(err).NotTo(HaveOccurred())
@@ -324,6 +329,22 @@ var _ = Describe("Worker control verbs: install progress and malformed requests"
 		Eventually(bus.deliver(messaging.SubjectNodeBackendUpgrade("n1"), body)).Should(Receive(&reply))
 		Expect(reply).To(ContainSubstring(`"success":true`))
 		expectTwoEvents(progressOn(messaging.SubjectNodeBackendInstallProgress("n1", "op1")))
+	})
+
+	It("answers a failed upgrade with the code of its step", func() {
+		s.upgradeFn = func(workerctl.BackendUpgradeRequest, func(string, string, string, float64)) (upgradeOutcome, error) {
+			return upgradeOutcome{}, fmt.Errorf("upgrading backend from gallery: %w", downloader.ErrIntegrity)
+		}
+		body, err := json.Marshal(workerctl.BackendUpgradeRequest{Backend: "vllm"})
+		Expect(err).NotTo(HaveOccurred())
+
+		var reply string
+		Eventually(bus.deliver(messaging.SubjectNodeBackendUpgrade("n1"), body)).Should(Receive(&reply))
+		var decoded workerctl.BackendUpgradeReply
+		Expect(json.Unmarshal([]byte(reply), &decoded)).To(Succeed())
+		Expect(decoded.Success).To(BeFalse())
+		Expect(decoded.Code).To(Equal("verify"))
+		Expect(decoded.RolledBack).To(BeFalse())
 	})
 
 	It("reports no progress for an install without an OpID", func() {

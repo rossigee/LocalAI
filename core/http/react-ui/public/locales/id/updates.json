@@ -1,6 +1,5 @@
 {
   "title": "Pembaruan",
-  "supporting": "Backend, backend pustaka, add-on, dan model galeri yang punya versi lebih baru.",
   "loading": "Memuat pembaruan",
   "adminOnly": {
     "title": "Pembaruan untuk administrator",
@@ -52,13 +51,6 @@
     "failed": "pemeriksaan gagal: {{error}}",
     "addonsUnreadable": "add-on tidak dapat dibaca"
   },
-  "auto": {
-    "backends": "Perbarui backend otomatis:",
-    "addons": "Perbarui add-on otomatis:",
-    "on": "aktif",
-    "off": "nonaktif",
-    "settings": "Pengaturan"
-  },
   "disabled": {
     "title": "Pembaruan backend dimatikan di server ini.",
     "body": "Backend di bawah ditampilkan, tetapi tidak ada yang dapat memperbaruinya di sini. Konfigurasi server mematikan pemasangan backend."
@@ -79,21 +71,14 @@
     "all": "Semua",
     "ready": "Siap",
     "needs-you": "Butuh Anda",
-    "updating": "Berjalan",
     "current": "Terbaru",
     "none": "Tidak ada yang cocok dengan saringan ini."
   },
   "group": {
-    "needs": "Butuh Anda",
-    "updating": "Berjalan",
-    "ready": "Siap diperbarui",
     "current_one": "{{count}} terbaru",
     "current_other": "{{count}} terbaru",
-    "selectAll": "Pilih semua yang siap",
-    "selectNone": "Jangan pilih apa pun",
     "show": "Tampilkan",
-    "hide": "Sembunyikan",
-    "other": "Model lain"
+    "hide": "Sembunyikan"
   },
   "row": {
     "tag": {
@@ -116,7 +101,6 @@
     "drift_one": "{{count}} berbeda",
     "drift_other": "{{count}} berbeda",
     "old": "dari pemeriksaan sebelumnya",
-    "select": "Pilih {{name}}",
     "update": "Perbarui",
     "updateNamed": "Perbarui {{name}}",
     "check": "Periksa",
@@ -143,19 +127,18 @@
     "updatingPhase": "Memperbarui: {{phase}}",
     "updatingPlain": "Memperbarui",
     "queued": "Dalam antrean, menunggu slot kosong",
-    "addonConfirm": "Perlu konfirmasi Anda di peramban ini",
     "nodesAction": "Node",
     "nodesNamed": "Tampilkan node {{name}}",
-    "needsConfirm": "{{name}} berjalan di node dan perlu konfirmasi Anda lebih dulu. Gunakan Perbarui pada barisnya."
+    "heldBack": "Ditahan: rilis ini tidak berjalan. Pembaruan otomatis melewatinya sampai ada rilis baru. Perbarui di sini untuk mencoba lagi.",
+    "onHold": "Ditahan setelah pengembalian: pembaruan otomatis melewatinya.",
+    "releaseFailed": "Penahanan tidak dilepas: {{message}}"
   },
   "bulk": {
     "start": "Perbarui {{count}} yang siap",
     "running": "Memperbarui {{current}} dari {{total}}",
     "summary": "{{done}} diperbarui, {{failed}} gagal, {{skipped}} dilewati",
-    "details": "Detail",
-    "cancelAll": "Batalkan semua",
     "retryFailed": "Coba lagi yang gagal ({{count}})",
-    "dismiss": "Tutup"
+    "review": "Tinjau pembaruan"
   },
   "check": {
     "result_one": "Pemeriksaan selesai: {{count}} pembaruan.",
@@ -164,10 +147,6 @@
     "failedSources_other": "{{count}} sumber gagal.",
     "throttled": "Sebuah pemeriksaan berjalan beberapa saat lalu. Ini hasilnya."
   },
-  "live": {
-    "updated": "{{name}} telah diperbarui.",
-    "failed": "{{name}} tidak diperbarui."
-  },
   "empty": {
     "title": "Belum ada yang perlu diperbarui",
     "body": "Pasang backend atau add-on dan pembaruannya muncul di sini.",
@@ -175,26 +154,7 @@
     "addons": "Buka Aplikasi"
   },
   "dialog": {
-    "title": "Perbarui yang siap",
-    "intro": "Pilih apa yang diperbarui. Masing-masing diperbarui sendiri, satu per satu, dan dianggap selesai hanya jika pemeriksaan baru tidak lagi mencantumkannya. Satu kegagalan tidak menghentikan yang lain.",
-    "selection": "Pilih apa yang diperbarui",
-    "selectAll": "Pilih semua",
-    "selectNone": "Jangan pilih apa pun",
-    "item": "Perbarui {{name}}",
-    "versions": "{{from}} ke {{to}}",
-    "blocked": "Tidak dapat dimulai",
-    "start": "Perbarui yang dipilih",
-    "starting": "Memperbarui...",
-    "retry": "Coba lagi yang gagal ({{count}})",
-    "again": "Pilihan baru",
-    "close": "Tutup",
-    "closeRunning": "Tutup (tetap berjalan)",
-    "runningNote": "Menutup jendela ini tidak menghentikan pembaruan.",
-    "progress": "Memperbarui {{current}} dari {{total}}",
-    "summary": "{{done}} diperbarui, {{failed}} gagal, {{skipped}} dilewati",
-    "empty": "Tidak ada yang perlu diperbarui.",
-    "selectedCount_one": "{{count}} dipilih",
-    "selectedCount_other": "{{count}} dipilih"
+    "close": "Tutup"
   },
   "item": {
     "queued": "Mengantre",
@@ -208,7 +168,7 @@
     "reload": "Coba lagi",
     "noneTitle": "{{name}} tidak punya node untuk diperbarui",
     "noneBody": "Tidak ada pembaruan untuk backend ini di node mana pun. Mungkin sudah terbaru di semua node, atau baru saja diperbarui.",
-    "back": "Kembali ke Pembaruan",
+    "back": "Kembali ke Perubahan",
     "supporting_one": "Versi {{version}} tersedia. {{nodes}} memasangnya, dan {{count}} di antaranya perlu pembaruan.",
     "supporting_other": "Versi {{version}} tersedia. {{nodes}} memasangnya, dan {{count}} di antaranya perlu pembaruan.",
     "supportingDrift_one": "Node tidak semuanya memakai build yang sama. {{count}} dari {{nodes}} berbeda dari klaster.",
@@ -329,7 +289,10 @@
       "releaseNamed": "Lepas penahanan {{name}}",
       "more": "Tindakan lain untuk {{name}}",
       "adopt": "Adopsi",
-      "adoptNamed": "Adopsi {{name}}"
+      "adoptNamed": "Adopsi {{name}}",
+      "retryAdopt": "Coba adopsi lagi",
+      "retryAdoptNamed": "Coba adopsi {{name}} lagi",
+      "choose": "Pilih galeri dan entri"
     },
     "dialog": {
       "title": "Perbarui {{name}}?",
@@ -396,8 +359,8 @@
     "card": {
       "title": "Pembaruan",
       "current": "Terbaru",
-      "open": "Buka Pembaruan",
-      "holdHint": "Jangan tawarkan pembaruan untuk model ini sampai Anda mematikan ini."
+      "open": "Buka Perubahan",
+      "holdHint": "Pembaruan massal melewati model ini sampai Anda mematikan ini atau memperbaruinya sendiri."
     },
     "adopt": {
       "title": "Adopsi {{name}}",
@@ -405,7 +368,155 @@
       "legend": "Entri galeri",
       "gallery": "Galeri {{gallery}}",
       "after": "LocalAI mencatat entri itu dan memeriksa pembaruannya. Konfigurasi Anda tidak berubah.",
-      "failed": "Tidak dapat mengadopsi: {{message}}"
+      "failed": "Tidak dapat mengadopsi: {{message}}",
+      "introNone": "Sebutkan galeri dan entri asal model ini.",
+      "galleryLabel": "Galeri",
+      "galleryAny": "Galeri mana pun",
+      "search": "Cari entri",
+      "match": "cocok dengan model ini",
+      "loading": "Memuat entri...",
+      "none": "Tidak ada entri di galeri ini. Coba pencarian lain atau ketik galeri@entri di bawah.",
+      "pickGallery": "Pilih galeri untuk melihat entrinya, atau ketik galeri@entri di bawah.",
+      "freeLabel": "Atau ketik galeri@entri",
+      "freePlaceholder": "galeri@entri",
+      "needsInput": "Perlu pilihan Anda: {{message}}",
+      "rowFailed": "Tidak dapat diadopsi: {{message}}"
+    },
+    "bulk": {
+      "title": "Model tanpa galeri tercatat",
+      "count": "{{count}} model tidak punya asal galeri yang tercatat.",
+      "adoptAll": "Adopsi semua ({{count}})",
+      "dismissAll": "Abaikan semua",
+      "summary": "{{adopted}} diadopsi, {{input}} perlu pilihan Anda, {{failed}} gagal.",
+      "leftInput": "{{name}} perlu galeri dan entri: {{message}}",
+      "leftFailed": "{{name}} gagal: {{message}}",
+      "retry": "Coba lagi {{count}} yang tersisa",
+      "done": "Adopsi semua: {{adopted}} diadopsi, {{input}} perlu pilihan Anda, {{failed}} gagal."
+    },
+    "dismiss": {
+      "action": "Abaikan (jangan lacak)",
+      "done": "{{count}} model tidak dilacak lagi.",
+      "restored": "{{count}} model dilacak kembali.",
+      "failed": "Tidak dapat mengubah yang dilacak: {{message}}",
+      "restore": "Pulihkan",
+      "restoreNamed": "Pulihkan {{name}}",
+      "restoreAll": "Pulihkan semua",
+      "group": "Tidak dilacak: {{count}}",
+      "chip": "Tidak dilacak"
     }
+  },
+  "review": {
+    "title_one": "Tinjau {{count}} pembaruan",
+    "title_other": "Tinjau {{count}} pembaruan",
+    "loadingTitle": "Tinjau pembaruan",
+    "intro": "Tidak ada yang berubah sampai Anda memulai.",
+    "loading": "Membaca rencana",
+    "loadError": "Rencana pembaruan tidak dapat dibaca.",
+    "selectAll": "Pilih semua",
+    "selectNone": "Batalkan semua pilihan",
+    "selected_one": "{{count}} dari {{total}} dipilih",
+    "selected_other": "{{count}} dari {{total}} dipilih",
+    "order": "Backend lebih dulu, lalu model, lalu add-on satu per satu. Setiap pembaruan mempertahankan versi sebelumnya sampai versi baru berjalan. Setelah dimulai, Anda dapat menutup jendela ini dan meninggalkan halaman.",
+    "group": {
+      "backends": "Backend ({{count}})",
+      "addons": "Add-on ({{count}})",
+      "models": "Model ({{count}})"
+    },
+    "item": "Perbarui {{name}}",
+    "backsUp": "Mencadangkan data Anda",
+    "modelNote": "Tidak dipilih secara bawaan: pembaruan model memuat ulang model itu. File lama tetap ada sampai Anda mengonfirmasi.",
+    "blocked": "Tidak dapat dimulai: {{reason}}",
+    "empty": "Tidak ada yang perlu diperbarui.",
+    "start_one": "Perbarui {{count}} item",
+    "start_other": "Perbarui {{count}} item",
+    "startOne": "Perbarui",
+    "cancel": "Batal",
+    "singleTitle": "Perbarui {{name}}?",
+    "singleLoading": "Perbarui",
+    "holdRollback": "Ini ditahan karena telah dikembalikan ke versi sebelumnya. Memperbaruinya sekarang mengakhiri penahanan.",
+    "holdPerson": "Anda menahannya di versi ini. Memperbaruinya sekarang mengakhiri penahanan.",
+    "singleNote": "Versi lama tetap ada sampai versi baru berjalan.",
+    "risk": {
+      "stopsModels_one": "Menghentikan {{count}} model yang dimuat selama peralihan",
+      "stopsModels_other": "Menghentikan {{count}} model yang dimuat selama peralihan",
+      "stopsModelsNodes_one": "Menghentikan {{count}} model yang dimuat di {{nodes}} node selama peralihan",
+      "stopsModelsNodes_other": "Menghentikan {{count}} model yang dimuat di {{nodes}} node selama peralihan",
+      "migratesData": "Data Anda dimigrasikan. Cadangan yang terverifikasi dibuat lebih dulu.",
+      "editedKeys_one": "Anda mengubah {{count}} pengaturan model ini. Gunakan {{action}} di barisnya untuk memilih yang dipertahankan.",
+      "editedKeys_other": "Anda mengubah {{count}} pengaturan model ini. Gunakan {{action}} di barisnya untuk memilih yang dipertahankan.",
+      "held": "Versi ini menunggu persetujuan Anda.",
+      "cluster_one": "Diperbarui di {{count}} node",
+      "cluster_other": "Diperbarui di {{count}} node",
+      "drift_one": "{{count}} node menjalankan build yang berbeda saat ini. Pembaruan membawa setiap node ke build yang baru.",
+      "drift_other": "{{count}} node menjalankan build yang berbeda saat ini. Pembaruan membawa setiap node ke build yang baru.",
+      "configOnly": "Hanya mengubah pengaturan model. Tidak ada yang diunduh."
+    },
+    "follow": "Tampilkan rangkaian"
+  },
+  "run": {
+    "title_one": "Memperbarui {{count}} item",
+    "title_other": "Memperbarui {{count}} item",
+    "count": {
+      "updated_one": "{{count}} diperbarui",
+      "updated_other": "{{count}} diperbarui",
+      "running_one": "{{count}} berjalan",
+      "running_other": "{{count}} berjalan",
+      "waiting_one": "{{count}} menunggu",
+      "waiting_other": "{{count}} menunggu",
+      "attention_one": "{{count}} perlu perhatian",
+      "attention_other": "{{count}} perlu perhatian"
+    },
+    "started": "Dimulai {{when}}",
+    "result": {
+      "attention_one": "{{updated}} diperbarui, {{count}} perlu perhatian",
+      "attention_other": "{{updated}} diperbarui, {{count}} perlu perhatian",
+      "done_one": "{{count}} diperbarui",
+      "done_other": "{{count}} diperbarui",
+      "cancelled_one": "Rangkaian dibatalkan, {{count}} diperbarui",
+      "cancelled_other": "Rangkaian dibatalkan, {{count}} diperbarui"
+    },
+    "progress": "Kemajuan rangkaian pembaruan",
+    "cancelRemaining": "Batalkan sisanya",
+    "retryFailed": "Coba lagi yang gagal",
+    "actionFailed": "Permintaan gagal: {{message}}",
+    "phase": {
+      "queued": "Dalam antrean",
+      "running": "Memperbarui",
+      "updated": "Diperbarui",
+      "failed": "Gagal",
+      "rolled_back": "Dikembalikan",
+      "cancelled": "Dibatalkan",
+      "skipped": "Dilewati",
+      "unconfirmed": "Belum dikonfirmasi"
+    },
+    "queued": {
+      "afterBackends": "Menunggu backend.",
+      "oneAddon": "Add-on diperbarui satu per satu.",
+      "waitingFor": "Menunggu {{name}}.",
+      "plain": "Menunggu untuk dimulai.",
+      "afterModels": "Menunggu model.",
+      "backendLimit": "Menunggu slot backend yang kosong.",
+      "sameBackend": "Menunggu operasi lain pada backend ini.",
+      "oneModel": "Model diperbarui satu per satu."
+    },
+    "detail": {
+      "updating": "Memperbarui",
+      "node": "Node {{index}} dari {{count}}: {{message}}",
+      "failed": "{{reason}}. {{name}} masih di {{version}} dan data Anda tidak berubah.",
+      "rolledBack": "Versi baru tidak berjalan: {{reason}}. {{name}} masih di {{version}} dan data Anda tidak berubah.",
+      "unconfirmed": "Tidak dapat dikonfirmasi. Periksa lagi versi {{name}}.",
+      "cancelled": "Dibatalkan. {{name}} masih di {{version}}.",
+      "skipped": "Dilewati.",
+      "skippedWhy": "Dilewati: {{reason}}.",
+      "checking": "Memeriksa apakah pembaruan sudah diterapkan."
+    },
+    "details": {
+      "toggle": "Detail",
+      "code": "Kode: {{code}}",
+      "node": "{{name}}: {{phase}}",
+      "none": "Server tidak memberikan detail lain."
+    },
+    "busy": "Rangkaian pembaruan sedang berjalan.",
+    "unavailable": "Rangkaian pembaruan tidak tersedia di server ini."
   }
 }

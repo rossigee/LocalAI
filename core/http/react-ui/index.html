@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <title>LocalAI</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
@@ -15,8 +15,13 @@
       try {
         var t = localStorage.getItem('localai.theme') || localStorage.getItem('localai-theme')
         document.documentElement.setAttribute('data-theme', t === 'light' ? 'light' : 'dark')
+        // The palette the same way (the ids of utils/palette.js).
+        var p = localStorage.getItem('localai.palette')
+        var palettes = ['localai', 'graphite', 'paper', 'black', 'high-contrast', 'terminal', 'dusk', 'neon', 'nord', 'dracula', 'solarized']
+        document.documentElement.setAttribute('data-palette', palettes.indexOf(p) < 0 ? 'localai' : p)
       } catch (e) {
         document.documentElement.setAttribute('data-theme', 'dark')
+        document.documentElement.setAttribute('data-palette', 'localai')
       }
     </script>
   </head>

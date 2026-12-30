@@ -42,11 +42,17 @@ const TRIGGERS = {
     { id: 't1', name: 'Morning copy review', kind: 'schedule', agent_id: 'ap1', agent_name: 'Copy editor', schedule: 'daily 08:00', enabled: true, proposed: false, next: new Date(NOW + DAY).toISOString() },
     { id: 't2', name: 'Check new images', kind: 'file', agent_id: 'ap2', agent_name: 'Asset checker', folder: '/Projects/launch-site/files/incoming', enabled: true, proposed: false },
     { id: 't3', name: 'Weekly open questions', kind: 'schedule', agent_id: 'ap3', agent_name: 'Client questions', schedule: 'weekly fri 16:30', enabled: false, proposed: false },
+    { id: 't6', name: 'Build failed hook', kind: 'event', agent_id: 'ap1', agent_name: 'Copy editor', enabled: true, proposed: false },
   ],
   p3: [
     { id: 't4', name: 'Transcript cleanup', kind: 'schedule', agent_id: 'ap4', agent_name: 'Podcast notes', schedule: 'daily 09:00', enabled: true, proposed: false, next: new Date(NOW + DAY).toISOString() },
     { id: 't5', name: 'Old reminder', kind: 'schedule', agent_id: 'ap4', agent_name: 'Podcast notes', schedule: 'daily 10:00', enabled: false, proposed: false },
   ],
+}
+
+// The automations with steps of a project, in the answer of its triggers route.
+const WORKFLOWS = {
+  p1: [{ id: 'w7', name: 'Launch checklist', trigger_id: 't6', enabled: true }, { id: 'w8', name: 'Copy audit', enabled: false }],
 }
 
 const LOOPS = {
@@ -68,7 +74,9 @@ export async function installProjectLinks(page, { kinds = KINDS } = {}) {
       const hold = s.links.delay[name]?.[id]
       if (hold) await new Promise((resolve) => setTimeout(resolve, hold))
       if (s.links.fail.has(name)) return route.fulfill({ status: 500, json: { error: { message: 'database is locked' } } })
-      return route.fulfill({ json: { [name]: structuredClone(data[name][id] || []) } })
+      const json = { [name]: structuredClone(data[name][id] || []) }
+      if (name === 'triggers') json.workflows = structuredClone(WORKFLOWS[id] || [])
+      return route.fulfill({ json })
     })
   }
   await page.route(/\/api\/chats\/connectors\/kinds(\?.*)?$/, (route) => {

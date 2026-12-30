@@ -13,13 +13,14 @@ type EventKind string
 
 // Event kinds. Every turn ends with KindCheckpoint then KindTurnEnd.
 const (
-	KindTurnStart  EventKind = "turn_start"
-	KindText       EventKind = "text"
-	KindToolStart  EventKind = "tool_start"
-	KindToolEnd    EventKind = "tool_end"
-	KindCheckpoint EventKind = "checkpoint"
-	KindTurnEnd    EventKind = "turn_end"
-	KindError      EventKind = "error"
+	KindTurnStart    EventKind = "turn_start"
+	KindText         EventKind = "text"
+	KindToolStart    EventKind = "tool_start"
+	KindToolProgress EventKind = "tool_progress"
+	KindToolEnd      EventKind = "tool_end"
+	KindCheckpoint   EventKind = "checkpoint"
+	KindTurnEnd      EventKind = "turn_end"
+	KindError        EventKind = "error"
 	// KindReasoning carries a delta of the model's reasoning. It is for
 	// display only and has its own bound (see Events).
 	KindReasoning EventKind = "reasoning"
@@ -36,10 +37,18 @@ const (
 	// KindUsage reports what one model request used: Event.Usage holds the
 	// size of the context the request sent, the context limit, and the
 	// generation speed. The interface draws the context meter from it.
-	KindUsage EventKind = "usage"
+	KindUsage             EventKind = "usage"
+	KindInferenceStarted  EventKind = "inference_started"
+	KindInferenceRouted   EventKind = "inference_routed"
+	KindInferenceFinished EventKind = "inference_finished"
 	// KindSubAgentStarted says that a sub-agent run began. Event.IDs holds its
 	// conversation id and Text its title.
 	KindSubAgentStarted EventKind = "sub_agent_started"
+	// KindHandover says that the handover job of a sub-agent changed: it asked
+	// a person for something, it was answered or it goes on. Event.IDs holds
+	// the conversation id of the sub-agent and Text the name of its agent. Its
+	// start and end are KindSubAgentStarted and KindSubAgentDone.
+	KindHandover EventKind = "handover"
 	// KindTriggerProposed says that the chat proposed a trigger, which waits
 	// for the person to confirm, edit or dismiss it. Event.IDs holds the
 	// proposal id and Text the trigger's name.
@@ -72,6 +81,9 @@ const (
 	// transcript has a new marker and the next turn starts fresh. Read the
 	// transcript again.
 	KindCleared EventKind = "cleared"
+	// KindPosted says that an add-on posted a message into the chat, or that
+	// one of its actions was answered: read the transcript again.
+	KindPosted EventKind = "posted"
 	// KindGoal says that the chat's goal changed: it was set, replaced,
 	// cleared, paused, resumed, reached or blocked, or it counted a turn.
 	// Text is the state ("" when cleared). Read the chat again.
@@ -79,6 +91,10 @@ const (
 	// KindDock says that the chat's dock changed: a page was opened in it,
 	// here, in another tab or by the assistant. Read the chat again.
 	KindDock EventKind = "dock"
+	// KindPending says that the waiting messages changed other than by a
+	// delivery: one is held for an edit, was edited or was removed. Read the
+	// chat again.
+	KindPending EventKind = "pending"
 	// KindResync says that the stream cannot give what the client missed: the
 	// resume point is too old, of another run, or not known to this server.
 	// Read the transcript again. ID is the newest event the server knows of in
@@ -88,6 +104,12 @@ const (
 
 // Event is one thing that happened in a chat.
 type Event struct {
+	// To is where a turn of a connector chat answers; every event of the turn
+	// carries it.
+	To *Destination `json:"to,omitempty"`
+	// Outcome is how a turn of a connector chat ended (turn_end only): the
+	// status of the chat already belongs to the next turn when one started.
+	Outcome string `json:",omitempty"`
 	// ID names the event inside its run ("<run>.<n>", n from 1). The turn's
 	// owner sets it before the event reaches the bus, so every frontend sends
 	// the same id. Events that do not come from the turn have none.
@@ -95,9 +117,9 @@ type Event struct {
 	Kind   EventKind
 	Turn   int
 	Text   string       // text, reasoning: a delta; error: a fixed reason
-	Tool   *ToolEvent   // tool_start, tool_end
+	Tool   *ToolEvent   // tool_start, tool_progress, tool_end
 	Change *ChangeEvent // checkpoint
-	IDs    []string     // pending_delivered: the ids of the messages
+	IDs    []string     // tool events: the upstream call ID; pending_delivered: the message IDs
 	// Fatal marks the error that ended the turn (error only). Other errors, such
 	// as a failed save or a recovered tool panic, leave the turn to finish.
 	Fatal bool
@@ -115,7 +137,13 @@ type Event struct {
 	// and after a compaction (compacted only).
 	Before, After int
 	// Steps is the step limit that the turn reached (paused only).
-	Steps int `json:",omitempty"`
+	Steps  int    `json:",omitempty"`
+	RunID  string `json:",omitempty"`
+	CallID string `json:",omitempty"`
+	Node   string `json:",omitempty"`
+	// NodeName is the registry name of Node, when the server could resolve it.
+	NodeName string `json:",omitempty"`
+	Success  *bool  `json:",omitempty"`
 	// Usage is set on KindUsage.
 	Usage *UsageEvent `json:",omitempty"`
 }
@@ -132,18 +160,42 @@ type UsageEvent struct {
 	// Model is the model the request used.
 	Model string
 	// Node is the worker that served the request, when the server exposes it.
-	Node string
+	// NodeName is its registry name, when the server could resolve it.
+	Node, NodeName string
 	// PromptMillis is the backend's prompt processing time, or 0 when it is
 	// not known.
 	PromptMillis float64
 }
 
+// ToolProgress is a short display message from one running tool invocation.
+// A nil Percent means the backend cannot measure progress, not zero percent.
+type ToolProgress struct {
+	Message string
+	Percent *int `json:",omitempty"`
+}
+
+// NewToolProgress snapshots the message for one call. Nil clears the indicator
+// without ending the call.
+func NewToolProgress(callID string, progress *ToolProgress) Event {
+	t := &ToolEvent{}
+	if progress != nil {
+		t.Progress = &ToolProgress{Message: CapText(progress.Message, maxSummary)}
+		if progress.Percent != nil {
+			if n := *progress.Percent; n >= 0 && n <= 100 {
+				t.Progress.Percent = &n
+			}
+		}
+	}
+	return Event{Kind: KindToolProgress, IDs: []string{callID}, Tool: t}
+}
+
 // ToolEvent describes one tool call.
 type ToolEvent struct {
-	Name    string // bash, read, write, edit, glob, grep
-	Summary string // at most 200 bytes: the command line or the path
-	OK      bool   // tool_end only
-	Output  string // tool_end only, at most 2 KiB
+	Progress *ToolProgress `json:",omitempty"` // tool_progress only; nil clears
+	Name     string        // bash, read, write, edit, glob, grep
+	Summary  string        // at most 200 bytes: the command line or the path
+	OK       bool          // tool_end only
+	Output   string        // tool_end only, at most 2 KiB
 	// Seq is the sequence number of the transcript entry of this call, on
 	// tool_end. It is 0 when the entry could not be stored. The interface
 	// uses it to read that one entry and to keep the same element for the

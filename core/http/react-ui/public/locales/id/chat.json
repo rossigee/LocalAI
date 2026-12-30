@@ -10,7 +10,7 @@
     "toolCalls_other": "{{count}} panggilan alat"
   },
   "header": {
-    "manageModeTooltip": "Obrolan ini dapat menginstal model, mengedit konfigurasi, dan mengelola backend dengan berbicara melalui LocalAI.",
+    "manageModeTooltip": "Obrolan ini dapat menginstal model, mengedit konfigurasi, dan mengelola backend dengan berbicara melalui {{appName}}.",
     "modelInfo": "Info model",
     "chatSettings": "Pengaturan Obrolan",
     "modelInfoTitle": "Info model: {{model}}",
@@ -35,7 +35,7 @@
     "title": "Pengaturan Obrolan",
     "manageMode": "Mode Manajemen",
     "serverKept": "Server menyimpan obrolan ini. Model dan agennya ditetapkan saat dimulai.",
-    "manageModeOn": "Obrolan ini memiliki alat pengelolaan LocalAI. Gunakan /assistant untuk memulai yang lain.",
+    "manageModeOn": "Obrolan ini memiliki alat pengelolaan {{appName}}. Gunakan /assistant untuk memulai yang lain.",
     "agent": "Agen",
     "agentHelp": "Obrolan ini memakai agen {{name}}: instruksinya dan hanya alat yang diizinkannya.",
     "editAgent": "Ubah agen",
@@ -61,10 +61,32 @@
       "topK": "Memilih dari sebanyak ini kata paling mungkin. Bilangan bulat, 0 atau lebih.",
       "contextSize": "Dari 512 sampai 4194304 token.",
       "effort": "Berlaku langsung, mulai giliran berikutnya."
-    }
+    },
+    "answers": "Jawaban",
+    "answersHelp": "Berlaku mulai giliran berikutnya. Kolom kosong menggunakan nilai bawaan model.",
+    "reasoningEffort": "Upaya penalaran",
+    "effort": {
+      "default": "Bawaan",
+      "none": "Tidak ada",
+      "minimal": "Minimal",
+      "low": "Rendah",
+      "medium": "Sedang",
+      "high": "Tinggi"
+    },
+    "invalid": {
+      "temperature": "Gunakan angka 0 sampai 2.",
+      "topP": "Gunakan angka di atas 0 dan paling banyak 1.",
+      "topK": "Gunakan bilangan bulat, 0 atau lebih.",
+      "contextSize": "Gunakan bilangan bulat 512 sampai 4194304.",
+      "effort": "Pilih salah satu nilai yang tercantum."
+    },
+    "save": "Simpan pengaturan",
+    "saving": "Menyimpan...",
+    "saved": "Tersimpan. Giliran berikutnya menggunakan pengaturan ini.",
+    "saveFailed": "Pengaturan tidak dapat disimpan."
   },
   "empty": {
-    "manageTitle": "Kelola LocalAI dengan obrolan",
+    "manageTitle": "Kelola {{appName}} dengan obrolan",
     "manageText": "Izinkan untuk menginstal model, mengganti backend, mengedit konfigurasi, atau memeriksa status. Asisten akan merangkum tindakan dan menunggu konfirmasi Anda sebelum mengubah apa pun.",
     "startTitle": "Mulai percakapan",
     "readyText": "Siap untuk mengobrol dengan {{model}}",
@@ -100,7 +122,11 @@
     "jumpToLatest": "Lompat ke terbaru",
     "reuse": "Ubah dan kirim lagi",
     "editMessage": "Edit pesan",
-    "branch": "Cabangkan dari sini"
+    "editResend": "Kirim ulang",
+    "branch": "Cabangkan dari sini",
+    "editHelp": "Mengirim edit akan menghapus semua yang ada setelah pesan ini dan menjalankan chat kembali.",
+    "editSend": "Kirim edit",
+    "editCancel": "Batal"
   },
   "streaming": {
     "transferring": "Mentransfer model...",
@@ -114,7 +140,8 @@
     "placeholderModel": "Pesan {{model}}...",
     "placeholderNoModel": "Instal model untuk memulai obrolan",
     "selectModelFirst": "Pilih model dahulu",
-    "placeholderPick": "Pilih model untuk memulai"
+    "placeholderPick": "Pilih model untuk memulai",
+    "agentPaused": "{{name}} dijeda dan tidak menerima pesan baru."
   },
   "deleteAllDialog": {
     "title": "Hapus Semua Obrolan",
@@ -127,7 +154,14 @@
     "copyFailed": "Gagal menyalin ke papan klip",
     "newChatForModel": "Obrolan mempertahankan modelnya. Obrolan baru dimulai dengan {{model}}.",
     "chatCopied": "Obrolan disalin ke papan klip",
-    "windowSet": "Jendela konteks {{model}} sekarang {{window}} token."
+    "windowSet": "Jendela konteks {{model}} sekarang {{window}} token.",
+    "branched": "Dipelintir menjadi chat baru.",
+    "notAChat": "Berkas ini bukan ekspor chat.",
+    "imported": "Mengimpor \"{{title}}\".",
+    "importFailed": "Chat tidak dapat diimpor: {{message}}",
+    "modelChanged": "Giliran berikutnya menggunakan {{model}}.",
+    "focusModeAutoCollapsed": "Mode fokus menciutkan sidebar.",
+    "dontShowAgain": "Jangan tampilkan lagi"
   },
   "menu": {
     "trigger": "Obrolan",
@@ -148,6 +182,7 @@
       "connector": "Dari konektor",
       "job": "Dimulai oleh job",
       "page": "Dimulai oleh halaman",
+      "addon": "Dimulai oleh add-on",
       "other": "Dimulai oleh hal lain"
     },
     "originBadge": {
@@ -155,6 +190,7 @@
       "connector": "Konektor",
       "job": "Job",
       "page": "Halaman",
+      "addon": "Add-on",
       "other": "Otomatis"
     },
     "copyChat": "Salin obrolan",
@@ -202,7 +238,8 @@
         "trigger": "Pemicu",
         "connector": "Aplikasi pesan",
         "job": "Job",
-        "page": "Halaman"
+        "page": "Halaman",
+        "addon": "Add-on"
       },
       "when": "Kapan",
       "anyTime": "Kapan saja",
@@ -217,12 +254,15 @@
       "to": "Sampai",
       "reset": "Atur ulang filter"
     },
-    "clearShown": "Kosongkan yang ditampilkan"
+    "clearShown": "Kosongkan yang ditampilkan",
+    "exportJson": "Ekspor sebagai JSON",
+    "importChat": "Impor chat"
   },
   "message": {
     "you": "Anda",
     "loopRun": "Perulangan, jalan ke-{{run}}",
-    "assistant": "Asisten"
+    "assistant": "Asisten",
+    "wake": "Penantian berakhir"
   },
   "tools": {
     "label": "Alat",
@@ -267,12 +307,17 @@
       "shared": "Bersama",
       "folder": "Ruang kerja",
       "addon": "{{name}}",
-      "addonFrom": "dari {{name}}"
+      "addonFrom": "dari {{name}}",
+      "plugin": "Plugin"
     },
     "replacedBy": "Digantikan oleh {{name}}",
     "fallback_one": "{{skills}} bawaan dipakai: skill milik add-on {{name}} mati atau tidak berjalan di sini.",
     "fallback_other": "{{skills}} bawaan dipakai: skill milik add-on {{name}} mati atau tidak berjalan di sini.",
-    "fromProject": "Dari proyek"
+    "fromProject": "Dari proyek",
+    "pluginGroup": "Plugin: {{name}}",
+    "pluginSwitch": "Gunakan {{name}} di chat ini",
+    "pluginOff": "Nonaktif di chat ini. Skill, perintah, dan konektornya tidak berjalan di sini.",
+    "pluginNoSkills": "Plugin ini menambahkan perintah atau konektor, bukan skill."
   },
   "agent": {
     "label": "Agen",
@@ -283,7 +328,7 @@
     "fixed": "Agen obrolan ini"
   },
   "assistant": {
-    "chatTitle": "Asisten LocalAI"
+    "chatTitle": "Asisten {{appName}}"
   },
   "slash": {
     "delete": {
@@ -291,7 +336,7 @@
       "desc": "Hapus percakapan ini"
     },
     "assistant": {
-      "desc": "Mulai obrolan yang bisa mengelola LocalAI",
+      "desc": "Mulai obrolan yang bisa mengelola {{appName}}",
       "label": "Mode kelola"
     },
     "settings": {
@@ -304,7 +349,8 @@
       "help": "Bantuan",
       "chat": "Obrolan",
       "view": "Lihat",
-      "yours": "Milik Anda"
+      "yours": "Milik Anda",
+      "plugins": "Plugin"
     },
     "models": {
       "label": "Model",
@@ -359,7 +405,9 @@
       "shared": "bersama",
       "yours": "milik Anda",
       "prompt": "prompt",
-      "tool": "alat"
+      "tool": "alat",
+      "plugin": "plugin",
+      "command": "perintah"
     },
     "collides": "hanya dengan /skill",
     "errors": {
@@ -455,6 +503,7 @@
       "write": "Menyimpan",
       "create": "Membuat",
       "change": "Mengubah",
+      "proposed": "Diusulkan",
       "move": "Memindahkan",
       "delete": "Menghapus",
       "search": "Mencari",
@@ -477,6 +526,7 @@
     "minutes": "{{min}} mnt {{sec}} dtk",
     "tool": "Alat",
     "input": "Masukan",
+    "confirmed": "dikonfirmasi",
     "showLess": "Tampilkan lebih sedikit",
     "running": "Berjalan",
     "failed": "Gagal",
@@ -506,7 +556,15 @@
     "alsoSavedWorking_other": "Juga menyimpan {{count}} file kerja",
     "savedWorking_one": "Menyimpan {{count}} file kerja",
     "savedWorking_other": "Menyimpan {{count}} file kerja",
-    "workingTitle": "File kerja (skrip, log, atau draf): buka {{path}}"
+    "workingTitle": "File kerja (skrip, log, atau draf): buka {{path}}",
+    "group": {
+      "used_one": "Memakai {{count}} alat",
+      "used_other": "Memakai {{count}} alat",
+      "calls_one": "{{count}} panggilan",
+      "calls_other": "{{count}} panggilan",
+      "failed_one": "{{count}} gagal",
+      "failed_other": "{{count}} gagal"
+    }
   },
   "error": {
     "title": "Balasan gagal",
@@ -521,6 +579,8 @@
       "model_cooldown_anon": "Model gagal dimulai beberapa saat lalu dan sedang beristirahat.",
       "model_load_failed": "Model \"{{model}}\" tidak dapat dimulai.",
       "model_load_failed_anon": "Model tidak dapat dimulai.",
+      "model_loading": "Model \"{{model}}\" masih dimuat.",
+      "model_loading_anon": "Model masih dimuat.",
       "model_not_found": "Model \"{{model}}\" tidak ditemukan.",
       "model_not_found_anon": "Model tidak ditemukan.",
       "upstream_key": "Upstream menolak kunci.",
@@ -538,6 +598,7 @@
       "model_backend_missing_admin": "Pilih model lain, atau pasang backend dari halaman Backend.",
       "model_cooldown": "Coba lagi dalam {{seconds}} detik.",
       "model_load_failed": "Periksa konfigurasi model dan backend-nya, lalu coba lagi.",
+      "model_loading": "Model yang besar bisa memerlukan waktu bermenit-menit untuk dimuat. Coba lagi dalam beberapa menit.",
       "model_not_found": "Pilih model lain, atau pasang model ini dari halaman Model.",
       "upstream_key": "Periksa kunci API di pengaturan model.",
       "upstream_path": "Alamat upstream harus berupa endpoint lengkap, misalnya .../v1/chat/completions.",
@@ -546,7 +607,7 @@
       "timeout": "Coba lagi, atau gunakan model yang lebih kecil atau lebih cepat.",
       "cancelled": "Coba lagi saat Anda siap.",
       "model_backend_outdated": "Minta administrator memperbarui backend, lalu coba lagi.",
-      "model_backend_outdated_admin": "Perbarui backend dari halaman Pembaruan, lalu coba lagi."
+      "model_backend_outdated_admin": "Perbarui backend dari halaman Perubahan, lalu coba lagi."
     },
     "openBackends": "Buka Backend",
     "titleInterrupted": "Balasan terputus",
@@ -561,9 +622,12 @@
     "updateBackendBusy": "Memperbarui...",
     "updateBackendStarted": "Pembaruan {{backend}} telah dimulai. Coba lagi setelah selesai.",
     "updateBackendFailed": "Pembaruan tidak dapat dimulai.",
-    "openUpdates": "Buka Pembaruan"
+    "openUpdates": "Buka Perubahan"
   },
   "allChats": {
+    "search": "Cari di semua percakapan",
+    "results": "Hasil dari semua percakapan",
+    "typeMore": "Ketik satu karakter lagi untuk mencari.",
     "title": "Semua obrolan",
     "supporting": "Semua obrolan yang disimpan. Cari, ganti nama, ekspor, atau hapus.",
     "loadFailed": "Tidak dapat memuat obrolan Anda.",
@@ -583,6 +647,7 @@
         "connector": "Konektor",
         "job": "Job",
         "page": "Halaman",
+        "addon": "Add-on",
         "other": "Lainnya"
       },
       "badge": {
@@ -590,6 +655,7 @@
         "connector": "Konektor",
         "job": "Job",
         "page": "Halaman",
+        "addon": "Add-on",
         "other": "Otomatis"
       },
       "chats": "Obrolan: {{count}}",
@@ -603,7 +669,10 @@
     }
   },
   "foot": {
+    "servingNode": "Simpul: <node>{{node}}</node>",
+    "lastServed": "Terakhir dilayani oleh: <node>{{node}}</node>",
     "state": {
+      "generating": "Menghasilkan",
       "ready": "Siap",
       "nomodel": "Tidak ada model",
       "sending": "Mengirim",
@@ -640,10 +709,7 @@
     "details": {
       "title": "Konteks dan kecepatan",
       "context": "Konteks",
-      "contextOf": "{{used}} dari {{limit}} token ({{pct}}%)",
       "contextUsed": "{{used}} token",
-      "contextLeft": "Sisa {{left}} token",
-      "contextHelp": "Konteks adalah apa yang dibaca model pada setiap permintaan: instruksi, obrolan ini sejauh ini, dan hasil alat.",
       "nearFull": "Obrolan ini mendekati batas. Server memadatkan bagian yang lebih lama agar model bisa melanjutkan. Transkrip menyimpan setiap pesan.",
       "limitUnknown": "Server tidak menyebutkan seberapa besar jendela konteksnya.",
       "lastRequest": "Permintaan terakhir",
@@ -657,7 +723,15 @@
       "speed": "Kecepatan",
       "speedLive": "Kecepatan, perkiraan saat streaming",
       "average": "Rata-rata {{count}} permintaan terakhir",
-      "note": "Angka ini berasal dari permintaan yang dilihat halaman ini. Server tidak menyimpannya, jadi memuat ulang akan menghapusnya."
+      "note": "Angka ini berasal dari permintaan yang dilihat halaman ini. Server tidak menyimpannya, jadi memuat ulang akan menghapusnya.",
+      "pct": "{{pct}}%",
+      "pctOf": "konteks terpakai",
+      "usedNoLimit": "token dalam konteks",
+      "contextOfTokens": "{{used}} dari {{limit}} token",
+      "leftShort": "sisa {{left}}",
+      "contextWhat": "Yang dibaca model pada setiap permintaan: instruksi, chat ini, dan hasil alat.",
+      "privacy": "Privasi: {{label}}",
+      "resets": "Kecepatan direset saat dimuat ulang"
     },
     "paused": {
       "after": "setelah {{count}} langkah",
@@ -690,8 +764,14 @@
       "created": "Dibuat",
       "changed": "Diubah",
       "label": "{{verb}} {{name}}, buka pratinjau",
-      "row": "File dari jawaban ini"
-    }
+      "row": "File dari jawaban ini",
+      "more": "+{{count}} lagi",
+      "fewer": "Tampilkan lebih sedikit",
+      "filter": "Saring berkas",
+      "none": "Tidak ada berkas yang cocok.",
+      "showMore": "Tampilkan lebih banyak berkas"
+    },
+    "expand": "Layar penuh"
   },
   "meter": {
     "usedOf": "{{used}} / {{limit}} token ({{pct}}%)",
@@ -714,7 +794,8 @@
       "turn_limit": "Semua giliran otomatisnya sudah terpakai. Lanjutkan untuk memberi lebih banyak.",
       "step_limit": "Semua langkahnya sudah terpakai. Lanjutkan untuk memberi lebih banyak.",
       "error": "Sebuah giliran gagal. Lanjutkan untuk mencoba lagi.",
-      "interrupted": "Server berhenti saat sebuah giliran berjalan. Lanjutkan untuk meneruskan."
+      "interrupted": "Server berhenti saat sebuah giliran berjalan. Lanjutkan untuk meneruskan.",
+      "agent_paused": "Agen dijeda. Lanjutkan agen, lalu lanjutkan tujuan."
     },
     "blockedNote": "Butuh dari Anda: {{note}}",
     "doneNote": "{{note}}",
@@ -766,7 +847,8 @@
   },
   "invoked": {
     "skill": "Skill: {{name}}",
-    "agent": "Agen: {{name}}"
+    "agent": "Agen: {{name}}",
+    "command": "Perintah: {{name}}"
   },
   "marker": {
     "compacted": "Konteks dipadatkan: {{before}} menjadi {{after}} token",
@@ -826,6 +908,7 @@
       "connector": "sebuah konektor",
       "job": "sebuah job",
       "page": "sebuah halaman",
+      "addon": "sebuah add-on",
       "other": "hal lain"
     }
   },
@@ -850,7 +933,19 @@
     "title": "Memuat",
     "bytes": "{{sent}} dari {{total}}",
     "queued": "Pesan Anda masuk antrean dan akan dikirim setelah model siap. Tekan Berhenti untuk membatalkannya.",
-    "cold": "Model ini belum dimuat, jadi balasan pertama akan memakan waktu lebih lama. Pesan Anda akan terkirim begitu siap."
+    "cold": "Model ini belum dimuat, jadi balasan pertama akan memakan waktu lebih lama. Pesan Anda akan terkirim begitu siap.",
+    "phase": {
+      "pending": "Memilih node",
+      "pendingOn": "Menyiapkan di {{node}}",
+      "installing": "Memulai backend",
+      "installingOn": "Memulai backend di {{node}}",
+      "staging": "Menyalin file model",
+      "stagingOn": "Menyalin file model ke {{node}}",
+      "loading": "Memuat model",
+      "loadingOn": "Memuat model di {{node}}",
+      "weightsRead": "Bobot sudah dibaca. Backend masih memulai.",
+      "budget": "Langkah ini berhenti jika tidak ada kemajuan selama {{time}}."
+    }
   },
   "noModel": {
     "title": "Obrolan membutuhkan model bahasa",
@@ -900,6 +995,7 @@
       "hold_cancelled": "Dibatalkan di obrolan",
       "hold_expired": "Tidak dikonfirmasi tepat waktu",
       "hold_failed": "Tidak dapat dilakukan",
+      "handover": "Pekerjaan yang diserahkan selesai",
       "other": "Catatan",
       "why": "Mengapa"
     }
@@ -922,16 +1018,10 @@
     "noneOff": "Alat bawaan",
     "toolsOff_one": "{{count}} dimatikan",
     "toolsOff_other": "{{count}} dimatikan",
-    "effort": "Upaya {{level}}",
     "saveAs": "Simpan preset saat ini sebagai…",
     "manage": "Kelola preset",
     "agentReason": "Agen tersimpan menentukan model dan alat obrolan ini.",
     "modelMissing": "Model “{{model}}” milik preset ini belum terpasang. Model saat ini tetap dipakai.",
-    "line": {
-      "noTools": "Tanpa alat",
-      "toolCount_one": "{{count}} alat",
-      "toolCount_other": "{{count}} alat"
-    },
     "update": "Perbarui “{{name}}”",
     "saveNew": "Simpan sebagai baru…",
     "reset": "Reset",
@@ -955,7 +1045,9 @@
     "remove": "Hapus",
     "removeConfirm": "Hapus “{{name}}”?",
     "removeYes": "Hapus",
-    "noModel": "Tanpa model"
+    "noModel": "Tanpa model",
+    "more": "Setup lainnya",
+    "modelMissingShort": "Model belum terpasang"
   },
   "live": {
     "button": "Live",
@@ -1004,7 +1096,7 @@
     },
     "setup": {
       "title": "Siapkan Live",
-      "description": "Live membutuhkan satu model untuk mengubah ucapan Anda menjadi teks dan satu model untuk berbicara. Keduanya berjalan di instance LocalAI ini.",
+      "description": "Live membutuhkan satu model untuk mengubah ucapan Anda menjadi teks dan satu model untuk berbicara. Keduanya berjalan di instance {{appName}} ini.",
       "part": {
         "stt": "Ucapan ke teks",
         "tts": "Suara"
@@ -1047,5 +1139,117 @@
     "message_one": "Hapus {{count}} obrolan yang ditampilkan di {{project}}? Tindakan ini tidak dapat dibatalkan.",
     "message_other": "Hapus {{count}} obrolan yang ditampilkan di {{project}}? Tindakan ini tidak dapat dibatalkan.",
     "confirm": "Hapus yang ditampilkan"
+  },
+  "plugins": {
+    "toolsGroup": "Plugin",
+    "toolsDescribe": "Konektornya di chat ini: {{names}}.",
+    "connectorFrom": "Dari plugin {{name}}."
+  },
+  "privacy": {
+    "name": "Privasi: {{label}}",
+    "updated": "Diperbarui saat model atau alat berubah.",
+    "howItWorks": "Cara kerjanya",
+    "via": "{{model}} ({{via}})",
+    "viaKind": {
+      "alias": "target alias",
+      "vision_alias": "model untuk gambar",
+      "failover": "target failover",
+      "router": "pilihan router",
+      "router_fallback": "cadangan router",
+      "router_classifier": "pengklasifikasi router",
+      "pipeline": "tahap pipeline"
+    },
+    "level": {
+      "local": {
+        "label": "Hanya lokal",
+        "summary": "Semua isi chat ini tetap di server {{appName}} ini."
+      },
+      "tools": {
+        "label": "Alat menjangkau luar",
+        "summary": "Model berjalan di sini, tetapi beberapa alat mengirim data ke layanan lain."
+      },
+      "remote": {
+        "label": "Keluar dari server ini",
+        "summary": "Pesan dikirim ke layanan di luar server ini. Anggap pesan itu dibagikan."
+      },
+      "unknown": {
+        "label": "Tidak diketahui",
+        "summary": "Server tidak menyebutkan ke mana data chat ini pergi. Anggap pesan dibagikan."
+      }
+    },
+    "action": {
+      "changeModel": "Ganti model",
+      "turnOff": "Matikan",
+      "manage": "Kelola",
+      "settings": "Pengaturan"
+    },
+    "reason": {
+      "noModel": "Belum ada model yang dipilih",
+      "autoBackend": "backend dipilih saat dimuat",
+      "modelLocal": "Model berjalan di server ini",
+      "chainLocal": "{{count}} model dalam rantainya, semua di server ini",
+      "modelProxy": "Model melewati proxy",
+      "modelProxyVia": "Model yang bisa menerima permintaannya melewati proxy",
+      "proxyTo": "{{model}} · {{backend}} ke {{host}}",
+      "modelExternal": "Model berjalan di backend eksternal",
+      "externalDetail": "{{model}} · {{backend}} di alamat jaringan",
+      "modelUnknown": "Tempat model berjalan tidak diketahui",
+      "unknownDetail": "{{model}} tidak punya konfigurasi di server ini",
+      "modelTooDeep": "Rantai model terlalu panjang untuk diperiksa",
+      "tooDeepDetail": "Pemeriksaan berhenti di {{model}}",
+      "modelTools": "Model punya alat sendiri",
+      "modelToolsDetail": "{{model}} punya alat dalam konfigurasinya yang dapat menjangkau layanan lain",
+      "web": "Pencarian web",
+      "webDetail": "Kueri dikirim ke penyedia pencarian, dan halaman diambil dari situsnya.",
+      "webAddon": "Disediakan oleh add-on {{addon}}",
+      "shellHost": "Perintah berjalan di mesin ini",
+      "shellHostDetail": "Perintah memakai jaringan server ini.",
+      "shellNetwork": "Perintah dapat menjangkau jaringan",
+      "shellNetworkRegistries": "Hanya registri paket",
+      "shellNetworkAll": "Host publik mana pun",
+      "shellRules": "Perintah dapat menjangkau host yang diizinkan",
+      "shellRulesDetail_one": "{{count}} host diizinkan untuk chat ini",
+      "shellRulesDetail_other": "{{count}} host diizinkan untuk chat ini",
+      "shellUnenforced": "Perintah mungkin menjangkau jaringan",
+      "shellUnenforcedDetail": "Add-on yang menjalankannya tidak mengonfirmasi bahwa jaringan diblokir.",
+      "shellOffline": "Perintah tanpa jaringan",
+      "shellOfflineDetail": "Add-on yang menjalankannya memblokir jaringan.",
+      "addon": "Add-on {{addon}}",
+      "addonConnections_one": "Memakai {{count}} koneksi",
+      "addonConnections_other": "Memakai {{count}} koneksi",
+      "addonDetail": "Alatnya dapat terhubung ke layanan lain.",
+      "mcpServer": "Server MCP {{name}}",
+      "mcpConnector": "Konektor {{name}}",
+      "mcpDetail": "Alatnya dapat mengirim data ke layanan lain.",
+      "helperMedia": "Alat gambar dan audio memakai model yang tidak lokal",
+      "helperCollections": "Pencarian koleksi memakai model yang tidak lokal",
+      "clientTools": "Alat klien {{appName}}",
+      "clientToolsDetail_one": "Alat ini dapat memanggil {{count}} model yang melewati proxy",
+      "clientToolsDetail_other": "Alat ini dapat memanggil {{count}} model yang melewati proxy",
+      "savedAgents": "Agen tersimpan",
+      "savedAgentsDetail": "Agen bekerja dengan model dan alatnya sendiri.",
+      "adminTools": "Alat admin {{appName}}",
+      "adminToolsDetail": "Alat ini dapat mengunduh model dan backend.",
+      "unknownGroup": "Alat: {{group}}",
+      "unknownGroupDetail": "Tujuan koneksi alat ini tidak diketahui.",
+      "noTools": "Tidak ada alat yang mengirim data keluar",
+      "noToolsDetail": "Pencarian web, add-on, dan server MCP mati.",
+      "other": "Alasan lain"
+    }
+  },
+  "addonMessage": {
+    "from": "Dari add-on {{name}}",
+    "answered": "Pilihan Anda: {{label}}",
+    "closed": "Tindakan ini sudah berakhir.",
+    "gone": "Tindakan ini tidak tersedia lagi.",
+    "failed": "Pilihan tidak dapat disimpan."
+  },
+  "browserImport": {
+    "found_one": "Browser ini masih memiliki {{count}} chat dari halaman chat lama.",
+    "found_other": "Browser ini masih memiliki {{count}} chat dari halaman chat lama.",
+    "import": "Impor",
+    "dismiss": "Nanti saja",
+    "done": "Mengimpor {{imported}}, melewati {{skipped}}, gagal {{failed}}.",
+    "failed": "Chat lama tidak dapat diimpor: {{message}}"
   }
 }

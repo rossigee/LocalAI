@@ -109,11 +109,15 @@
                   "brave",
                   "tavily",
                   "google",
-                  "keenable"
+                  "keenable",
+                  "sofya",
+                  "serpapi",
+                  "searchapi",
+                  "exa"
                 ],
                 "type": "string"
               },
-              "maxItems": 4,
+              "maxItems": 8,
               "type": "array"
             },
             "googleEngine": {
@@ -137,6 +141,22 @@
                   "maxLength": 256,
                   "type": "string"
                 },
+                "serpapi": {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                "searchapi": {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                "exa": {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                "sofya": {
+                  "maxLength": 256,
+                  "type": "string"
+                },
                 "tavily": {
                   "maxLength": 256,
                   "type": "string"
@@ -152,17 +172,26 @@
                   "tavily",
                   "google",
                   "keenable",
+                  "sofya",
+                  "serpapi",
+                  "searchapi",
+                  "exa",
                   "searxng",
                   "duckduckgo"
                 ],
                 "type": "string"
               },
-              "maxItems": 6,
+              "maxItems": 10,
               "type": "array"
             },
             "searxngUrl": {
               "description": "The address of a SearXNG instance.",
               "maxLength": 2048,
+              "type": "string"
+            },
+            "serpapiEngine": {
+              "description": "The SerpApi engine name. Leave blank for google.",
+              "maxLength": 128,
               "type": "string"
             }
           },
@@ -215,6 +244,7 @@
       },
       "entry": "ui/web.js",
       "icon": "ui/icon.png",
+      "glyph": "ui/glyph.png",
       "mainPage": "web",
       "pages": [
         "web"
@@ -248,6 +278,7 @@
     "min": 1
   },
   "executable": "web",
+  "featureLevel": 14,
   "host": {
     "max": 1,
     "min": 1

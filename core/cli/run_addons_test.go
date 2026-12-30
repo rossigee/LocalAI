@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/alecthomas/kong"
 	cliContext "github.com/mudler/LocalAI/core/cli/context"
@@ -18,6 +19,14 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
+
+// realPath resolves the links of a temporary folder: on macOS it lies behind
+// the /var link, and the add-on root is always the resolved path.
+func realPath(dir string) string {
+	resolved, err := filepath.EvalSymlinks(dir)
+	Expect(err).NotTo(HaveOccurred())
+	return resolved
+}
 
 var _ = Describe("Add-on owner flags", Serial, func() {
 	parse := func(args ...string) (*RunCMD, error) {
@@ -68,7 +77,7 @@ var _ = Describe("Add-on owner flags", Serial, func() {
 		Expect(c.OwnershipMode).To(Equal("named-user"))
 		Expect(c.SharedStorage).To(BeFalse())
 		Expect(c.StorageID).To(Equal("local"))
-		Expect(c.Root).To(Equal(filepath.Join(dir, "addons")))
+		Expect(c.Root).To(Equal(filepath.Join(realPath(dir), "addons")))
 		Expect(c.Transport).NotTo(BeNil())
 		Expect(c.ListenAddress).NotTo(BeEmpty())
 		Expect(c.OwnerAddress).To(Equal("https://" + c.ListenAddress))
@@ -82,6 +91,29 @@ var _ = Describe("Add-on owner flags", Serial, func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(c.Enabled).To(BeTrue())
 		Expect(c.OwnershipMode).To(Equal("local-owner"))
+	})
+
+	// docker --user with a data volume of another owner: the start must go on
+	// without add-ons instead of stopping on the add-on folder.
+	It("turns add-ons off when the add-on folder cannot be written", func() {
+		if runtime.GOOS == "windows" {
+			Skip("Windows ignores the read-only mode of a folder")
+		}
+		if os.Getuid() == 0 {
+			Skip("root writes a read-only folder; this needs an unprivileged user")
+		}
+		data := GinkgoT().TempDir()
+		Expect(os.Chmod(data, 0o555)).To(Succeed())
+		DeferCleanup(func() { _ = os.Chmod(data, 0o755) })
+		r, err := parse()
+		Expect(err).NotTo(HaveOccurred())
+		c, err := addonConfigFor(r.AddonsEnabled, r.AddonsOwnershipMode, data, false, addonRoleFlags{})
+		Expect(err).NotTo(HaveOccurred())
+		// Marked apart from the operator turning add-ons off: a preinstall
+		// file must not stop this start.
+		Expect(c).To(Equal(config.AddonConfig{Unwritable: true}))
+		_, err = os.Stat(filepath.Join(data, "addons"))
+		Expect(os.IsNotExist(err)).To(BeTrue())
 	})
 
 	It("lets an explicit named-user win over the auth-off default", func() {
@@ -132,6 +164,24 @@ var _ = Describe("Add-on owner flags", Serial, func() {
 		Expect(c.OwnershipMode).To(Equal("local-owner"))
 	})
 
+	It("resolves a link above the data folder, so the owner can start", func() {
+		if runtime.GOOS == "windows" {
+			Skip("symbolic links need extra rights on Windows")
+		}
+		// Fedora Atomic desktops (Silverblue, Kinoite, Bazzite) link /home to
+		// /var/home. The owner refuses a link anywhere in its root, so a root
+		// that kept the link stopped the server at start.
+		base := realPath(GinkgoT().TempDir())
+		Expect(os.MkdirAll(filepath.Join(base, "var", "home", "user"), 0o755)).To(Succeed())
+		Expect(os.Symlink(filepath.Join("var", "home"), filepath.Join(base, "home"))).To(Succeed())
+		data := filepath.Join(base, "home", "user", ".localai", "data")
+
+		c, err := addonConfigFor(true, "local-owner", data, false, addonRoleFlags{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Enabled).To(BeTrue())
+		Expect(c.Root).To(Equal(filepath.Join(base, "var", "home", "user", ".localai", "data", "addons")))
+	})
+
 	It("keeps named-user off, without failing, when authentication is off", func() {
 		c, err := addonConfigFor(true, "named-user", GinkgoT().TempDir(), false, addonRoleFlags{})
 		Expect(err).NotTo(HaveOccurred())
@@ -170,7 +220,7 @@ var _ = Describe("Add-on owner flags", Serial, func() {
 			Expect(explicit).To(Equal(plain))
 			Expect(plain.InstanceID).To(Equal("local"))
 			Expect(plain.OwnerID).To(Equal("local"))
-			Expect(plain.Root).To(Equal(filepath.Join(dir, "addons")))
+			Expect(plain.Root).To(Equal(filepath.Join(realPath(dir), "addons")))
 			Expect(plain.OwnerAddress).To(Equal("https://" + plain.ListenAddress))
 		})
 
@@ -182,7 +232,7 @@ var _ = Describe("Add-on owner flags", Serial, func() {
 			Expect(c.InstanceID).To(Equal("local"))
 			Expect(c.OwnerID).To(Equal("local"))
 			Expect(c.OwnerAddress).To(Equal(ownerAddress))
-			Expect(c.Root).To(Equal(filepath.Join(dir, "addons")))
+			Expect(c.Root).To(Equal(filepath.Join(realPath(dir), "addons")))
 			Expect(c.ListenAddress).To(Equal(":8443"))
 			Expect(c.StorageID).To(Equal("local"))
 			Expect(c.Transport).NotTo(BeNil())

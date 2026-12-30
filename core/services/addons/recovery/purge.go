@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -32,6 +33,50 @@ type PurgeReceipt struct {
 	At        time.Time  `json:"at"`
 	Resources int        `json:"resources"`
 	Warnings  []string   `json:"warnings"`
+}
+
+// Kept is what is retained of one add-on, by the scopes of a purge.
+type Kept struct {
+	Data           bool
+	Backups        int
+	BackupBytes    int64
+	PreviousCopies int
+}
+
+// Any reports whether a purge would have something to remove.
+func (k Kept) Any() bool { return k.Data || k.Backups > 0 || k.PreviousCopies > 0 }
+
+// Kept reads what is retained of an add-on. It reads the backup manifests
+// only and changes nothing.
+func (r *Recovery) Kept(ctx context.Context, addonID string) (Kept, error) {
+	list, err := r.List(ctx, addonID)
+	if err != nil {
+		return Kept{}, err
+	}
+	k := Kept{Data: r.HasData(addonID), Backups: len(list), PreviousCopies: len(r.previousCopies(addonID))}
+	for _, b := range list {
+		k.BackupBytes += b.Size
+	}
+	return k, nil
+}
+
+// KeptIDs returns the sorted IDs of the add-ons with a data, backup or
+// recovery directory, installed or not. The directory can be empty: ask Kept.
+func (r *Recovery) KeptIDs() ([]string, error) {
+	var ids []string
+	for _, parent := range []string{"data", "backups", "recovery"} {
+		entries, err := os.ReadDir(filepath.Join(r.cfg.Root, parent))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		for _, e := range entries {
+			if e.IsDir() && validID(e.Name()) == nil {
+				ids = append(ids, e.Name())
+			}
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
 }
 
 // Purge removes retained data of an add-on that is uninstalled or disabled.
@@ -78,7 +123,19 @@ func (r *Recovery) PurgeOp(ctx context.Context, actor Actor, reqOp, addonID stri
 	if err != nil {
 		return PurgeReceipt{}, err
 	}
-	if info.Running || (info.Installed && info.Enabled) {
+	// A required add-on gives up its data only when that data needs recovery:
+	// with no usable backup nothing else gets it running again. Backups and
+	// recovery copies stay. This comes before the running check, since "stop it
+	// first" is not possible here.
+	if info.Required {
+		st, serr := r.loadState(addonID)
+		if serr != nil {
+			return PurgeReceipt{}, serr
+		}
+		if st.State != StateNeedsRecovery || scope.Backups || scope.RecoveryCopies {
+			return PurgeReceipt{}, ErrRequired
+		}
+	} else if info.Running || (info.Installed && info.Enabled) {
 		return PurgeReceipt{}, ErrAddonRunning
 	}
 	if _, busy := r.loadJournal(addonID); busy {
@@ -100,7 +157,17 @@ func (r *Recovery) PurgeOp(ctx context.Context, actor Actor, reqOp, addonID stri
 	if err != nil {
 		return PurgeReceipt{}, err
 	}
-	defer q.Release()
+	purged := false
+	defer func() {
+		// Nobody can turn a required add-on on and off to start it again.
+		if purged && info.Required {
+			dctx, stop := r.detached(ctx)
+			defer stop()
+			_ = q.Resume(dctx)
+			return
+		}
+		q.Release()
+	}()
 	j := journalRecord{Kind: "purge", Phase: "purging", ID: opID, Op: reqOp, Scope: &scope, Actor: actor.UserID, Started: r.cfg.Now().UTC()}
 	if err = r.saveJournal(addonID, j); err != nil {
 		return PurgeReceipt{}, err
@@ -112,6 +179,7 @@ func (r *Recovery) PurgeOp(ctx context.Context, actor Actor, reqOp, addonID stri
 	if err != nil {
 		return PurgeReceipt{}, err
 	}
+	purged = true
 	w := []string{}
 	if scope.Data {
 		w = append(w, "The data and every share of the add-on are gone and cannot be restored unless a backup is kept.")
@@ -193,6 +261,13 @@ func (r *Recovery) runPurge(ctx context.Context, addonID string, j journalRecord
 // swap; without one that restore stays blocked and is finished by a later
 // call. It never starts an add-on.
 func (r *Recovery) Reconcile(ctx context.Context) error {
+	if !r.locks.portable.TryLock() {
+		return ErrBusy
+	}
+	defer r.locks.portable.Unlock()
+	if err := r.settlePortable(ctx); err != nil {
+		return err
+	}
 	entries, err := os.ReadDir(filepath.Join(r.cfg.Root, "recovery"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -259,7 +334,7 @@ func (r *Recovery) reconcileUpgrade(ctx context.Context, addonID string, j journ
 	switch j.Phase {
 	case "migrating", "healthy", "publishing":
 		prev := info.Generation
-		if j.FormatChanged {
+		if j.FormatChanged && !j.Rollback {
 			_ = r.saveState(addonID, State{State: StateNeedsRecovery, Since: r.cfg.Now().UTC(), RecoveryBackup: j.Backup, Pinned: j.Backup,
 				PreviousGeneration: prev, Reason: "the migration to a new data format was interrupted; the previous package cannot read the data the new one began to change"})
 			return r.clearJournal(addonID)

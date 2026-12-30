@@ -16,6 +16,37 @@ LocalAI ships **more than 80 backends** covering text generation, speech-to-text
 
 For the complete list of backends, the model families they support, and their acceleration targets, see the [Backend & Model Compatibility Table]({{%relref "/models/compatibility-table" %}}). The source of the list is the backend library, [`gallery/backends/index.yaml`](https://github.com/mudler/LocalAI/blob/master/gallery/backends/index.yaml). The default gallery that a server reads is generated from it (see [The backend library and the generated gallery](#the-backend-library-and-the-generated-gallery)). You can browse the same catalog in **Admin → Runtime → Backends**.
 
+## oh-my-llama.cpp
+
+The llama.cpp backend of LocalAI is named **oh-my-llama.cpp**: upstream llama.cpp with LocalAI patches, kept close to upstream. Its backend id stays `llama-cpp`. The UI and `local-ai backends list` show the name next to the id.
+
+You can write `oh-my-llama.cpp` or `oh-my-llama-cpp`, in any case, where a backend name is expected, for example `backend: oh-my-llama.cpp` in a model configuration or `local-ai backends install oh-my-llama.cpp`. LocalAI reads both as `llama-cpp`. Hardware builds keep their names, such as `cuda12-llama-cpp`. A release without these names does not accept them: use `llama-cpp` in a file that such a release also reads.
+
+To learn what the patches change and why they exist, read the [oh-my-llama.cpp README](https://github.com/mudler/LocalAI/blob/master/backend/cpp/llama-cpp/README.md).
+
+## Removed backends
+
+| Backend | Use instead |
+|---|---|
+| `bonsai` | `llama-cpp` |
+
+`llama-cpp` loads all the 1-bit and ternary formats that the `bonsai` backend loaded. A model configuration with `backend: bonsai` keeps working: LocalAI reads the name as `llama-cpp`, also for the development and hardware builds such as `cuda13-bonsai`. An install of `bonsai` installs `llama-cpp`.
+
+If you used the `bonsai` backend:
+
+1. Install or update `llama-cpp`. An older build does not load the `PQ2_0` and `PTQ1_0` files:
+
+   ```bash
+   local-ai backends install llama-cpp
+   local-ai backends upgrade llama-cpp
+   ```
+
+2. Delete the old backend. LocalAI does not use it and does not delete it for you:
+
+   ```bash
+   local-ai backends uninstall bonsai
+   ```
+
 ## Managing Backends in the UI
 
 Manage backends in **Admin → Runtime → Backends**. It is one list with two views, **Installed** and
@@ -42,10 +73,10 @@ page while you scroll a long list.
   The button shows how many filters are on.
 - The line under the controls shows how many backends are listed, each active
   filter as a chip that you can remove, and, when updates exist, **N updates
-  available · Review**. **Review** opens the [Updates page](#the-updates-page)
+  available · Review**. **Review** opens the [Changes page](#the-changes-page)
   on the ready updates.
 - **More** holds the actions you need less often: **Updates** opens the
-  Updates page, where **Check now** runs a real check,
+  Changes page, where **Check now** runs a real check,
   **Install from URL…** installs a backend from an OCI image, a URL or a path,
   and **Manage libraries…** opens the library sources panel.
 
@@ -56,12 +87,12 @@ The one action that matters sits in the row (**Install**, or **Review** when
 an update exists). The row menu (⋮) holds **Reinstall backend** and **Delete
 backend** in both views, and the chevron opens the row for the rest. This page
 starts no update of a gallery backend. **Review** on a row only opens the
-Updates page: the page of that backend when nodes report it (it asks before
+Changes page: the page of that backend when nodes report it (it asks before
 it updates a node), otherwise the list of ready updates. The update runs there,
-as an operation in Activity. A backend that came from a library keeps its
+as an update run. A backend that came from a library keeps its
 **Update** button in the row, which installs the newer build that library
 lists and shows the progress in the row. The same update is also listed on
-the Updates page.
+the Changes page.
 
 The current view, search, filter, open row, and target node are stored in the
 URL, so a shared link opens the same state.
@@ -70,19 +101,108 @@ URL, so a shared link opens the same state.
 ask for that backend by name, and any installed meta backend that points at it
 (for example `llama-cpp` pointing at a hardware-specific build), because those
 stop working without it. The catalog does not report a size per backend, and
-LocalAI keeps no earlier version of a backend, so there is no size column and
-no rollback.
+LocalAI keeps no earlier version of a backend once an upgrade has finished, so
+there is no size column and no rollback after the fact.
 
-**Admin → Runtime → Logs** (`/app/backend-logs`) lists the backend processes
-that have printed something. Open one to read its output live, filter by stream
-or text, follow the end, show or hide times, export the lines as JSON, or clear
-them. Clearing hides the lines at once and wipes them on the server after 6
-seconds, unless you press **Undo**.
+**Admin → Logs** (`/app/backend-logs`) shows what each model printed, and why a
+model did not start or crashed. The list on the left has four groups: models that
+did not start, models whose backend crashed, models that are loaded, and models
+that are not loaded but whose output is still kept. On a cluster the list includes the logs of every worker. The log
+page of a worker and the **Logs** tab of a model use the same viewer.
+
+- **Problems** and **Errors** keep only the lines that report one. The level
+  comes from the text of the line, because most backends write normal output to
+  stderr too.
+- Similar lines in a row, such as the metadata of a model, are folded into one
+  row that you can open.
+- A very long line shows its start, with a button for the rest. **Copy** and
+  **Download** take all of it.
+- Search marks each match. Enter goes to the next one and Shift+Enter to the
+  previous one.
+- The log follows the newest line. When you scroll up it pauses and counts the
+  new lines.
+- Click the time of a line to copy a link to it.
+- **Copy** and **Download** take the lines that the filters show.
+- **View** has the switches for times, wrapping, folding, matching lines only
+  and stdout or stderr. Some backends print a time of their own on each line. The
+  log hides it until you turn on **Times of the backend**, and **Copy** and
+  **Download** always keep it. It also has **Clear** for the logs of this server.
+  Clear hides the lines at once and wipes them after 6 seconds, unless you press
+  **Undo**.
+
+When the last load of a model failed, the viewer opens at the line that says
+why. Above the log it shows that line, a likely reason when it knows one, and
+what to try next. That a load failed comes from the server, not from the text of
+the log (see [Outcomes of model loads]({{% relref "/administration/distributed-mode" %}}#outcomes-of-model-loads)).
+A backend that fails before it starts a process has no log, so you see only the
+error of the server.
+
+#### How a process ended
+
+The log shows a row where a backend process started and where it ended:
+
+- **Crashed**: the process ended with an error code, or a signal ended it, and
+  LocalAI did not stop it. The row gives the exit code or the signal. LocalAI does
+  not know who sent a signal. The kernel also uses `SIGKILL` when the memory runs
+  out, so look at the log of the system when you see it.
+- **Stopped**: LocalAI stopped the process, and the row says why: an unload, the
+  idle or busy watchdog, memory, the limit of loaded models, a model group, room
+  on a worker, a failed load, a new version of the backend, or a shutdown.
+- **Ended by itself** with exit code 0, or **asked to end from outside LocalAI**
+  with a signal such as `SIGTERM`.
+- **How it ended is not known**: LocalAI itself ended without a shutdown, so
+  nobody saw the end of the process.
+
+**Earlier run** marks a process that a newer one replaced. The list next to the
+search shows the lines of one earlier process alone. When a model crashed and nothing
+runs in its place, the viewer shows how the process ended, the last error that it
+printed and **Load again**. The Overview page lists the crash under
+[Needs you]({{% relref "/administration/overview#needs-you" %}}).
+
+The name of a signal needs Linux 6.15 or later. On other systems the row says only
+that a signal ended the process. There are no such rows for a backend that LocalAI
+does not start as a process, such as an external gRPC address.
+
+#### Where the logs are kept
+
+LocalAI stores what the backends print, and the records of their processes, so that
+both survive a restart:
+
+| Where | Directory |
+|---|---|
+| The server | `<data path>/backend-logs` |
+| A worker | `<data path>/worker-backend-logs/<hash of the node name>`, or under `<models path>/../data` when the worker has no `--data-path` |
+
+- The files are at most 100 MiB in total and are deleted after 7 days. The oldest
+  lines go first. Change this with `--backend-logs-max-size-mb` and
+  `--backend-logs-retention-days`, or on the Settings page for the server.
+- A line longer than 16 KiB is cut in the file.
+- A backend can print prompts, answers and tokens. Only the operating system user
+  that runs LocalAI can read the files, and the API and the page are for
+  administrators only. The lines are not encrypted.
+- The output of a [zero-retention request]({{% relref "/features/chats-and-agents/incognito" %}})
+  is not stored.
+- `--no-backend-logs-persist`, or **Keep backend logs on disk** in the settings,
+  keeps the logs in memory only and deletes what was stored.
+- After a restart the viewer shows the last lines of each model, as before it.
+- In a container, put the data path on a volume. Without one, a new container
+  starts with no logs.
+
+`GET /api/backend-runs` lists the processes (administrators only), and
+`GET /api/backend-logs/{model}?run={id}` returns the last stored lines of one of them.
+When the disk is full or not writable the logs stay in memory, and the Logs page
+says so.
+
+A model that runs on several workers has a button for each worker, with its
+state. **All** shows the lines of all of them together. Their order is
+approximate, because it follows the clock of each worker. With more than six
+workers, **All** shows the ones that failed, and you add others by choosing
+them, up to six. When you show one worker you can also choose one replica.
 
 Installs run in the background. The strip at the top of the app follows the
-current one, and **Admin → Activity** lists everything in flight, what needs
-attention, and what has finished, and is where a running install is paused,
-cancelled or a failed one retried. See [Activity]({{% relref "/administration/activity" %}}).
+current one, and **Admin → Changes** lists everything in flight, what needs
+attention, and what has finished, and is where a running install is
+cancelled or a failed one retried. See [Changes]({{% relref "/administration/activity" %}}).
 
 Each open row displays:
 - Backend name and description
@@ -92,30 +212,42 @@ Each open row displays:
 - The models that use the backend, a link to its logs, and, in a cluster, the
   per-node controls
 
-## The Updates page
+## The Changes page
 
-**Admin → Updates** (`/app/updates`) is the one place that answers "what is
-out of date, and what is changing". It is for administrators. It lists backends of the gallery, backends of a library, add-ons and, in their
-own rows, the installed gallery models whose entry changed (see [Model
-updates]({{% relref "/models/model-updates" %}}); models never take part in **Update N ready**).
+**Admin → Changes** (`/app/changes`) is the one place that answers "what is
+out of date, what is changing, and what changed". It is for administrators. This
+section describes its **Available** tab and the update runs. The **Running** and
+**History** tabs are in [Changes]({{% relref "/administration/activity" %}}).
 
-At the top, one sentence says how many updates there are and how many are ready,
-updating or need you. Under it a line for each source (the backend gallery, the
+**Available** lists backends of the gallery and of a library, the installed
+gallery models whose entry changed (see [Model
+updates]({{% relref "/models/model-updates" %}}); in a review, models start unselected)
+and add-ons, each kind under its own heading.
+
+At the top, one sentence says how many updates there are and how many are ready
+or need you. Under it a line for each source (the backend gallery, the
 backend library and the add-ons) says when it was last checked or why the check
-failed, and the two settings **Update backends automatically** and **Update
-add-ons automatically** are shown as facts, with a link to Settings. The page
+failed. The page
 never says "Everything is up to date" while a source failed or was never
 checked. A failed source gets a red notice that says what may be missing, and
 the list keeps the last good result and marks its rows as from an earlier check.
 
-The rows are in four groups, in this order:
+The switch for automatic updates is on the heading of its kind: one for the
+backends and one for the add-ons. Models never update by themselves. The
+backends have no switch, only the state, when the deployment turns the setting
+on (`LOCALAI_AUTO_UPGRADE_BACKENDS=true`).
 
-| Group | What is in it |
+Each kind lists what needs a person first:
+
+| Row | What it is |
 |---|---|
-| **Needs you** | An update that failed (**Retry**), an add-on upgrade that is held until you approve the access it asks for (**Review**), and an update that cannot start, with the reason (an add-on that cannot run on this host, or backend installs turned off on this server). |
-| **Updating** | An update in progress, with its phase and progress. **Cancel** shows where the operation can be cancelled. |
-| **Ready to update** | An update that you can start. An add-on asks for your confirmation first, in this browser. |
-| **Up to date** | One collapsed line. A backend is listed here only when its source answered. |
+| Needs you | An update that failed (**Retry**), an add-on upgrade that is held until you approve the access it asks for (**Review**), and an update that cannot start, with the reason (an add-on that cannot run on this host, or backend installs turned off on this server). |
+| Ready | An update that you can start. **Update** opens the review of that row. |
+| Up to date | One closed line. A backend is counted here only when its source answered. |
+
+The chips filter the list: **All**, **Ready**, **Needs you** and **Up to date**.
+An update in progress is not in this tab. One line says that it runs and opens
+the **Running** tab.
 
 **Check now** runs a real check of every source and waits for the answer. It
 asks the registries (at most 45 seconds), reads each add-on library with your own
@@ -123,40 +255,84 @@ browser session, and shows the result under the sentence. The button waits 15
 seconds before the next check, as the server answers a check within that time
 from the last one.
 
-An update is **done** only when two things hold: the operation ended without an
-error, and a new check no longer lists the item. If the operation ended and the
-item is still listed, the row says "The update ended but the version did not
-change". A throttled check answer, which is seconds old, is asked again before
-the page decides.
+### Review and update run
 
-**Update N ready** runs the checked rows one after another. Rows that are held
-or blocked never take part, a failure does not stop the others, and **Retry
-failed** runs only the failed ones. The summary ("2 updated, 1 failed") counts a
-row as updated only when it is done by the rule above. Closing the page does not
-stop the run: the operations are the server's, and the page reads them again when
-you return.
+Every update starts with a review, and nothing changes until you start it.
+**Update N ready** reviews every ready row. **Update** or **Retry** on a row
+reviews that row only. The server makes the plan of the review:
+
+- The items are grouped by kind: backends, add-ons and models. Each item has a
+  checkbox and its versions.
+- An item shows a risk line only when the server knows the risk. In a
+  cluster, a backend says how many loaded models stop while it switches and on
+  how many nodes ("Stops 2 loaded models on 2 nodes while it switches"). When
+  no loaded model is known to use it, it says on how many nodes it is replaced,
+  and when the nodes run different builds now, it says so. A single server does
+  not know which models use a backend, so its backends have no such line. An
+  add-on says that its data is backed up and migrated. A model update that
+  changes only the settings says that nothing is downloaded. See
+  [Risks]({{% relref "/models/upgrade-runs#risks" %}}).
+- The versions are the versions you know: an add-on shows "0.8.1 to 0.8.2",
+  and the run pins the exact release the review showed.
+- Models start unselected, because an update reloads a model. **Select all**,
+  **Select none** and the count ("6 of 8 selected") are at the top.
+- An item that cannot start (for example a held add-on) shows the reason and
+  cannot be selected.
+
+The primary button starts an **update run** with the selected items. The
+**Upgrade** and **Retry** of a model row, and an approved add-on upgrade, start
+a run of one item; the **Running** tab shows that run as soon as the server accepts it. The server
+owns the run. It updates the backends first, then the models, then the add-ons
+one at a time. Each update keeps the previous version until the new version
+runs. You can close the page: the run continues, and the page shows it again
+when you come back (the address `/app/changes?run=<id>` opens one run).
+
+While the run is active, its row in **Running** says how many items are updated,
+running and waiting, with a progress bar and **Cancel remaining**. Each queued
+item has **Cancel**, and a running item has it while its update can still stop. The row
+lists the items in the order they run, with their state:
+queued (with the reason it waits), updating (with progress), updated, failed,
+rolled back, cancelled, skipped, or not confirmed. An item is updated only when
+its operation ended without an error and a new check no longer lists it. When
+the result is not known (for example, the reply of a worker was lost), the item
+is "not confirmed": run **Check now** to see its version.
+
+When the run ends, the page gives the result, for example "5
+updated, 1 needs attention". An item needs attention when it failed, was
+rolled back, is not confirmed, or was skipped for a reason; a cancelled item
+does not. The result in the notification center counts the same items. A failed item says what happened, which version
+it is on now and that its data did not change. **Retry** shows only when the
+server can retry the item; **Details** shows the server's own words.
+**Retry failed** runs the retryable items again. The run stays in **History**. A run
+with an item that needs attention is also under **Needs you** on the Overview, until
+you dismiss it there or a later update replaces it.
+
+Each run also has one item in the notification center: it shows the progress
+while the run is active, and when the run ends it is replaced by the result.
+It opens the run on this page. The footer of the notification center has **Open Changes** with the
+number of updates, for administrators.
 
 In a cluster, a backend that more than one node has shows a **Nodes** action.
 It opens `/app/updates/backend/<name>`, which lists each node with its version,
 the models that use the backend there, and its state, and updates one node or
-every node that needs it. **Update** and **Retry** on such a row, and **Update N ready** when the selection holds one, open the same confirmation. It lists every affected node and the models that stop, and nothing starts until you confirm. The other selected rows start when you confirm.
-Every update that touches a node asks first, because a worker stops the models
-that use the backend: see [the Workers page]({{% relref "/administration/distributed-mode" %}}).
-On a single machine there is no **Nodes** action and **Update** starts at once.
+every node that needs it, after a confirmation that names the models that stop.
+On the Changes page, such a backend is part of the review like any other row,
+and its risk line says how many loaded models stop on how many nodes. See
+[the Workers page]({{% relref "/administration/distributed-mode" %}}).
 
 ### Shortcuts from other pages
 
 Other pages show that an update exists and send you here; none of them runs a bulk
 update of its own. The Backends page has **Review** in its rows and in the line above
-its list. The **Admin → Overview** page lists the backends with an update as one row,
-"N updates available", with **Review**. The Apps page has **Open Updates**. The
+its list. The **Admin → Overview** page has one line for the updates that can start, with
+**See updates**. The Apps page has **Open Changes**. The
 **Nodes** page keeps its **Update** button for the nodes you selected, which opens the same
 confirmation as this page, and a node's **Backends** tab has **Update** for a backend that
 is behind on that node.
 
-### The count on the Updates tab and on Admin
+### The count on Changes and on Admin
 
-A number on the **Updates** tab and on the **Admin** item of the sidebar (on
+A number on the **Changes** item and on the **Admin** item of the sidebar (on
 every page, for administrators) counts what needs a person: ready updates that
 no automatic setting covers, plus updates that failed, are held for approval, or
 are blocked by something other than the server setting for backend installs. An
@@ -166,27 +342,27 @@ once a minute while the browser tab is visible, and again when an operation ends
 
 The badge on the **Admin** item has one number at a time, so it follows an
 order: failed operations first (red, counting the failed operations), then the
-count above, then the number of operations that are running. The tab always
+count above, then the number of operations that are running. The **Changes** item always
 shows the count above, so the two numbers differ while an operation has failed.
 
 ## Updates in the inbox
 
 Administrators get updates in the [inbox]({{% relref "/features/chats-and-agents/chats-agents#inbox" %}}) (the **Notifications** entry in the sidebar), so they see them on any page and, through browser push and a Telegram chat, away from the browser. Four kinds of item exist. Every one has a `code` and `params`, so the app words it in your language. Every one is for administrators only (when authentication is off, for the one local user). They work with the chats on or off, and they never go to a Telegram or Slack chat: only the runs of your triggers and connectors do.
 
-- **The digest**, "N backend updates available". It counts the backend updates (gallery and library) that need a person: the same updates the badge of the Updates tab counts for backends. It does not count a backend that **Update backends automatically** covers, so with that setting on there is no digest, and a stored digest is removed. With the setting off, every update that the last check found is counted, and a server that refuses backend installs counts none. There is one digest for each administrator, kept up to date in place:
+- **The digest**, "N backend updates available". It counts the backend updates (gallery and library) that need a person: the same updates the badge of Changes counts for backends. It does not count a backend that **Update backends automatically** covers, so with that setting on there is no digest, and a stored digest is removed. With the setting off, every update that the last check found is counted, and a server that refuses backend installs counts none. There is one digest for each administrator, kept up to date in place:
   - the first update creates it;
   - a **new update** brings it back as a new, unread item at the top, and pushes it once. A new update is an id that the digest did not show before: a backend and the version or digest it would move to. A newer release of a backend that the digest already listed is a new update;
   - when updates are done, the count goes down quietly: the item keeps its place and its read state, and nothing is pushed;
   - when you delete it, it is hidden, not forgotten. It stays hidden while the updates are the same or fewer, and it comes back, unread, for the next new update;
   - when none is left it is removed. A later update is then new again.
   The digest changes only when every source that can be checked answered in that pass. A failed check does not turn "unknown" into "all done".
-- **The result of an automatic pass**, "Backends: 2 updated automatically, 1 failed". When the automatic update installed or failed to install something, the pass writes one item, with the counts and the names. A pass that did nothing writes nothing. The item is a failure (red) when anything failed, and then it links to the updates that need you. A report is written once: the same failure of the same release at the next pass (the pass retries every six hours) does not write it again, also after you deleted the first item. A different release, or a different set of outcomes, is a new item. Gallery models write their own items (see [Model updates]({{% relref "/models/model-updates#where-you-see-it" %}})). Add-ons write their own item in their own pass (see [Add-ons]({{% relref "/addons/manage-addons#automatic-upgrade" %}})).
-- **The end of an operation**, "Model qwen3-4b installed" or "Backend whisper: install failed". When an install, removal or upgrade that an administrator started completes, fails or is cancelled, the frontend that ran it writes one item for each administrator (code `updates.opDone`, or `updates.opFailed` with the outcome `failed` or `cancelled`). It is a once item keyed by the operation, so it is written once. A failure carries the reason. Model items open the Models page, backend items the Updates page.
-- **The failed check**, "The update check failed". When the automatic check of the backend gallery or the backend library fails in two passes in a row (more than half a day), one item names the sources. It is removed when the check works again, and written again only if a source fails again for two passes. The Updates page shows the same failure on its source line at once.
+- **The result of an automatic pass**, "Backends: 2 updated automatically, 1 failed". On a server that keeps upgrade runs, the automatic pass starts a run instead of installing, and the run writes its own items (see [Notifications of a run]({{% relref "/models/upgrade-runs#notifications-of-a-run" %}})); the item below is then written only by a server without runs. When the automatic update installed or failed to install something, the pass writes one item, with the counts and the names. A pass that did nothing writes nothing. The item is a failure (red) when anything failed, and then it links to the updates that need you. A report is written once: the same failure of the same release at the next pass (the pass retries every six hours) does not write it again, also after you deleted the first item. A different release, or a different set of outcomes, is a new item. Gallery models write their own items (see [Model updates]({{% relref "/models/model-updates#where-you-see-it" %}})). Add-ons write their own item in their own pass (see [Add-ons]({{% relref "/addons/manage-addons#automatic-upgrade" %}})).
+- **The end of an operation**, "Model qwen3-4b installed" or "Backend whisper: install failed". When an install, removal or upgrade that an administrator started completes, fails or is cancelled, the frontend that ran it writes one item for each administrator (code `updates.opDone`, or `updates.opFailed` with the outcome `failed` or `cancelled`). It is a once item keyed by the operation, so it is written once. A failure carries the reason. Model items open the Models page, backend items the Changes page.
+- **The failed check**, "The update check failed". When the automatic check of the backend gallery or the backend library fails in two passes in a row (more than half a day), one item names the sources. It is removed when the check works again, and written again only if a source fails again for two passes. The Changes page shows the same failure on its source line at once.
 
-Each item opens the Updates page on the list it is about: the digest opens **Ready**, a result with a failure or a held update opens **Needs you**.
+Each item opens the Changes page on the list it is about: the digest opens **Ready**, a result with a failure or a held update opens **Needs you**.
 
-**What is not in the digest.** Add-on updates are not counted in the digest. The state of an add-on update is read by the add-on owner with the session of an administrator, and the frontend that writes the digest may not be the owner; the digest would then change with whichever frontend holds the lock. The Updates page and its badge show add-ons. With **Update add-ons automatically** on, the add-on result is in the inbox. With it off, an add-on update shows on the page and in the badge only.
+**What is not in the digest.** Add-on updates are not counted in the digest. The state of an add-on update is read by the add-on owner with the session of an administrator, and the frontend that writes the digest may not be the owner; the digest would then change with whichever frontend holds the lock. The Changes page and its badge show add-ons. With **Update add-ons automatically** on, the add-on result is in the inbox. With it off, an add-on update shows on the page and in the badge only.
 
 **Who writes them.** The digest, the failed-check item and the backend result are written at the end of the automatic pass, by the process that runs it. In [distributed mode]({{% relref "/administration/distributed-mode#automatic-backend-updates" %}}) that is the frontend that holds the update lock (`KeyBackendUpgradeCheck`), so there is one writer for the cluster, and its push and Telegram forward happen once. A standalone server writes after each pass that may install. A check you start with **Check now**, a trigger after an operation, and the first check of a frontend write nothing.
 
@@ -204,7 +380,11 @@ serves the request and contacts no registry. It has:
   how) or `drift` (the nodes of a cluster do not agree on the build). A library
   item also has `sourceId` and `signed`. In a cluster an item has `nodes`, with
   the version of every node that has the backend and `drift` on the ones that
-  differ from the majority.
+  differ from the majority. With **Update backends automatically** on, an item
+  has `heldBack: true` when the automatic update does not take its release,
+  because the same release already did not start in a recent upgrade run (see
+  [Automatic updates are runs]({{% relref "/models/upgrade-runs#automatic-updates-are-runs" %}})).
+  You can still update it by hand.
 - `sources.gallery` and `sources.library`: the freshness of each source. `state`
   is `ok`, `failed`, `never` (not checked since the server started) or
   `disabled` (with a `reason`). A source also has `checkedAt`, `lastSuccessAt`
@@ -213,6 +393,8 @@ serves the request and contacts no registry. It has:
   while a source is `failed` or `never`.
 - `autoUpdate.backends`: the value of **Update backends automatically**
   (`auto_upgrade_backends`). It covers gallery and library backends.
+  `autoUpdate.locked` is `true` when the deployment turns it on, so a change of
+  the setting does not last.
 - `checkedAt`: the latest check of any source.
 
 `POST /backends/updates/check` (alias `POST /api/backends/updates/check`) checks
@@ -223,6 +405,114 @@ previous list stays. Callers that arrive during a check share it. A call within
 15 seconds of the last check is answered from it, with `throttled` set. A check
 installs nothing. The older `POST /backends/upgrades/check` still only starts a
 check and returns the cache at once.
+
+**Starting an upgrade.** `POST /backends/upgrade/{name}` (alias
+`POST /api/backends/upgrade/{name}`) and `POST /api/nodes/{id}/backends/upgrade`
+answer at once when the request cannot do anything, and queue nothing. The body
+is `{"error": "...", "code": "..."}`:
+
+| Status | `code` | Meaning |
+|---|---|---|
+| `404` | `not_installed` | The backend is not installed (on that node, for the node route). |
+| `409` | `no_update` | The backend is installed but has nothing to upgrade to: no newer build in the last check, or a backend that the system provides. |
+| `409` | `stale` | The request named a build with `expected_to` and it is no longer the available one. |
+
+`expected_to` is optional. It is the version or the digest that the caller saw
+in the update list, in the query or in a JSON body field of the same name. The
+server compares it with the available build when it accepts the request, and
+answers `stale` when it moved. The job then installs the build the gallery
+lists when it runs; it does not compare it with `expected_to` again. The
+integrity checks of the gallery entry (SHA-256, signature policy) run before
+the swap. A request without `expected_to` upgrades to whatever is available.
+
+A request is never refused as `no_update` from an old list. When the last
+successful check is older than five minutes, or there is none, the request first
+runs a check (the one of **Check now**, shared with a check that already runs)
+and waits for it at most 15 seconds. The fresh list decides. When that check
+fails or runs out of time the request is accepted, and the job reports what
+happens. A request for a build with `expected_to` is compared with the list as
+it is.
+
+An upgrade that fails after it started ends the job with an `error_key` next to
+the `error` text in the status of the job (`GET /backends/jobs/{id}`):
+
+| `error_key` | The step that failed |
+|---|---|
+| `download` | The new build could not be fetched or staged. |
+| `verify` | A checksum or signature check refused the new build, or its content is not a runnable backend. |
+| `swap` | The new build could not be moved into place. The installed build is restored. |
+| `start` | The new build was moved into place but did not start. See below: the previous build is normally back. |
+| `not_installed`, `no_update`, `stale` | As above, when the request was accepted and the state changed before the job ran. |
+| `unknown` | Any other failure. |
+
+Read the `error_key`, not the text: the text can change. Cancelled jobs have no
+`error_key`, and neither has a failed install. A panic in an upgrade ends as
+`unknown`. In distributed mode the key is stored with the operation record
+(`gallery_operations.error_key`, added by the automatic migration at start-up),
+so every frontend and the history (`errorKey`) have it.
+
+**When the new build does not start.** An upgrade keeps the build you have
+until the new one has started once. After the new build is moved into place
+and its metadata is written, LocalAI starts it from its final path, the way a
+model load starts a backend, on a free local port of its own, and waits up to
+40 seconds for it to answer a health check. Then it stops it again. When
+the new build answered, the previous build is kept for a
+[roll back](#going-back-to-the-previous-build), or deleted when keeping is off.
+
+When the new build exits, or does not answer in time, LocalAI puts the previous
+build and its metadata back, registers the backends again, and ends the job
+with `error_key` `start` and `rolled_back: true`. The `error` text ends with the
+last lines the new build wrote (at most 512 bytes), for example a missing
+shared library. The backend then runs the version it ran before. A metadata
+write or a backend registration that fails after the swap is handled the same
+way, with `error_key` `swap`. When the previous build cannot be put back,
+`rolled_back` is false, the text says so, and the failed build stays in place
+for diagnosis next to the previous one (`<name>.backup`). The next upgrade
+moves that previous build to `<name>.backup.kept-<time>` instead of deleting
+it.
+
+A forced reinstall of an installed backend (`force: true`) puts the replaced
+build back in the same way when the new one does not start. A first install starts nothing.
+
+#### Going back to the previous build
+
+LocalAI keeps the build that the last upgrade of a gallery or library backend
+replaced, next to the installed one. **Roll back** in the
+[history of the Changes page]({{% relref "/administration/activity#roll-back" %}})
+puts it back. Nothing is downloaded, so it also works offline.
+
+- One build is kept for each backend. The next upgrade replaces it, and removing
+  the backend removes it.
+- The kept build is started once as a check, like a new build. If it does not
+  start, the installed build stays.
+- Models that run on the backend stop. Their next load uses the build that is
+  now installed.
+- The backend is then on hold: automatic updates skip it (`held: true` in
+  `GET /api/backends/updates`) until you update it, release the hold, or undo
+  the roll back.
+- A meta backend has no build of its own. Roll back the build it points at.
+- A backend that the system provides is never upgraded, so nothing is kept.
+- With backend installs turned off (`--disable-backend-install`) a roll back is
+  refused.
+- When the disk runs low, a cleanup can delete a kept build. The history then
+  offers no roll back.
+
+A kept build uses as much disk space as the installed one. **Previous versions**
+on the History tab shows the size and deletes them. Turn keeping off with
+`keep_previous_versions` in the settings, or `--keep-previous-versions=false`.
+
+#### Limits of the start check
+
+- It proves that the build starts and listens. It loads no model, so it does
+  not prove that a model loads, or that it loads on the GPU. A build that starts
+  but fails to load a model is found at the next load.
+- Models that run on the backend keep running during the check: the check uses
+  its own process and port, and running processes keep the files of the build
+  they started from.
+- Cancelling the job stops the check and puts the previous build back.
+- The check runs the downloaded build as the user LocalAI runs as. Without
+  strict integrity, a build with no SHA-256 and no signature policy runs at
+  this point, at upgrade time, and not only at the next model load.
 
 Limits:
 
@@ -436,7 +726,7 @@ backends or system path and exit with an error instead of installing one.
 
 ## The backend library and the generated gallery
 
-The backend library, `gallery/backends/index.yaml`, is the **source of truth** of the backends, the way the model library is for the models. Edits go there. The backend gallery, `backend/index.yaml`, is a **generated copy** of it. It stays only so that releases from before the cutover, which read the gallery, keep working. Never edit it by hand; CI fails when it differs from the generated copy.
+The backend library, `gallery/backends/index.yaml`, is the **source of truth** of the backends, the way the model library is for the models. Edits go there. The backend gallery, `backend/index.yaml`, is a **generated copy** of it. It stays only so that releases from before the cutover, which read the gallery, keep working. Never edit it by hand; CI fails when it differs from the generated copy. LocalAI reads the library from the index mirror, `https://index.localai.io/backend-library`, first and from GitHub second; see [the backend library]({{% relref "/addons/install-and-update#the-backend-library" %}}).
 
 An entry of the library is one backend image for one platform, pinned by a digest. It carries what the gallery carried: the name, `alias`, `description`, `license`, `urls`, `tags`, an `icon` URL, the ordered `mirrors` and the `capabilities` map of a meta backend. A development image (a `master-` tag) keeps its tag and has no digest in the library; the install pins it. The [Add-ons page]({{% relref "/addons/install-and-update#a-backend-entry" %}}) lists every field.
 
@@ -508,6 +798,14 @@ and one optional file, `metadata.json`:
   `backend: cpu-audio-cpp` to keep VRAM free for other models.
 - `meta_backend_for`: points a meta entry at a concrete backend
   directory installed next to it.
+- `localai_version`: the version of the LocalAI release that installed
+  the backend. A backend keeps its files, including the Python
+  environment of a Python backend, on the backends volume when you
+  upgrade the LocalAI image. If such a backend then fails to load, the
+  error adds the version that installed it and the running version, and
+  tells you to upgrade or reinstall the backend
+  (`local-ai backends install <name>`). Source builds have no version
+  and do not write this field.
 
 A directory without `metadata.json` is a plain backend under its
 directory name. Gallery installs write this metadata automatically
@@ -610,12 +908,12 @@ For getting started, see the available backends in LocalAI here: https://github.
 
 LocalAI supports various types of backends:
 
-- **LLM Backends**: For running language models (e.g., llama.cpp, vLLM, vllm.cpp, SGLang, transformers, MLX, the experimental [Strata engine]({{% relref "/models/engines/strata" %}}) (NVIDIA CUDA, AMD ROCm, Intel SYCL, Apple Metal, prebuilt engine packages), and [RKLLM on Rockchip NPUs]({{% relref "/models/engines/rkllm" %}}) through the cloud-proxy backend)
-- **Speech-to-Text Backends**: For transcription, forced alignment and speaker diarization (e.g., whisper.cpp, parakeet.cpp, moss-transcribe.cpp, [NeMo-Speech.cpp]({{%relref "/models/engines/nemo-speech-cpp" %}}), faster-whisper, [Whisper-Medusa]({{%relref "/models/engines/whisper-medusa" %}}), FunASR/SenseVoice, NeMo, [audio.cpp]({{%relref "/models/engines/audio-cpp" %}}))
-- **Text-to-Speech Backends**: For speech synthesis (e.g., piper, Kokoro, VibeVoice, Qwen3-TTS, [NeMo-Speech.cpp]({{%relref "/models/engines/nemo-speech-cpp" %}}), [audio.cpp]({{%relref "/models/engines/audio-cpp" %}}))
-- **Sound Generation Backends**: For music and audio generation (e.g., ACE-Step, [audio.cpp]({{%relref "/models/engines/audio-cpp" %}}))
+- **LLM Backends**: For running language models (e.g., llama.cpp, vLLM, vllm.cpp, SGLang, transformers, MLX, the experimental [Strata engine]({{% relref "/models/engines/strata" %}}) (NVIDIA CUDA, AMD ROCm, Intel SYCL, Apple Metal, prebuilt engine packages), the experimental [colibri engine]({{% relref "/models/engines/colibri" %}}) (very large mixture-of-experts models with the experts streamed from disk; CPU, Vulkan, Apple Metal), and [RKLLM on Rockchip NPUs]({{% relref "/models/engines/rkllm" %}}) through the cloud-proxy backend)
+- **Speech-to-Text Backends**: For transcription, forced alignment and speaker diarization (e.g., whisper.cpp, parakeet.cpp, moss-transcribe.cpp, [NeMo-Speech.cpp]({{%relref "/models/engines/nemo-speech-cpp" %}}), FunASR/SenseVoice, [audio.cpp]({{%relref "/models/engines/audio-cpp" %}}), [TinyASR]({{%relref "/models/engines/tinyasr" %}}))
+- **Text-to-Speech Backends**: For speech synthesis (e.g., piper, Kokoro, `vibevoice-cpp`, `qwen3-tts-cpp`, [NeMo-Speech.cpp]({{%relref "/models/engines/nemo-speech-cpp" %}}), [audio.cpp]({{%relref "/models/engines/audio-cpp" %}}))
+- **Sound Generation Backends**: For music and audio generation (e.g., `acestep-cpp`, [audio.cpp]({{%relref "/models/engines/audio-cpp" %}}))
 - **Sound Classification Backends**: For sound-event classification / audio tagging - identifying everyday sounds like baby cry, glass breaking, alarms (e.g., ced.cpp)
-- **Image & Video Generation Backends**: For diffusion and audio-conditioned avatar models (e.g., stable-diffusion.cpp, diffusers, vLLM-Omni, [MLX-Video on Apple Silicon]({{%relref "/models/capabilities/vision/video-generation" %}}), [LongCat-Video]({{%relref "/models/capabilities/vision/video-generation" %}}), [MiniMax-H3 on stable-diffusion.cpp]({{%relref "/models/capabilities/vision/video-generation" %}}))
+- **Image & Video Generation Backends**: For diffusion and audio-conditioned avatar models (e.g., stable-diffusion.cpp, diffusers, vLLM-Omni, [MLX-Video on Apple Silicon]({{%relref "/models/capabilities/vision/video-generation" %}}), [LongCat-Video]({{%relref "/models/capabilities/vision/video-generation" %}}), [avatarforcing.cpp talking heads]({{%relref "/models/capabilities/vision/video-generation#avatarforcingcpp-talking-heads" %}}), [MiniMax-H3 on stable-diffusion.cpp]({{%relref "/models/capabilities/vision/video-generation" %}}))
 - **3D Generation Backends**: For image-to-3D mesh generation ([trellis2.cpp]({{%relref "/models/capabilities/vision/3d-generation" %}}): Microsoft TRELLIS.2, producing GLB assets with PBR textures)
 - **Vision & Detection Backends**: For object detection, segmentation, depth, and face/voice recognition (e.g., rf-detr.cpp, locate-anything.cpp, sam3.cpp, insightface)
 - **Time-Series Backends**: For quantile forecasting of numeric series ([timestral.cpp]({{%relref "/models/capabilities/text/forecast" %}}), Mistral's Timestral models)
@@ -625,14 +923,9 @@ LocalAI supports various types of backends:
 
 See the [Backend & Model Compatibility Table]({{%relref "/models/compatibility-table" %}}) for the full catalog.
 
-### DS4 request cancellation
+### ds4 backend
 
-The DS4 backend stops inference when a client cancels or disconnects, including
-when a streaming response can no longer be written. Already-streamed chunks
-cannot be retracted; DS4 does not flush incomplete buffered parser state or
-persist an abandoned request to the disk KV cache. Cancellation is cooperative:
-DS4 checks it at safe prompt-prefill and decode-loop boundaries, so a GPU kernel
-already in flight may finish before the request stops.
+The `ds4` backend runs upstream's `ds4-server`; see [the ds4 backend]({{%relref "/models/engines/ds4" %}}).
 
 ### llama.cpp request cancellation
 

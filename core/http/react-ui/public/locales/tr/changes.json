@@ -1,0 +1,183 @@
+{
+  "title": "Değişiklikler",
+  "supporting": "Bu sunucuda neler güncellenebilir, neler çalışıyor ve neler değişti.",
+  "tabs": {
+    "label": "Değişiklik görünümleri",
+    "available": "Kullanılabilir",
+    "running": "Çalışan",
+    "history": "Geçmiş"
+  },
+  "section": {
+    "backend": "Backendler",
+    "model": "Modeller",
+    "addon": "Eklentiler"
+  },
+  "auto": {
+    "backendOn": "Yeni backendleri kendisi kurar",
+    "backendOff": "Her backend güncellemesini siz başlatırsınız",
+    "addonOn": "Yeni eklenti sürümlerini kendisi kurar",
+    "addonOff": "Her eklenti güncellemesini siz başlatırsınız",
+    "model": "Modeller asla kendiliğinden güncellenmez",
+    "locked": "dağıtım tarafından ayarlandı",
+    "failed": "Otomatik güncellemeler değiştirilemedi: {{message}}"
+  },
+  "available": {
+    "runActive_one": "{{count}} öğelik bir güncelleme çalışıyor. Yeni güncellemeler o bitince başlayabilir.",
+    "runActive_other": "{{count}} öğelik bir güncelleme çalışıyor. Yeni güncellemeler o bitince başlayabilir.",
+    "seeRun": "Göster",
+    "updating": "Şu anda güncelleniyor: {{names}}"
+  },
+  "running": {
+    "emptyTitle": "Çalışan bir şey yok",
+    "emptyBody": "Güncellemeler, kurulumlar ve kaldırmalar çalışırken burada listelenir.",
+    "seeAvailable": "Kullanılabilir güncellemeleri göster",
+    "note": "Bu sayfayı kapatmak işi durdurmaz. Biten değişiklik Geçmiş bölümüne taşınır.",
+    "error": "Çalışan işler okunamadı.",
+    "now": "şimdi {{names}}"
+  },
+  "items": {
+    "show": "Öğeleri göster",
+    "hide": "Öğeleri gizle"
+  },
+  "ended": "Güncelleme sona erdi.",
+  "seeHistory": "Geçmiş’te göster",
+  "history": {
+    "week": "Son 7 gün:",
+    "total_one": "{{count}} değişiklik",
+    "total_other": "{{count}} değişiklik",
+    "onlyProblems": "Yalnızca sorunlar",
+    "kindLabel": "Türe göre filtrele",
+    "whoLabel": "Kişiye göre filtrele",
+    "took": "{{duration}} sürdü",
+    "version": "sürüm {{version}}",
+    "interrupted": "Sunucu bu iş bitmeden durdu.",
+    "resolved": "Sonraki bir değişiklik bunun yerini aldı.",
+    "emptyTitle": "Henüz değişiklik yok",
+    "emptyBody": "Güncellemeler, kurulumlar ve kaldırmalar bitince burada listelenir.",
+    "none": "Bu filtrelere uyan değişiklik yok.",
+    "clear": "Filtreleri temizle",
+    "error": "Geçmiş okunamadı.",
+    "missingRuns": "Bu listede güncellemeler eksik.",
+    "missingRecords": "Bu listede kurulumlar ve kaldırmalar eksik.",
+    "limitDays_one": "Değişiklikler {{count}} gün saklanır.",
+    "limitDays_other": "Değişiklikler {{count}} gün saklanır.",
+    "limitKeep": "En fazla en yeni {{count}} güncelleme çalıştırması ve diğer {{count}} değişiklik saklanır.",
+    "limitUnknown": "Bir kayıtta ad veya sürüm yoksa sunucu bunu bilmiyordur.",
+    "limitMemory": "Kurulumlar ve kaldırmalar: yalnızca son 50. {{appName}} yeniden başlayınca silinirler.",
+    "whoNote": "Sunucu bazı değişiklikleri kimin yaptığını bilmiyor. Bu filtre onları göstermez.",
+    "runGone": "O güncelleme artık geçmişte yok."
+  },
+  "kind": {
+    "all": "Tümü"
+  },
+  "kindTag": {
+    "backend": "Backend",
+    "model": "Model",
+    "addon": "Eklenti"
+  },
+  "who": {
+    "anyone": "Herkes",
+    "person": "Kişiler",
+    "assistant": "Asistan",
+    "api_key": "API anahtarı",
+    "auto": "Otomatik",
+    "addon": "Eklenti",
+    "for": "{{who}} ({{name}})"
+  },
+  "entry": {
+    "updates_one": "{{count}} güncelleme",
+    "updates_other": "{{count}} güncelleme",
+    "update": {
+      "done": "{{name}} güncellendi",
+      "failed": "{{name}} güncellenmedi",
+      "rolled_back": "{{name}} önceki sürüme döndü",
+      "unconfirmed": "{{name}} güncellemesi doğrulanmadı",
+      "skipped": "{{name}} güncellemesi atlandı",
+      "cancelled": "{{name}} güncellemesi iptal edildi"
+    },
+    "install": {
+      "done": "{{name}} kuruldu",
+      "failed": "{{name}} kurulmadı",
+      "cancelled": "{{name}} kurulumu iptal edildi"
+    },
+    "remove": {
+      "done": "{{name}} kaldırıldı",
+      "failed": "{{name}} kaldırılmadı",
+      "cancelled": "{{name}} kaldırma işlemi iptal edildi"
+    },
+    "rollback": {
+      "done": "{{name}} istek üzerine geri döndürüldü",
+      "failed": "{{name}} geri döndürülmedi",
+      "cancelled": "{{name}} geri dönüşü iptal edildi"
+    }
+  },
+  "outcome": {
+    "done": "Bitti",
+    "allDone": "Hepsi bitti"
+  },
+  "count": {
+    "done": "{{count}} bitti",
+    "rolled_back": "{{count}} geri alındı",
+    "failed": "{{count}} başarısız",
+    "unconfirmed": "{{count}} doğrulanmadı",
+    "skipped": "{{count}} atlandı",
+    "cancelled": "{{count}} iptal"
+  },
+  "rollback": {
+    "title": "{{name}} önceki sürüme döndürülsün mü?",
+    "undoTitle": "{{name}} için geri dönüş geri alınsın mı?",
+    "action": "Geri dön",
+    "undo": "Geri dönüşü geri al",
+    "starting": "Başlatılıyor",
+    "versions": "{{name}}, {{from}} sürümünden {{to}} sürümüne geçer.",
+    "versionsUnknown": "{{name}} saklanan sürüme geçer.",
+    "what": {
+      "backend": "Saklanan sürüm denetim için bir kez başlatılır. Bu backend'i kullanan modeller durur ve yeniden yüklendiklerinde saklanan sürümü kullanır. Başlamazsa hiçbir şey değişmez.",
+      "model": "Modelin ayarları ve dosyaları birlikte geri döner. Bu sırada model durur. Saklanan sürüm yüklenmezse şimdiki sürüm kalır."
+    },
+    "download": "{{size}} yeniden indirilmeli: bazı dosyaları artık bu sunucuda değil.",
+    "downloadUnknown": "Bazı dosyaları artık bu sunucuda değil ve yeniden indirilmeli. Boyutları bilinmiyor.",
+    "hold": "Ardından beklemede kalır: siz güncelleyene veya beklemeyi bırakana kadar otomatik güncellemeler ona dokunmaz.",
+    "holdEnds": "Bekleme biter ve güncellemeler geri dönüşten önceki gibi çalışır.",
+    "edited": "Bu modelin ayarları o değişiklikten sonra düzenlendi. Bu düzenlemeler geri alınır.",
+    "nodesLeft": "Bazı düğümler kendi sürümünü korur",
+    "node": {
+      "older_worker": "{{names}}: worker bu sunucudan eski ve önceki sürümü saklamıyor.",
+      "unreachable": "{{names}}: yanıt vermedi.",
+      "none": "{{names}}: önceki sürüm saklamıyor."
+    },
+    "runActive": "Bir güncelleme çalışıyor. Bitince yeniden dene.",
+    "refused": "Geri dönüş başlamadı: {{message}}",
+    "started": "{{name}} geri döndürülüyor"
+  },
+  "kept": {
+    "title": "Önceki sürümler",
+    "on": "Güncellemenin değiştirdiği sürümü saklar",
+    "off": "Önceki sürümleri saklamaz",
+    "total_one": "{{count}} sürüm saklanıyor, {{size}}",
+    "total_other": "{{count}} sürüm saklanıyor, {{size}}",
+    "none": "Şu anda saklanan yok.",
+    "show": "Göster",
+    "hide": "Gizle",
+    "deleteAll": "Tümünü sil",
+    "delete": "Sil",
+    "deleteNamed": "{{name}} önceki sürümünü sil",
+    "deleteTitle": "{{name}} önceki sürümü silinsin mi?",
+    "deleteBody": "Bu işlem {{size}} yer açar. {{name}} olduğu gibi kurulu kalır ve artık geri döndürülemez.",
+    "deleteAllTitle": "Tüm önceki sürümler silinsin mi?",
+    "deleteAllBody": "Bu işlem {{size}} yer açar. Kurulu olanlar değişmez ve yeni bir güncellemeye kadar hiçbir şey geri döndürülemez.",
+    "installed": "şu an kurulu: {{version}}",
+    "error": "Önceki sürümler okunamadı.",
+    "failed": "Bu işlem olmadı: {{message}}",
+    "reason": {
+      "busy": "Şu anda değiştiriliyor.",
+      "files_missing": "Bazı dosyaları yok ve yeniden indirilemiyor.",
+      "files_shared": "Dosyalarını başka bir model kullanıyor.",
+      "backend_missing": "Gereken backend kurulu değil.",
+      "no_record": "Daha eski bir LocalAI sürümü yalnızca dosyaları sakladı, bu yüzden geri dönülemez.",
+      "installs_disabled": "Backend değişiklikleri bu sunucuda kapalı.",
+      "no_node": "Onu saklayan hiçbir düğüm yanıt vermiyor.",
+      "other": "Şu anda geri dönülemez."
+    }
+  }
+}

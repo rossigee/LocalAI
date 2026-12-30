@@ -1,5 +1,5 @@
 // The add-on upgrades this browser started, kept outside any page so a running
-// upgrade survives a change of route and shows up in the Activity page.
+// upgrade survives a change of route and shows up in the Changes page.
 //
 // The add-on owner keeps its own operation journal; the page only follows it.
 // This store does not decide anything: it submits the administrator's upgrade
@@ -10,6 +10,7 @@
 // Disconnecting only detaches the observer; accepted work belongs to the owner.
 import { createActionBook, effectOutcome } from '../components/addons/actionBook.js'
 import { runLifecycle, settleOperation } from '../components/addons/lifecycleFlow.js'
+import { PUBLISHER_REFUSALS } from '../components/addons/errors.js'
 import { HOST_FAILURES, updateErrorKey, updateView, upgradeBody } from '../components/addons/updateState.js'
 import { AddonsError } from './addonsApi.js'
 import { endedAsCancelled, upgradeStatusFields } from './addonUpgradeRows.js'
@@ -286,7 +287,9 @@ export function createUpgradeStore({ now = Date.now, waits, sleep, book = create
         settle(jobID, { ...failed, outcome: 'cancelled', state: undefined })
         return { ok: false, outcome: 'cancelled', message: 'canceled' }
       }
-      const errorKey = outcome === 'not_applied' ? 'operation_conflict' : (HOST_FAILURES.has(failed && failed.failureCode) ? failed.failureCode : 'upgrade_failed')
+      const code = failed?.failureCode
+      const failure = HOST_FAILURES.has(code) || PUBLISHER_REFUSALS.has(code) ? code : 'upgrade_failed'
+      const errorKey = outcome === 'not_applied' ? 'operation_conflict' : failure
       patch(jobID, { state: 'failed', cancellable: false, unknown: false, error: errorKey, errorKey, operationId })
       return { ok: false, outcome, message: errorKey }
     },
@@ -378,14 +381,24 @@ export function createUpgradeStore({ now = Date.now, waits, sleep, book = create
       return store.start(api, fresh, { current })
     },
 
+    // Browser-only operations are scoped to the installation they started
+    // against. A replacement or removal retires that observer, even if the
+    // replacement has the same version. Never detach an operation in flight.
+    reconcileInstalled(installed) {
+      for (const op of snapshot.live) {
+        if (op.state !== 'failed' || !op.baseGeneration) continue
+        const record = installed.find(rec => rec.id === op.addonId)
+        if (!record || record.generation > op.baseGeneration) {
+          book.resolve(op.addonId, op.key)
+          store.dismiss(op.jobID)
+        }
+      }
+    },
+
     dismiss(jobID) {
       const op = snapshot.live.find(o => o.jobID === jobID)
       if (!op || op.state !== 'failed') return
       settle(jobID, { ...op, outcome: 'failed', state: undefined })
-    },
-
-    clearRecords() {
-      emit({ ...snapshot, records: [] })
     },
 
     forAddon(addonId) {

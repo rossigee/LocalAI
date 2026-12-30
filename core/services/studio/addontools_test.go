@@ -8,12 +8,14 @@ import (
 	"sync"
 
 	"github.com/mudler/LocalAI/core/services/addons/gateway"
+	"github.com/mudler/LocalAI/core/services/addons/hostops"
 	addontools "github.com/mudler/LocalAI/core/services/addons/tools"
 	"github.com/mudler/LocalAI/core/services/studio"
 	"github.com/mudler/LocalAI/core/services/studio/session"
 	"github.com/mudler/LocalAI/core/services/studio/store"
 	"github.com/mudler/LocalAI/core/services/studio/studiotest"
 	"github.com/mudler/LocalAI/core/services/studio/workspace"
+	"github.com/mudler/LocalAI/pkg/addons/contract"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -26,25 +28,47 @@ type fakeAddons struct {
 	// bindings holds, for each call, the binding the host named in the
 	// context of the call ("" when it named none).
 	bindings []string
-	err      error
+	// requesters is who the host said asked, for each call that said.
+	requesters []contract.Requester
+	err        error
 	// userSettings are the per-person settings the add-ons declare.
 	userSettings []studio.AddonUserSettingSet
 	settingsErr  error
 	// held, when set, makes a call of the tool it names leave a write waiting,
 	// as the broker does for a connection that asks first. The fields below
 	// stand for the owner's proposal store.
-	held      *addontools.HeldProposal
-	heldTool  string
-	heldState map[string]string
-	heldErr   *studio.AddonHoldFailure
-	confirmed []string
-	cancelled []string
+	held     *addontools.HeldProposal
+	heldTool string
+	// heldSeq gives each held call its own proposal ID (the ID, a dash and the
+	// number of the call).
+	heldSeq       bool
+	heldStateErr  error
+	heldCalls     int
+	heldState     map[string]string
+	outputResult  string
+	confirmedChat string
+	heldErr       *studio.AddonHoldFailure
+	// heldErrState is the state a failed confirmation leaves the proposal in;
+	// "" leaves it as it was.
+	heldErrState string
+	// heldRefused makes a confirmation answer that nothing was applied.
+	heldRefused bool
+	// confirmWait, when set, holds a confirmation until it is closed.
+	confirmWait chan struct{}
+	confirmedAs hostops.Binding
+	confirmedBy contract.Actor
+	confirmed   []string
+	cancelled   []string
+	cancelErr   error
 }
 
 // HeldState, ConfirmHeld and CancelHeld make the fake a studio.AddonHolds.
 func (f *fakeAddons) HeldState(_ context.Context, _, id string) (studio.AddonHeld, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.heldStateErr != nil {
+		return studio.AddonHeld{}, f.heldStateErr
+	}
 	st, ok := f.heldState[id]
 	if !ok {
 		st = "pending"
@@ -52,26 +76,57 @@ func (f *fakeAddons) HeldState(_ context.Context, _, id string) (studio.AddonHel
 	return studio.AddonHeld{State: st, Digest: f.held.Digest}, nil
 }
 
-func (f *fakeAddons) ConfirmHeld(_ context.Context, _, id, digest string) (studio.AddonHeldResult, error) {
+func (f *fakeAddons) ConfirmHeld(ctx context.Context, _, id, digest string) (studio.AddonHeldResult, error) {
+	f.mu.Lock()
+	wait := f.confirmWait
+	f.mu.Unlock()
+	if wait != nil {
+		<-wait
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.confirmedAs, _ = hostops.BindingOf(ctx)
+	f.confirmedBy, _ = studio.PersonConfirm(ctx)
 	if digest != f.held.Digest {
 		return studio.AddonHeldResult{}, &studio.AddonHoldFailure{Reason: "forbidden"}
 	}
 	if f.heldErr != nil {
+		if f.heldErrState != "" {
+			if f.heldState == nil {
+				f.heldState = map[string]string{}
+			}
+			f.heldState[id] = f.heldErrState
+		}
 		return studio.AddonHeldResult{}, f.heldErr
+	}
+	if f.heldRefused {
+		if f.heldErrState != "" {
+			if f.heldState == nil {
+				f.heldState = map[string]string{}
+			}
+			f.heldState[id] = f.heldErrState
+		}
+		return studio.AddonHeldResult{}, nil
 	}
 	if f.heldState == nil {
 		f.heldState = map[string]string{}
 	}
 	f.heldState[id] = "applied"
 	f.confirmed = append(f.confirmed, id)
+	if f.outputResult != "" {
+		b, _ := hostops.BindingOf(ctx)
+		f.confirmedChat = b.ChatID
+		return studio.AddonHeldResult{Applied: true, OutputResult: f.outputResult}, nil
+	}
 	return studio.AddonHeldResult{Applied: true, Link: "https://example.test/issues/7", ID: "#7"}, nil
 }
 
 func (f *fakeAddons) CancelHeld(_ context.Context, _, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.cancelErr != nil {
+		return f.cancelErr
+	}
 	if f.heldState == nil {
 		f.heldState = map[string]string{}
 	}
@@ -98,9 +153,21 @@ func (f *fakeAddons) Call(ctx context.Context, user, conv, name string, args jso
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, fmt.Sprintf("%s|%s|%s|%s", user, conv, name, args))
 	f.bindings = append(f.bindings, gateway.ConnectionOverride(ctx))
+	if r, ok := contract.RequesterFrom(ctx); ok {
+		f.requesters = append(f.requesters, r)
+	}
 	if f.held != nil && name == f.heldTool {
-		addontools.OutcomeFrom(ctx).Held(*f.held)
-		return "The add-on proposed a change. Nothing has been changed.", nil
+		h := *f.held
+		if f.heldSeq {
+			f.heldCalls++
+			h.ID = fmt.Sprintf("%s-%d", h.ID, f.heldCalls)
+		}
+		addontools.OutcomeFrom(ctx).Held(h)
+		// The form the host gives a chat for a held write (studioAddonText): a
+		// proposal document with the reference and a note for the model.
+		return addontools.ToolResult{Kind: addontools.ResultProposal, Tool: name,
+			Proposal: &addontools.ProposalRef{ID: h.ID, AddonID: f.held.AddonID, Action: "write", State: "pending", Hold: f.held.Hold},
+			Note:     "The add-on proposed a change. Nothing has been changed."}.JSON(), nil
 	}
 	return "result of " + name, nil
 }

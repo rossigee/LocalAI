@@ -310,6 +310,8 @@ func initDistributed(cfg *config.ApplicationConfig, authDB *gorm.DB, configLoade
 	// Bound durable heartbeat writes: a beat that only carries a fresher
 	// timestamp is what turned backend_nodes into a 460 MB six-row table.
 	registry.SetHeartbeatCheckpoint(cfg.Distributed.NodeHeartbeatCheckpointOrDefault())
+	// The default deadline of a node drain (see nodes.DrainNode).
+	registry.SetDrainTimeout(cfg.Distributed.DrainTimeoutOrDefault())
 
 	// Measure the vacuum horizon. The 42 days it stayed open went unnoticed
 	// because no gauge reported it until models started failing to load.
@@ -393,6 +395,7 @@ func initDistributed(cfg *config.ApplicationConfig, authDB *gorm.DB, configLoade
 		Registry:       registry,
 		InstallTimeout: cfg.Distributed.BackendInstallTimeoutOrDefault(),
 		UpgradeTimeout: cfg.Distributed.BackendUpgradeTimeoutOrDefault(),
+		KeepPrevious:   func() bool { return cfg.KeepPreviousVersions },
 		Token:          cfg.Distributed.WorkerAuthToken(),
 		S3Staging:      cfg.Distributed.StorageURL != "",
 		FileManager:    fileMgr,
@@ -590,11 +593,19 @@ func initDistributed(cfg *config.ApplicationConfig, authDB *gorm.DB, configLoade
 	var pinnedResolver nodes.PinnedModelResolver
 	var modelFiles func(string) []string
 	var finalizeLoad func(context.Context, string, *pb.ModelOptions) error
+	var modelLoadTimeoutFor func(string) time.Duration
 	if configLoader != nil {
 		// The key of a remote (and an inline proxy api_key) is put into the
 		// options only when a load is sent to a worker; the registry never
 		// stores it.
 		finalizeLoad = backend.LoadOptionsFinalizer(configLoader)
+		modelLoadTimeoutFor = func(modelID string) time.Duration {
+			cfg, ok := configLoader.GetModelConfig(modelID)
+			if !ok {
+				return 0
+			}
+			return cfg.LoadTimeoutDuration()
+		}
 		conflictResolver = configLoader
 		pinnedResolver = configLoader
 		if cfg.SystemState != nil {
@@ -604,11 +615,16 @@ func initDistributed(cfg *config.ApplicationConfig, authDB *gorm.DB, configLoade
 	if pinned != nil {
 		pinnedResolver = pinned
 	}
+	var modelsPath string
+	if cfg.SystemState != nil {
+		modelsPath = cfg.SystemState.Model.ModelsPath
+	}
 	modelCleanup := nodes.NewModelCleanupService(registry, remoteUnloader)
 	router := nodes.NewSmartRouter(registry, nodes.SmartRouterOptions{
 		Unloader:         remoteUnloader,
 		ModelCleanup:     modelCleanup,
 		FileStager:       fileStager,
+		InputRoots:       stagedInputRoots(cfg),
 		ClientFactory:    clientFactory,
 		GalleriesJSON:    routerGalleriesJSON,
 		AuthToken:        routerAuthToken,
@@ -616,10 +632,12 @@ func initDistributed(cfg *config.ApplicationConfig, authDB *gorm.DB, configLoade
 		ConflictResolver: conflictResolver,
 		PinnedResolver:   pinnedResolver,
 		ModelFiles:       modelFiles,
+		OutputHider:      nodes.NewOutputHider(workerHTTPDial, routerAuthToken),
 		PrefixProvider:   prefixProvider,
 		PrefixConfig:     prefixCfg,
 		Pressure:         pressure,
 		SharedModels:     cfg.Distributed.SharedModels,
+		ModelsPath:       modelsPath,
 		// Object storage means a worker reads the model files from it, so staging
 		// sends no file bytes over the route to the worker.
 		StagingThroughStore: cfg.Distributed.StorageURL != "",
@@ -638,6 +656,9 @@ func initDistributed(cfg *config.ApplicationConfig, authDB *gorm.DB, configLoade
 		// DeadlineExceeded and going looking for a knob. A non-zero value here is
 		// an explicit override and is used verbatim.
 		ModelLoadTimeout: cfg.Distributed.ModelLoadTimeout,
+		// A model's own load_timeout wins over both for that model.
+		ModelLoadTimeoutFor:   modelLoadTimeoutFor,
+		BackendInstallTimeout: cfg.Distributed.BackendInstallTimeoutOrDefault(),
 		// Cap how long a cold load may hold the per-model advisory lock. Derived
 		// from BOTH configured budgets it has to cover, so raising either the
 		// install timeout (slow links pulling multi-GB images) or the model load
@@ -650,6 +671,7 @@ func initDistributed(cfg *config.ApplicationConfig, authDB *gorm.DB, configLoade
 		// Bounds the REQUEST, not the load: a caller out of budget gets 503 with
 		// live staging progress while the job keeps running underneath.
 		ModelLoadWait:        cfg.Distributed.ModelLoadWait,
+		ModelLoadStall:       cfg.Distributed.ModelLoadStall,
 		LoadOptionsFinalizer: finalizeLoad,
 	})
 
@@ -667,6 +689,17 @@ func initDistributed(cfg *config.ApplicationConfig, authDB *gorm.DB, configLoade
 	router.StagingTracker().SetPublisher(broadcaster)
 	if _, err := router.StagingTracker().SubscribeBroadcasts(broadcaster); err != nil {
 		xlog.Warn("Failed to subscribe to staging progress broadcasts", "error", err)
+	}
+
+	// A heartbeat reaches one frontend and a request is measured by the one that
+	// serves it, so the replicas share what they observe about the workers.
+	// Without it each shows only its own, which is no reason not to start.
+	if err := registry.StartTelemetrySync(cfg.Context, broadcaster); err != nil {
+		xlog.Warn("Failed to share worker telemetry between frontends", "error", err)
+	}
+
+	if err := registry.StartLiveSync(cfg.Context, broadcaster, cfg.Distributed.InstanceID, clusterReg); err != nil {
+		xlog.Warn("Failed to share live worker throughput between frontends", "error", err)
 	}
 
 	// Create ReplicaReconciler for auto-scaling model replicas. Adapter +
@@ -790,7 +823,10 @@ func startMembership(ctx context.Context, db *gorm.DB, instanceID, advertisedAdd
 		ctx = context.Background()
 	}
 	if err := advisorylock.WithLockCtx(ctx, db, advisorylock.KeySchemaMigrate, func() error {
-		return cluster.Migrate(ctx, db)
+		if err := cluster.Migrate(ctx, db); err != nil {
+			return err
+		}
+		return migrateP2POwners(ctx, db)
 	}); err != nil {
 		return nil, fmt.Errorf("migrating cluster tables: %w", err)
 	}

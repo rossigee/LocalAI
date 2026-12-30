@@ -6,7 +6,7 @@ import { apiUrl } from '../utils/basePath'
 import { fromState } from '../utils/editorNav'
 import { settingsApi, modelsApi } from '../utils/api'
 import { cssVars } from '../utils/modelLedger'
-import LoadingSpinner from '../components/LoadingSpinner'
+import PageLoading from '../components/PageLoading'
 import Icon from '../components/Icon'
 import { readStored, writeStored } from '../utils/storage'
 import './traffic.css'
@@ -107,7 +107,7 @@ export default function Middleware() {
   const summaries = stepSummaries(status, events, t)
 
   return (
-    <div className="page page--wide tf-page" data-testid="middleware-page">
+    <div className="page tf-page" data-testid="middleware-page">
       <header className="tf-head">
         <div className="tf-head__lead">
           <h1 className="tf-title">{t('middleware.title')}</h1>
@@ -139,7 +139,7 @@ export default function Middleware() {
       <p className="tf-note-line">{t('middleware.orderNote')}</p>
 
       {loading && !status ? (
-        <div className="tf-loading"><LoadingSpinner size="lg" /></div>
+        <div className="tf-loading"><PageLoading /></div>
       ) : (
         <>
           {step === 'filtering' && <FilteringStep status={status} addToast={addToast} onChanged={fetchAll} />}

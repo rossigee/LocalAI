@@ -23,7 +23,7 @@ const EXPECTED = [
 const ROUTES = [
   '/app', '/app/chats/all', '/app/chats/skills', '/app/chats/agents', '/app/chats/triggers', '/app/chats/connectors',
   '/app/chats/conversion', '/app/files', '/app/collections', '/app/build', '/app/operate', '/app/models',
-  '/app/settings', '/app/usage', '/app/account', '/app/activity', '/app/traces', '/app/backends', '/app/updates',
+  '/app/settings', '/app/usage', '/app/account', '/app/changes?tab=history', '/app/traces', '/app/backends', '/app/changes',
 ]
 
 const PHONE = { width: 390, height: 844 }
@@ -56,8 +56,10 @@ test.describe('Removed pages', () => {
     ['/app/chats?model=some-model', /\/app\?model=some-model$/],
     ['/app/chats/agents', /\/app\/agents$/],
     ['/app/chats/skills', /\/app\/skills$/],
-    ['/app/chats/triggers', /\/app\/triggers$/],
-    ['/app/agent-jobs', /\/app\/triggers$/],
+    // The triggers became automations: the old addresses open the list.
+    ['/app/chats/triggers', /\/app\/automations$/],
+    ['/app/agent-jobs', /\/app\/automations$/],
+    ['/app/triggers', /\/app\/automations$/],
   ]
   for (const [from, to] of MAP) {
     test(`${from} opens its current page`, async ({ page }) => {
@@ -89,13 +91,16 @@ test.describe('Theme and language', () => {
   })
 
   test('switching the language to Italian changes the sidebar and leaves no raw key behind', async ({ page }) => {
+    // Five full page loads: too many for the default budget on a loaded CI
+    // runner with coverage.
+    test.slow()
     await page.goto('/app')
     await page.getByRole('button', { name: 'Change language' }).click()
     await page.getByRole('option', { name: /Italiano/ }).click()
     await expect(page.getByRole('link', { name: 'File', exact: true })).toBeVisible()
     for (const route of ['/app/chats/all', '/app/agents', '/app/files', '/app/skills']) {
       await page.goto(route)
-      await expect(page.getByRole('heading').first()).toBeVisible()
+      await expect(page.getByRole('heading').first()).toBeVisible({ timeout: 15_000 })
       const body = await page.locator('body').innerText()
       expect(body, route).not.toMatch(/\b(?:errors|composer|list|attach|agentsPage|skillsPage|triggersPage)\.[a-zA-Z]+\b/)
     }
@@ -173,7 +178,7 @@ test.describe('Keyboard', () => {
     const r = await page.request.post('/api/chats/skills', { data: { layer: 'personal', name: `kb-${Date.now().toString(36)}`, description: 'x', body: 'y' } })
     test.skip(!r.ok(), 'files are off on this server build')
     await page.reload()
-    await page.getByRole('button', { name: 'Delete' }).first().click()
+    await page.getByRole('button', { name: 'Delete', exact: true }).first().click()
     const dialog = page.getByRole('alertdialog')
     await expect(dialog).toBeVisible()
     await page.keyboard.press('Tab')

@@ -10,6 +10,8 @@ import HomeModelPicker from '../components/home/HomeModelPicker'
 import SessionSheet from '../components/talk/SessionSheet'
 // eslint-disable-next-line no-unused-vars
 import VoiceVisualizer from '../components/VoiceVisualizer'
+// eslint-disable-next-line no-unused-vars
+import Transcript, { Turn } from '../components/talk/Transcript'
 import { useMCPClient } from '../hooks/useMCPClient'
 import { loadClientMCPServers } from '../utils/mcpClientStorage'
 import { useAuth } from '../context/AuthContext'
@@ -147,15 +149,19 @@ export default function Talk() {
   const localStreamRef = useRef(null)
   const audioRef = useRef(null)
   const hasErrorRef = useRef(false)
+  // Bumped when a call starts, ends or the page goes away. A connect that is
+  // still waiting (permission prompt, ICE, the offer) checks it after each
+  // wait and gives up, so it cannot open a call nobody is in.
+  const attemptRef = useRef(0)
 
   // Diagnostics refs
   const audioCtxRef = useRef(null)
   const analyserRef = useRef(null)
   const diagFrameRef = useRef(null)
+  const diagData = useRef(null)
   const statsIntervalRef = useRef(null)
   const waveCanvasRef = useRef(null)
   const specCanvasRef = useRef(null)
-  const transcriptEndRef = useRef(null)
 
   // Diagnostics stats (not worth re-rendering for every frame)
   const [diagStats, setDiagStats] = useState({
@@ -177,14 +183,6 @@ export default function Talk() {
       .finally(() => setModelsLoading(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
-  // Auto-scroll the transcript's own overflow container. scrollIntoView bubbles
-  // to every scrollable ancestor (incl. the window), which yanked the whole
-  // page down to the transcript box on mount; scoping to the box avoids it.
-  useEffect(() => {
-    const box = transcriptEndRef.current?.parentElement
-    box?.scrollTo({ top: box.scrollHeight, behavior: 'smooth' })
-  }, [transcript])
 
   // Mirror Chat.jsx: connect / disconnect client MCP servers as the user toggles them.
   useEffect(() => {
@@ -442,6 +440,9 @@ export default function Talk() {
       return
     }
 
+    const attempt = ++attemptRef.current
+    const superseded = () => attempt !== attemptRef.current
+
     hasErrorRef.current = false
     setInterrupted(false)
     setHearing(false)
@@ -450,6 +451,12 @@ export default function Talk() {
 
     try {
       const localStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      // The prompt can be answered long after End: this stream is not in any
+      // ref yet, so it has to be released here.
+      if (superseded()) {
+        localStream.getTracks().forEach(track => track.stop())
+        return
+      }
       localStreamRef.current = localStream
 
       const pc = new RTCPeerConnection({})
@@ -499,15 +506,20 @@ export default function Talk() {
         }
         setTimeout(resolve, 5000)
       })
+      if (superseded()) return
 
       const data = await realtimeApi.call({
         sdp: pc.localDescription.sdp,
         model: selectedModel,
         localai_assistant: manageMode,
       })
+      if (superseded()) return
 
       await pc.setRemoteDescription({ type: 'answer', sdp: data.sdp })
     } catch (err) {
+      // The failure of an abandoned attempt (its peer is closed) must not
+      // touch the page or the call that replaced it.
+      if (superseded()) return
       hasErrorRef.current = true
       if (err?.name === 'NotAllowedError' || err?.name === 'SecurityError' || err?.name === 'PermissionDeniedError') {
         updateStatus('blocked')
@@ -523,6 +535,7 @@ export default function Talk() {
 
   // ── Disconnect ──
   const disconnect = useCallback(() => {
+    attemptRef.current++
     stopDiagnostics()
     if (dcRef.current) { dcRef.current.close(); dcRef.current = null }
     if (pcRef.current) { pcRef.current.close(); pcRef.current = null }
@@ -542,6 +555,7 @@ export default function Talk() {
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      attemptRef.current++
       stopDiagnostics()
       if (dcRef.current) dcRef.current.close()
       if (pcRef.current) pcRef.current.close()
@@ -580,10 +594,16 @@ export default function Talk() {
       source.connect(analyser)
       audioCtxRef.current = ctx
       analyserRef.current = analyser
+      diagData.current = {
+        timeData: new Float32Array(analyser.fftSize),
+        freqData: new Float32Array(analyser.frequencyBinCount),
+        lastDraw: -Infinity,
+        lastStats: -Infinity,
+      }
       setDiagStats(prev => ({ ...prev, sampleRate: ctx.sampleRate + ' Hz' }))
     }
 
-    if (!diagFrameRef.current) drawDiagnostics()
+    if (!diagFrameRef.current) diagFrameRef.current = requestAnimationFrame(drawDiagnostics)
     if (!statsIntervalRef.current) {
       pollWebRTCStats()
       statsIntervalRef.current = setInterval(pollWebRTCStats, 1000)
@@ -591,23 +611,29 @@ export default function Talk() {
   }
 
   function stopDiagnostics() {
+    diagData.current = null
     if (diagFrameRef.current) { cancelAnimationFrame(diagFrameRef.current); diagFrameRef.current = null }
     if (statsIntervalRef.current) { clearInterval(statsIntervalRef.current); statsIntervalRef.current = null }
     if (audioCtxRef.current) { audioCtxRef.current.close(); audioCtxRef.current = null; analyserRef.current = null }
   }
 
-  function drawDiagnostics() {
+  function drawDiagnostics(now) {
     const analyser = analyserRef.current
     if (!analyser) { diagFrameRef.current = null; return }
-    const colors = diagColors()
-
     diagFrameRef.current = requestAnimationFrame(drawDiagnostics)
+    // The scopes can refresh faster than the numbers a person can read.
+    const data = diagData.current
+    if (now - data.lastDraw < 33) return
+    data.lastDraw = now
+    const refreshStats = now - data.lastStats >= 250
+    if (refreshStats) data.lastStats = now
+    const { timeData, freqData } = data
+    const colors = diagColors()
 
     // Waveform
     const waveCanvas = waveCanvasRef.current
     if (waveCanvas) {
       const wCtx = waveCanvas.getContext('2d')
-      const timeData = new Float32Array(analyser.fftSize)
       analyser.getFloatTimeDomainData(timeData)
       const w = waveCanvas.width, h = waveCanvas.height
       wCtx.fillStyle = colors.bg; wCtx.fillRect(0, 0, w, h)
@@ -621,18 +647,19 @@ export default function Talk() {
       }
       wCtx.stroke()
 
-      let sumSq = 0
-      for (let i = 0; i < timeData.length; i++) sumSq += timeData[i] * timeData[i]
-      const rms = Math.sqrt(sumSq / timeData.length)
-      const rmsDb = rms > 0 ? (20 * Math.log10(rms)).toFixed(1) : '-Inf'
-      setDiagStats(prev => ({ ...prev, rms: rmsDb + ' dBFS' }))
+      if (refreshStats) {
+        let sumSq = 0
+        for (let i = 0; i < timeData.length; i++) sumSq += timeData[i] * timeData[i]
+        const rms = Math.sqrt(sumSq / timeData.length)
+        const rmsDb = rms > 0 ? (20 * Math.log10(rms)).toFixed(1) : '-Inf'
+        setDiagStats(prev => ({ ...prev, rms: rmsDb + ' dBFS' }))
+      }
     }
 
     // Spectrum
     const specCanvas = specCanvasRef.current
     if (specCanvas && audioCtxRef.current) {
       const sCtx = specCanvas.getContext('2d')
-      const freqData = new Float32Array(analyser.frequencyBinCount)
       analyser.getFloatFrequencyData(freqData)
       const sw = specCanvas.width, sh = specCanvas.height
       sCtx.fillStyle = colors.bg; sCtx.fillRect(0, 0, sw, sh)
@@ -665,6 +692,7 @@ export default function Talk() {
       sCtx.beginPath(); sCtx.moveTo(x440, 0); sCtx.lineTo(x440, sh); sCtx.stroke()
       sCtx.fillStyle = colors.error; sCtx.fillText('440', x440 + 2, 10)
 
+      if (!refreshStats) return
       const peakFreq = peakBin * binHz
       const fundamentalBin = Math.round(440 / binHz)
       const fundamentalPower = Math.pow(10, freqData[fundamentalBin] / 10)
@@ -754,7 +782,7 @@ export default function Talk() {
   }
 
   return (
-    <div className="talk-page" data-view={view}>
+    <div className="page page--medium talk-page" data-view={view}>
       <header className="talk-hd">
         <h1 className="page-title talk-hd__title">{t('title')}</h1>
         <span className="talk-hd__sub">{t('subtitle')}</span>
@@ -936,32 +964,32 @@ export default function Talk() {
           )}
         </section>
 
-        <section className="talk-transcript" aria-label={t('transcript.title')}>
-          <div className="talk-transcript__head">
-            <h2>{t('transcript.title')}</h2>
-            <button type="button" className="talk-btn talk-btn--ghost" onClick={copyTranscript} disabled={transcript.length === 0} data-testid="talk-copy">
-              <Icon name="copy" /> {t('transcript.copy')}
-            </button>
-          </div>
-          <div className="talk-transcript__body" data-testid="talk-transcript">
-            {transcript.length === 0 && (
-              <p className="talk-transcript__empty">{noPipeline ? t('transcript.emptyNoPipeline') : t('transcript.empty')}</p>
-            )}
-            {transcript.map((entry, i) => {
-              if (entry.role === 'note') {
-                return <p key={entry.id || i} className="talk-turn talk-turn--note" data-role="note"><span className="talk-tag">{entry.text === 'tone' ? t('transcript.toneRequested') : t('transcript.interrupted')}</span></p>
-              }
-              const tool = entry.role === 'tool_call' || entry.role === 'tool_result'
-              return (
-                <div key={entry.id || i} className="talk-turn" data-role={entry.role}>
-                  <b>{t(`transcript.${entry.role}`)}</b>
-                  <p className={tool ? `talk-turn__tool${entry.role === 'tool_result' ? ' talk-turn__tool--result' : ''}` : undefined}>{entry.text}</p>
-                </div>
-              )
-            })}
-            <div ref={transcriptEndRef} />
-          </div>
-        </section>
+        <Transcript
+          title={t('transcript.title')}
+          copyLabel={t('transcript.copy')}
+          onCopy={copyTranscript}
+          canCopy={transcript.length > 0}
+          empty={transcript.length === 0 ? (noPipeline ? t('transcript.emptyNoPipeline') : t('transcript.empty')) : null}
+          testId="talk-transcript"
+          copyTestId="talk-copy"
+          follow={transcript}
+        >
+          {transcript.map((entry, i) => {
+            if (entry.role === 'note') {
+              return <p key={entry.id || i} className="talk-turn talk-turn--note" data-role="note"><span className="talk-tag">{entry.text === 'tone' ? t('transcript.toneRequested') : t('transcript.interrupted')}</span></p>
+            }
+            const tool = entry.role === 'tool_call' || entry.role === 'tool_result'
+            return (
+              <Turn
+                key={entry.id || i}
+                role={entry.role}
+                label={t(`transcript.${entry.role}`)}
+                text={entry.text}
+                textClass={tool ? `talk-turn__tool${entry.role === 'tool_result' ? ' talk-turn__tool--result' : ''}` : undefined}
+              />
+            )
+          })}
+        </Transcript>
       </div>
 
       {/* Hidden audio element for WebRTC playback */}

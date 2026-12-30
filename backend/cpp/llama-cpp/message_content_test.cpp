@@ -14,6 +14,8 @@
 //            out_of_range (e.g. bare SHA digest "5907e98526..." or "1e400")
 //            must not throw and must stay plain text.
 //   multimodal - last user message text + media -> typed-part array, media kept.
+//   reasoning_effort - merged as the top-level OpenAI field, not a template kwarg,
+//            so upstream maps none/off to thinking off and checks other levels.
 
 #include <cassert>
 #include <iostream>
@@ -26,6 +28,7 @@ using llama_grpc::normalize_message_content;
 using llama_grpc::normalize_template_message;
 using llama_grpc::build_reconstructed_message;
 using llama_grpc::ReconstructedMessageInput;
+using llama_grpc::merge_chat_template_kwargs;
 
 static int failures = 0;
 
@@ -259,10 +262,106 @@ static void test_reconstruction() {
     }
 }
 
+// ---- merge_chat_template_kwargs -----------------------------------------
+
+static void test_chat_template_kwargs() {
+    using json = ordered_json;
+    {
+        json body = json::object();
+        merge_chat_template_kwargs(body, json{{"enable_thinking", false}, {"reasoning_effort", "none"}});
+        check(body["reasoning_effort"] == "none", "effort_top_level");
+        check(!body["chat_template_kwargs"].contains("reasoning_effort"), "effort_not_a_kwarg");
+        check(body["chat_template_kwargs"]["enable_thinking"] == false, "other_keys_stay_kwargs");
+    }
+    {
+        // any level is passed through unchanged: the template's own vocabulary is upstream's to check
+        for (const char* level : {"off", "low", "medium", "xhigh", "max", "no_think"}) {
+            json body = json::object();
+            merge_chat_template_kwargs(body, json{{"reasoning_effort", level}});
+            check(body["reasoning_effort"] == level, std::string("level_passthrough_") + level);
+            check(!body.contains("chat_template_kwargs"), std::string("no_empty_kwargs_") + level);
+        }
+    }
+    {
+        json body = {{"reasoning_effort", "high"}};
+        merge_chat_template_kwargs(body, json{{"reasoning_effort", "none"}});
+        check(body["reasoning_effort"] == "high", "body_effort_kept");
+    }
+    {
+        json body = {{"chat_template_kwargs", {{"preserve_thinking", true}}}};
+        merge_chat_template_kwargs(body, json{{"enable_thinking", true}});
+        check(body["chat_template_kwargs"]["preserve_thinking"] == true &&
+              body["chat_template_kwargs"]["enable_thinking"] == true, "merges_into_existing_kwargs");
+    }
+    {
+        // a non-string reasoning_effort is not an OpenAI level: left to the template as before
+        json body = json::object();
+        merge_chat_template_kwargs(body, json{{"reasoning_effort", 2}});
+        check(!body.contains("reasoning_effort") && body["chat_template_kwargs"]["reasoning_effort"] == 2,
+              "non_string_effort_stays_kwarg");
+    }
+    {
+        json body = json::object();
+        merge_chat_template_kwargs(body, json::array());
+        merge_chat_template_kwargs(body, json());
+        check(body.empty(), "non_object_ignored");
+    }
+}
+
+// Images placed by the media marker, in any role.
+static void test_inline_media() {
+    const std::string marker = "<__media_x__>";
+    check(llama_grpc::count_media_markers("a" + marker + marker + "b", marker) == 2, "inline_count");
+    check(llama_grpc::count_media_markers("abc", "") == 0, "inline_count_no_marker");
+
+    struct Message {
+        std::string text;
+        const std::string& content() const { return text; }
+    };
+    using Images = std::vector<std::string>;
+    const std::vector<Message> messages = {{marker + "a"}, {"b"}, {marker + marker}};
+    auto placed = llama_grpc::place_images(messages, Images{"1", "2", "3", "4"}, marker);
+    check(placed.by_message == std::vector<Images>{{"1"}, {}, {"2", "3"}} && placed.unplaced == Images{"4"}, "place_images");
+    placed = llama_grpc::place_images(messages, Images{"1", "2"}, marker);
+    check(placed.by_message == std::vector<Images>{{"1"}, {}, {"2"}} && placed.unplaced.empty(), "place_images_too_few");
+    placed = llama_grpc::place_images(messages, Images{"1", "2"}, "");
+    check(placed.by_message == std::vector<Images>{{}, {}, {}} && placed.unplaced == Images{"1", "2"}, "place_images_no_marker");
+
+    ReconstructedMessageInput in;
+    in.role = "tool"; in.tool_call_id = "c1"; in.media_marker = marker;
+    in.content = "one" + marker + "two" + marker;
+    in.inline_images = {"AAAA", "data:image/png;base64,BBBB"};
+    auto m = build_reconstructed_message(in);
+    check(m["content"].is_array() && m["content"].size() == 4, "inline_parts", m.dump());
+    check(m["content"][0]["text"] == "one" && m["content"][2]["text"] == "two", "inline_text", m.dump());
+    check(m["content"][1]["image_url"]["url"] == "data:image/jpeg;base64,AAAA" &&
+              m["content"][3]["image_url"]["url"] == "data:image/png;base64,BBBB", "inline_images", m.dump());
+    check(m["tool_call_id"] == "c1", "inline_tool_call_id");
+
+    // The sanitizer before the template keeps a tool result with an image as parts.
+    auto sanitized = m;
+    llama_grpc::normalize_template_message(sanitized);
+    check(sanitized["content"] == m["content"], "inline_tool_survives_sanitizer", sanitized.dump());
+
+    // The last user message keeps its own place for the media without a marker.
+    in.role = "user"; in.tool_call_id = ""; in.is_last_user_msg = true;
+    in.content = marker + "look"; in.inline_images = {"AAAA"}; in.images = {"CCCC"};
+    m = build_reconstructed_message(in);
+    check(m["content"].size() == 3 && m["content"][0]["type"] == "image_url" && m["content"][1]["text"] == "look" &&
+              m["content"][2]["image_url"]["url"] == "data:image/jpeg;base64,CCCC", "inline_and_attached", m.dump());
+
+    // Without a marker in the content nothing changes.
+    in.content = "look"; in.inline_images = {};
+    m = build_reconstructed_message(in);
+    check(m["content"].size() == 2 && m["content"][0]["text"] == "look", "inline_absent", m.dump());
+}
+
 int main() {
     test_normalize();
     test_template_sanitizer();
     test_reconstruction();
+    test_inline_media();
+    test_chat_template_kwargs();
 
     if (failures == 0) {
         std::cout << "OK: all message_content tests passed\n";

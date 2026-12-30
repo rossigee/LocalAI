@@ -1,6 +1,7 @@
 package localai
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,14 +27,18 @@ import (
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/gallery"
 	"github.com/mudler/LocalAI/core/http/auth"
+	"github.com/mudler/LocalAI/core/http/changeorigin"
 	p2papi "github.com/mudler/LocalAI/core/http/endpoints/p2p"
 	"github.com/mudler/LocalAI/core/schema"
 	"github.com/mudler/LocalAI/core/services/cluster"
 	"github.com/mudler/LocalAI/core/services/galleryop"
+	"github.com/mudler/LocalAI/core/services/hosthistory"
+	"github.com/mudler/LocalAI/core/services/hosttelemetry"
 	"github.com/mudler/LocalAI/core/services/nodes"
 	"github.com/mudler/LocalAI/core/services/nodes/prefixcache"
 	"github.com/mudler/LocalAI/core/services/workerctl"
 	"github.com/mudler/LocalAI/pkg/httpclient"
+	"github.com/mudler/LocalAI/pkg/model"
 	"github.com/mudler/LocalAI/pkg/natsauth"
 	"github.com/mudler/LocalAI/pkg/vrambudget"
 )
@@ -124,13 +129,20 @@ type RegisterNodeRequest struct {
 	CPULogicalCores uint64  `json:"cpu_logical_cores,omitempty"`
 	CPUUsagePercent float64 `json:"cpu_usage_percent,omitempty"`
 	CPULoad1        float64 `json:"cpu_load_1,omitempty"`
+
+	// DefaultThreads is the thread count the worker uses for a model that
+	// sets none. The router sends it in place of the frontend's default.
+	DefaultThreads int `json:"default_threads,omitempty"`
 	// TotalDisk / AvailableDisk describe the filesystem backing the worker's
 	// MODELS directory (where staged weights land), not the root filesystem.
 	// Omitted by workers that predate the fields; the scheduler treats
 	// total_disk == 0 as "unknown" and leaves such a node in rotation.
 	TotalDisk     uint64 `json:"total_disk,omitempty"`
 	AvailableDisk uint64 `json:"available_disk,omitempty"`
-	GPUVendor     string `json:"gpu_vendor,omitempty"`
+	// ReclaimProtocol is sent by a worker that writes presence files and
+	// serves the storage reclaim verbs.
+	ReclaimProtocol int    `json:"reclaim_protocol,omitempty"`
+	GPUVendor       string `json:"gpu_vendor,omitempty"`
 	// GPUComputeCapability is the worker GPU's compute capability ("major.minor",
 	// e.g. "12.1" for GB10). Used by the router for per-arch option tuning.
 	GPUComputeCapability string `json:"gpu_compute_capability,omitempty"`
@@ -146,9 +158,24 @@ type RegisterNodeRequest struct {
 	// Workers older than this field omit it; we coerce 0 → 1 below to preserve
 	// historical single-replica behavior.
 	MaxReplicasPerModel int `json:"max_replicas_per_model,omitempty"`
+	// NodeWeight is the operator-set routing weight of the node (priority).
+	// Workers older than this field omit it; Register coerces < 1 to the default.
+	NodeWeight int `json:"node_weight,omitempty"`
 	// VRAMBudget is the worker's operator-set VRAM cap ("80%" or "12GB"). The
 	// registry resolves and enforces it against the raw reported VRAM.
 	VRAMBudget string `json:"vram_budget,omitempty"`
+	// MaxActiveBackends, MemoryReclaimerThreshold and ModelSwap are the
+	// memory settings the worker's env set. They win over the cluster
+	// settings for this node; an admin override wins over them.
+	MaxActiveBackends        *int     `json:"max_active_backends,omitempty"`
+	MemoryReclaimerThreshold *float64 `json:"memory_reclaimer_threshold,omitempty"`
+	ModelSwap                *bool    `json:"model_swap,omitempty"`
+	// DistributedMemoryEviction allows or forbids unloading idle models on
+	// this node for a model with an advisory size estimate. Nil: the
+	// cluster setting.
+	DistributedMemoryEviction *string `json:"distributed_memory_eviction,omitempty"`
+	// UnifiedMemory says the worker's GPU shares the system memory.
+	UnifiedMemory bool `json:"unified_memory,omitempty"`
 	// Version is the LocalAI build version reported by the worker at
 	// registration. Empty for workers registered before this field existed.
 	Version string `json:"version,omitempty"`
@@ -194,6 +221,8 @@ type registerOptions struct {
 	nats    NATSHandover
 	workers WorkerPeers
 	split   SplitNodes
+	staged  StagedModels
+	storage NodeStorage
 	routes  NodeRouteStates
 	// joins and joinLimiter are the join tokens and the throttle of the callers
 	// that present a token that is not valid.
@@ -204,6 +233,32 @@ type registerOptions struct {
 	// registration, so that a worker that joined with a join token does not need
 	// the registration token.
 	workerToken string
+	// secretRequired refuses a registration that proves nothing.
+	secretRequired bool
+	// loopGuard refuses a worker that would make a loop (WithLoopGuard).
+	loopGuard func(labels map[string]string) error
+}
+
+// WithLoopGuard refuses the registration of a worker for which guard returns
+// an error, with 409 and that error. A LocalAI instance that joins as a worker
+// says which instance it is in its labels, and the guard refuses the instance
+// itself and the instance that this one joined: the two would serve each
+// other's models in a loop. The check runs before a join token is spent.
+func WithLoopGuard(guard func(labels map[string]string) error) RegisterOption {
+	return func(o *registerOptions) { o.loopGuard = guard }
+}
+
+// WithRegistrationSecret makes a registration prove who the worker is: a join
+// token, the registration token of the frontend, the own credential of a node
+// that registers again, or a P2P pairing. Without it a frontend that has no
+// registration token accepts any caller, as it always did.
+//
+// The application sets it when authentication is off. No account protects
+// such a frontend, so an open registration there would let anyone who reaches
+// the port join as a worker and receive the requests that are sent to
+// workers.
+func WithRegistrationSecret() RegisterOption {
+	return func(o *registerOptions) { o.secretRequired = true }
 }
 
 // WithJoinTokens lets a worker register with a join token. The limiter may be
@@ -314,6 +369,11 @@ func RegisterNodeEndpoint(registry *nodes.NodeRegistry, expectedToken string, au
 		if err := c.Bind(&req); err != nil {
 			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, "invalid request body"))
 		}
+		if opts.loopGuard != nil {
+			if err := opts.loopGuard(req.Labels); err != nil {
+				return c.JSON(http.StatusConflict, nodeError(http.StatusConflict, err.Error()))
+			}
+		}
 
 		// A worker that joined with a worker invite proves who it is with its
 		// peer ID, which the P2P layer authenticated. It has no registration
@@ -324,8 +384,9 @@ func RegisterNodeEndpoint(registry *nodes.NodeRegistry, expectedToken string, au
 		// uses its peer ID. A worker that registers again uses the own credential
 		// that its first registration gave it. A new worker uses a join token, or
 		// the shared registration token when the frontend has one. A frontend with
-		// neither is open, as it always was. The registration token is for this
-		// step only: no other node route accepts it.
+		// neither is open, as it always was, unless a secret is required
+		// (WithRegistrationSecret). The registration token is for this step only:
+		// no other node route accepts it.
 		var (
 			via      registerVia
 			joinRow  *cluster.JoinToken
@@ -359,6 +420,9 @@ func RegisterNodeEndpoint(registry *nodes.NodeRegistry, expectedToken string, au
 					return c.JSON(http.StatusUnauthorized, nodeError(http.StatusUnauthorized, "invalid registration token"))
 				}
 				via = viaSharedToken
+			case opts.secretRequired:
+				return c.JSON(http.StatusUnauthorized, nodeError(http.StatusUnauthorized,
+					"a join token is required: make one on the Add worker page, or with POST /api/cluster/join-tokens"))
 			default:
 				via = viaOpen
 			}
@@ -454,20 +518,25 @@ func RegisterNodeEndpoint(registry *nodes.NodeRegistry, expectedToken string, au
 			TotalRAM:             req.TotalRAM,
 			AvailableRAM:         req.AvailableRAM,
 			CPULogicalCores:      req.CPULogicalCores,
+			DefaultThreads:       req.DefaultThreads,
 			CPUUsagePercent:      req.CPUUsagePercent,
 			CPULoad1:             req.CPULoad1,
 			TotalDisk:            req.TotalDisk,
 			AvailableDisk:        req.AvailableDisk,
+			ReclaimProtocol:      req.ReclaimProtocol,
 			GPUVendor:            req.GPUVendor,
 			GPUComputeCapability: req.GPUComputeCapability,
 			Capability:           req.Capability,
 			MaxReplicasPerModel:  maxReplicasPerModel,
+			Weight:               req.NodeWeight,
 			SplitServer:          req.SplitServer && nodeType != nodes.NodeTypeAgent,
 			VRAMBudget:           req.VRAMBudget,
+			UnifiedMemory:        req.UnifiedMemory,
 			Version:              req.Version,
 			Commit:               req.Commit,
 			PeerID:               peer,
 		}
+		node.SetWorkerLimits(workerLimits(req))
 
 		// A worker over P2P waits for an admin the first time it registers,
 		// whatever the setting of automatic approval says: the admin checks
@@ -497,7 +566,14 @@ func RegisterNodeEndpoint(registry *nodes.NodeRegistry, expectedToken string, au
 				opts.joins.Refund(ctx, joinRow.ID)
 			}
 		}
-		if err := registry.Register(ctx, node, approve); err != nil {
+		// The approval of a node goes with its credential. A registration that
+		// presented it, or that came from the peer of the node, is the node
+		// that was approved. Any other one is a new holder of the name.
+		register := registry.RegisterNewHolder
+		if via == viaNodeCredential || via == viaPeer {
+			register = registry.Register
+		}
+		if err := register(ctx, node, approve); err != nil {
 			refund()
 			if errors.Is(err, nodes.ErrNodePinned) {
 				xlog.Warn("Refusing a registration under the name of a node that belongs to another worker", "name", req.Name, "p2p", viaP2P)
@@ -561,7 +637,8 @@ func RegisterNodeEndpoint(registry *nodes.NodeRegistry, expectedToken string, au
 			response["node_token"] = credential
 		}
 		if opts.workerToken != "" && !viaP2P {
-			response["worker_token"] = opts.workerToken
+			attachWorkerToken(response, node, opts.workerToken,
+				holdsRegistrationToken(via, existing, expectedToken))
 		}
 
 		// An earlier release gave every agent worker a user and an API key with
@@ -648,6 +725,8 @@ func checkJoinToken(c echo.Context, opts registerOptions, token string) (*cluste
 }
 
 // ApproveNodeEndpoint approves a pending node, setting its status to healthy.
+// On a worker pool with authentication off the route takes the local operator
+// check (see RegisterNodeAdminRoutes).
 func ApproveNodeEndpoint(registry *nodes.NodeRegistry, _ *gorm.DB, _ string, natsCfg natsauth.Config, _ ...RegisterOption) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		ctx := c.Request().Context()
@@ -765,6 +844,53 @@ func attachTunnelToken(ctx context.Context, response map[string]any, registry *n
 	}
 }
 
+// attachWorkerToken puts the data plane token in the answer to a registration.
+//
+// The token is one value for the whole deployment: it opens the backends and
+// the file server of every worker. So a node gets it when it is approved, and
+// a node that waits for approval does not. The worker asks again until it is
+// approved (worker_token_held tells it to), and starts no server before.
+//
+// A node that waits still gets a value under worker_token: random, made for
+// this answer and kept nowhere. A worker of an earlier version does not know
+// worker_token_held. It starts its servers once, with the token of its first
+// registration, and with no token it starts them open. With this value it
+// starts them closed to everyone, and it serves after an approval and a
+// restart.
+//
+// derivable is true for a node that holds the registration token of the
+// deployment. The data plane token is derived from it
+// (workerctl.WorkerAuthToken), so there is nothing to hold, and such a worker
+// keeps the answer it always got.
+func attachWorkerToken(response map[string]any, node *nodes.BackendNode, workerToken string, derivable bool) {
+	if node.AwaitsApproval() && !derivable {
+		response["worker_token"] = rand.Text()
+		response["worker_token_held"] = true
+		return
+	}
+	response["worker_token"] = workerToken
+}
+
+// holdsRegistrationToken reports that the caller of a registration holds the
+// registration token of the deployment: it presented it now, or it presents
+// the own credential of a node that joined with it and with no join token
+// since.
+func holdsRegistrationToken(via registerVia, existing *nodes.BackendNode, expectedToken string) bool {
+	if expectedToken == "" {
+		return false
+	}
+	switch via {
+	case viaSharedToken:
+		return true
+	case viaNodeCredential:
+		sum := sha256.Sum256([]byte(expectedToken))
+		want := hex.EncodeToString(sum[:])
+		return existing != nil && existing.JoinTokenID == "" &&
+			subtle.ConstantTimeCompare([]byte(existing.TokenHash), []byte(want)) == 1
+	}
+	return false
+}
+
 // tunnelEligible reports whether a node of this type holds a tunnel credential.
 // The minting and the clearing both use it, so they cannot disagree: if only one
 // were widened, a type would get a credential and never lose it, or lose it at
@@ -775,7 +901,7 @@ func tunnelEligible(nodeType string) bool {
 
 // attachNatsJWT adds a per-node NATS user JWT to a register/approve response when minting is enabled.
 func attachNatsJWT(response map[string]any, node *nodes.BackendNode, natsCfg natsauth.Config) {
-	if !natsCfg.CanMintWorkers() || node == nil || node.Status == nodes.StatusPending {
+	if !natsCfg.CanMintWorkers() || node.AwaitsApproval() {
 		return
 	}
 	jwt, seed, err := natsCfg.MintWorkerJWT(node.ID, node.NodeType)
@@ -860,7 +986,8 @@ func DeregisterNodeEndpoint(registry *nodes.NodeRegistry, unloader nodes.NodeCom
 }
 
 // DeactivateNodeEndpoint marks a node as offline without deleting it.
-// Used by workers on graceful shutdown to preserve approval status across restarts.
+// Used by workers on graceful shutdown: the row stays, and with it the approval
+// of the node. A node that waits for approval stays pending.
 func DeactivateNodeEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		ctx := c.Request().Context()
@@ -871,6 +998,31 @@ func DeactivateNodeEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
 		}
 		return c.JSON(http.StatusOK, map[string]string{"message": "node set to offline"})
 	}
+}
+
+// workerLimits reads the memory settings a worker reports at registration.
+// A value out of range is dropped with a warning, so a bad worker env does
+// not stop the worker from joining.
+func workerLimits(req RegisterNodeRequest) nodes.NodeLimits {
+	l := nodes.NodeLimits{
+		MaxActiveBackends:        req.MaxActiveBackends,
+		MemoryReclaimerThreshold: req.MemoryReclaimerThreshold,
+		ModelSwap:                req.ModelSwap,
+	}
+	if v := req.DistributedMemoryEviction; v != nil {
+		if mode, err := nodes.ParseMemoryEviction(*v); err == nil && mode != nodes.MemoryEvictionInherit {
+			l.DistributedMemoryEviction = &mode
+		}
+	}
+	if req.VRAMBudget != "" {
+		b := req.VRAMBudget
+		l.VRAMBudget = &b
+	}
+	if err := l.Validate(); err != nil {
+		xlog.Warn("Ignoring the memory settings a worker reported", "node", req.Name, "error", err)
+		return nodes.NodeLimits{}
+	}
+	return l
 }
 
 // HeartbeatEndpoint updates the heartbeat for a node.
@@ -884,14 +1036,20 @@ func HeartbeatEndpoint(registry *nodes.NodeRegistry, _ ...RegisterOption) echo.H
 		id := c.Param("id")
 
 		// Parse optional VRAM update from body
-		var update nodes.HeartbeatUpdate
+		var update struct {
+			nodes.HeartbeatUpdate
+			// WantLimits asks for the node's effective memory limits in the
+			// reply. Only a worker that acts on them asks, so a beat of
+			// another worker costs no extra read.
+			WantLimits bool `json:"want_limits,omitempty"`
+		}
 		_ = c.Bind(&update) // best-effort — empty body is fine
 
 		var updatePtr *nodes.HeartbeatUpdate
 		if update.AvailableVRAM != nil || update.TotalVRAM != nil || update.AvailableRAM != nil ||
-			update.AvailableDisk != nil || update.TotalDisk != nil || update.GPUVendor != "" ||
-			update.CPUUsagePercent != nil || update.CPULoad1 != nil {
-			updatePtr = &update
+			update.AvailableDisk != nil || update.TotalDisk != nil || update.ReclaimableDisk != nil || update.GPUVendor != "" ||
+			update.CPUUsagePercent != nil || update.CPULoad1 != nil || update.HasGPUTelemetry() {
+			updatePtr = &update.HeartbeatUpdate
 		}
 
 		ctx := c.Request().Context()
@@ -909,7 +1067,207 @@ func HeartbeatEndpoint(registry *nodes.NodeRegistry, _ ...RegisterOption) echo.H
 				xlog.Warn("Failed to store the route report of a node", "id", id, "error", err)
 			}
 		}
-		return c.JSON(http.StatusOK, map[string]any{"message": "heartbeat received"})
+		// Also when 0: a worker that went back to an older version sends none.
+		if err := registry.SetReclaimProtocol(ctx, id, update.ReclaimProtocol); err != nil {
+			xlog.Warn("Failed to record the reclaim protocol of a node", "id", id, "error", err)
+		}
+		if update.BackendRuns != nil {
+			if err := registry.SetBackendRuns(ctx, id, *update.BackendRuns); err != nil {
+				xlog.Warn("Failed to store the backend processes of a node", "id", id, "error", err)
+			}
+		}
+		reply := map[string]any{"message": "heartbeat received"}
+		if update.WantLimits {
+			if node, err := registry.Get(ctx, id); err == nil {
+				reply["limits"] = registry.NodePolicy(node).Limits()
+			}
+		}
+		return c.JSON(http.StatusOK, reply)
+	}
+}
+
+// NodeHistoryEndpoint returns the history of one node over a window.
+//
+// @Summary Read the telemetry history of a node
+// @Description Returns the points of tokens per second, power draw, GPU utilisation and memory use of one node, oldest first, with a summary of the window. Up to 1h the points are 30 seconds wide and in the memory of the frontend; a longer window reads the stored 5-minute history (steps of 5m up to 6h, 15m up to 24h, 1h beyond). Without a store the answer covers the last hour and says so in window_seconds. A value that was not known at that time is null. Admin only.
+// @Tags Nodes
+// @Param id path string true "Node ID"
+// @Param window query string false "How far back to read, such as 15m, 1h, 6h, 24h or 7d. A longer window is clamped to 7d." default(1h)
+// @Success 200 {object} hosttelemetry.History
+// @Failure 400 {object} map[string]any "invalid window"
+// @Failure 404 {object} map[string]any "node not found"
+// @Router /api/nodes/{id}/history [get]
+func NodeHistoryEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		window, err := hosthistory.ParseWindow(c.QueryParam("window"))
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, err.Error()))
+		}
+		id := c.Param("id")
+		if _, err := registry.Get(c.Request().Context(), id); err != nil {
+			return c.JSON(http.StatusNotFound, nodeError(http.StatusNotFound, "node not found"))
+		}
+		history, err := registry.History().History(c.Request().Context(), id, window)
+		if err != nil {
+			return historyReadError(c, err)
+		}
+		return c.JSON(http.StatusOK, history)
+	}
+}
+
+func historyReadError(c echo.Context, err error) error {
+	xlog.Error("Failed to read the telemetry history", "error", err)
+	return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, "failed to read the history"))
+}
+
+// NodeDailyHistoryEndpoint returns one node day by day.
+//
+// @Summary Read the daily history of a node
+// @Description Returns one entry for each of the last UTC days, oldest first, with the totals of the last seven days and of the seven before. A day with no data has a null summary. stored is false, and days empty, when the server keeps no history. Admin only.
+// @Tags Nodes
+// @Param id path string true "Node ID"
+// @Param days query int false "How many days, 1 to 90." default(30)
+// @Success 200 {object} hosthistory.Daily
+// @Failure 400 {object} schema.ErrorResponse
+// @Failure 404 {object} schema.ErrorResponse
+// @Router /api/nodes/{id}/history/daily [get]
+func NodeDailyHistoryEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		days, err := hosthistory.ParseDays(c.QueryParam("days"))
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, err.Error()))
+		}
+		id := c.Param("id")
+		if _, err := registry.Get(c.Request().Context(), id); err != nil {
+			return c.JSON(http.StatusNotFound, nodeError(http.StatusNotFound, "node not found"))
+		}
+		daily, err := registry.History().Daily(c.Request().Context(), id, days)
+		if err != nil {
+			return historyReadError(c, err)
+		}
+		return c.JSON(http.StatusOK, daily)
+	}
+}
+
+// NodesDailyHistoryEndpoint returns every node day by day, added up.
+//
+// @Summary Read the daily history of the cluster
+// @Description Returns the sum of all workers for each of the last UTC days, and the totals of each worker over the range. A worker that was removed keeps its history until it expires. Admin only.
+// @Tags Nodes
+// @Param days query int false "How many days, 1 to 90." default(30)
+// @Success 200 {object} hosthistory.Cluster
+// @Failure 400 {object} schema.ErrorResponse
+// @Router /api/nodes/history/daily [get]
+func NodesDailyHistoryEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		days, err := hosthistory.ParseDays(c.QueryParam("days"))
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, err.Error()))
+		}
+		workers, err := registry.HistoryWorkers(c.Request().Context())
+		if err != nil {
+			return historyReadError(c, err)
+		}
+		cluster, err := registry.History().Cluster(c.Request().Context(), workers, days)
+		if err != nil {
+			return historyReadError(c, err)
+		}
+		return c.JSON(http.StatusOK, cluster)
+	}
+}
+
+// ResourcesHistoryEndpoint returns the history of the machine that runs this
+// server, in the shape of NodeHistoryEndpoint.
+//
+// @Summary Read the telemetry history of this machine
+// @Description Returns the points of tokens per second, power draw, GPU utilisation and memory use of the machine that runs this server, oldest first, with a summary of the window. Up to 1h the points are 30 seconds wide and in memory; a longer window reads the stored 5-minute history (steps of 5m up to 6h, 15m up to 24h, 1h beyond). Without a store the answer covers the last hour and says so in window_seconds. A value that was not known at that time is null. Admin only.
+// @Tags Monitoring
+// @Param window query string false "How far back to read, such as 1h, 6h, 24h or 7d. A longer window is clamped to 7d." default(1h)
+// @Success 200 {object} hosttelemetry.History
+// @Failure 400 {object} map[string]any "invalid window"
+// @Router /api/resources/history [get]
+func ResourcesHistoryEndpoint(service func() *hosthistory.Service) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		window, err := hosthistory.ParseWindow(c.QueryParam("window"))
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, err.Error()))
+		}
+		history, err := service().History(c.Request().Context(), hosttelemetry.LocalID, window)
+		if err != nil {
+			return historyReadError(c, err)
+		}
+		return c.JSON(http.StatusOK, history)
+	}
+}
+
+// ResourcesDailyHistoryEndpoint returns this machine day by day.
+//
+// @Summary Read the daily history of this machine
+// @Description Returns one entry for each of the last UTC days, oldest first, with the totals of the last seven days and of the seven before. A day with no data has a null summary. stored is false, and days empty, when the server keeps no history. A frontend of a cluster does not store its own machine: read /api/nodes/history/daily there. Admin only.
+// @Tags Monitoring
+// @Param days query int false "How many days, 1 to 90." default(30)
+// @Success 200 {object} hosthistory.Daily
+// @Failure 400 {object} map[string]any "invalid days"
+// @Router /api/resources/history/daily [get]
+func ResourcesDailyHistoryEndpoint(service func() *hosthistory.Service) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		days, err := hosthistory.ParseDays(c.QueryParam("days"))
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, err.Error()))
+		}
+		daily, err := service().Daily(c.Request().Context(), hosttelemetry.LocalID, days)
+		if err != nil {
+			return historyReadError(c, err)
+		}
+		return c.JSON(http.StatusOK, daily)
+	}
+}
+
+// NodesHistoryEndpoint returns the downsampled history of every node, so that
+// a list of nodes draws its graphs from one request.
+//
+// @Summary Read the downsampled telemetry history of every node
+// @Tags Nodes
+// @Param window query string false "How far back, such as 15m or 1h. Longer than 1h is clamped."
+// @Param step query string false "The width of one point, such as 90s. Rounded up to a multiple of 30s."
+// @Success 200 {object} hosttelemetry.Batch
+// @Failure 400 {object} schema.ErrorResponse
+// @Router /api/nodes/history [get]
+func NodesHistoryEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		window, err := hosttelemetry.ParseWindow(c.QueryParam("window"))
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, err.Error()))
+		}
+		step, err := hosttelemetry.ParseStep(c.QueryParam("step"))
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, err.Error()))
+		}
+		batch, err := registry.TelemetryBatch(c.Request().Context(), window, step)
+		if err != nil {
+			xlog.Error("Failed to read the node telemetry history", "error", err)
+			return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, "failed to read the node history"))
+		}
+		return c.JSON(http.StatusOK, batch)
+	}
+}
+
+// NodesSummaryEndpoint adds up the telemetry of the healthy nodes. It is a
+// separate route because the node list is a bare array and stays one.
+//
+// @Summary Read the cluster totals of the node telemetry
+// @Description Returns the sum of the tokens per second and of the power draw of the healthy nodes, how many nodes reported power, and how many nodes were counted. A total is left out when no node reports it. Admin only.
+// @Tags Nodes
+// @Success 200 {object} hosttelemetry.Summary
+// @Router /api/nodes/summary [get]
+func NodesSummaryEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		summary, err := registry.TelemetrySummary(c.Request().Context())
+		if err != nil {
+			xlog.Error("Failed to summarise node telemetry", "error", err)
+			return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, "failed to read node telemetry"))
+		}
+		return c.JSON(http.StatusOK, summary)
 	}
 }
 
@@ -944,27 +1302,125 @@ func ListAllNodeModelsEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
 	}
 }
 
-// DrainNodeEndpoint sets a node to draining status (no new requests).
+// DrainNodeResponse is the state of a drain: the node takes no new replicas,
+// and its replicas leave once replaced, idle, or past the deadline.
+type DrainNodeResponse struct {
+	Message string `json:"message"`
+	// Status is the status of the node after the request: draining.
+	Status string `json:"status"`
+	// Immediate is true when the replicas were removed at once: the drain was
+	// forced, or the node was not reachable.
+	Immediate bool `json:"immediate"`
+	// DrainDeadline is when the replicas still on the node are removed even
+	// if no replacement loaded. Absent for an immediate drain.
+	DrainDeadline *time.Time `json:"drain_deadline,omitempty"`
+	// LeavingReplicas is the number of loaded replicas still on the node.
+	LeavingReplicas int `json:"leaving_replicas"`
+}
+
+// SelfDrainRequest is the optional body of a drain that a worker sends for
+// its own node when it shuts down.
+type SelfDrainRequest struct {
+	// Shutdown says that the worker shuts down.
+	Shutdown bool `json:"shutdown,omitempty"`
+	// LoadsEnded says that the worker stopped every load operation it ran
+	// and their processes exited. The frontend then releases the load jobs
+	// of the node at once instead of holding them for the stop window.
+	LoadsEnded bool `json:"loads_ended,omitempty"`
+}
+
+// DrainNodeEndpoint drains a node: nothing new is placed on it, and its loaded
+// replicas keep serving while the reconciler places replacements on other
+// nodes. A replica leaves when its replacement loaded, when it is idle and not
+// needed, or at the drain deadline. force=true removes the replicas at once.
+// A node that is unhealthy or offline is drained at once: there is nothing to
+// wait for.
+// @Summary Drain a node
+// @Tags Nodes
+// @Param id path string true "Node ID"
+// @Param force query bool false "Remove the node's replicas at once instead of waiting for replacements"
+// @Param timeout query string false "Drain deadline as a Go duration (default: the --drain-timeout setting, 10m)"
+// @Success 200 {object} DrainNodeResponse
+// @Failure 400 {object} map[string]any
+// @Failure 404 {object} map[string]any
+// @Failure 409 {object} map[string]any
+// @Router /api/nodes/{id}/drain [post]
 func DrainNodeEndpoint(registry *nodes.NodeRegistry, unloader nodes.NodeCommandSender) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		ctx := c.Request().Context()
-		id := c.Param("id")
-		cancelNodeLoads(ctx, registry, unloader, id)
-		if err := registry.MarkDraining(ctx, id); err != nil {
-			if errors.Is(err, nodes.ErrNodeNotFound) {
-				return c.JSON(http.StatusNotFound, nodeError(http.StatusNotFound, "node not found"))
-			}
-			if errors.Is(err, nodes.ErrNodeStatusConflict) {
-				return c.JSON(http.StatusConflict, nodeError(http.StatusConflict, "node must be healthy to drain"))
-			}
-			xlog.Error("Failed to drain node", "id", id, "error", err)
-			return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, "failed to drain node"))
-		}
-		return c.JSON(http.StatusOK, map[string]string{"message": "node set to draining"})
+		return drainNode(c, registry, unloader, SelfDrainRequest{})
 	}
 }
 
-// ResumeNodeEndpoint sets a draining node back to healthy status.
+// SelfDrainNodeEndpoint is the drain a worker sends for its own node. It takes
+// an optional SelfDrainRequest body: a worker that shuts down reports that its
+// loads ended, so their jobs release in seconds.
+func SelfDrainNodeEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		var body SelfDrainRequest
+		if c.Request().ContentLength != 0 {
+			if err := c.Bind(&body); err != nil {
+				return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, "invalid request body"))
+			}
+		}
+		return drainNode(c, registry, nil, body)
+	}
+}
+
+func drainNode(c echo.Context, registry *nodes.NodeRegistry, unloader nodes.NodeCommandSender, self SelfDrainRequest) error {
+	ctx := c.Request().Context()
+	id := c.Param("id")
+	timeout, err := nodes.ParseDrainTimeout(c.QueryParam("timeout"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, err.Error()))
+	}
+	opts := nodes.DrainOptions{Force: c.QueryParam("force") == "true", Timeout: timeout}
+	// Loads that run on the node are cancelled: a load must not land on a
+	// node that leaves. A replica that serves is not touched here.
+	cancelNodeLoads(ctx, registry, unloader, id)
+	if self.LoadsEnded {
+		// The worker stopped every load and saw the processes exit, which is
+		// the acknowledgement the stop window waits for.
+		if n, err := registry.ConfirmNodeLoadOps(ctx, id); err != nil {
+			xlog.Warn("Failed to release the loads of a worker that shuts down", "node", id, "error", err)
+		} else if n > 0 {
+			xlog.Info("Released the loads of a worker that shuts down", "node", id, "loads", n)
+		}
+	}
+	res, err := registry.DrainNode(ctx, id, opts)
+	if err != nil {
+		if errors.Is(err, nodes.ErrNodeNotFound) {
+			return c.JSON(http.StatusNotFound, nodeError(http.StatusNotFound, "node not found"))
+		}
+		if errors.Is(err, nodes.ErrNodeStatusConflict) {
+			return c.JSON(http.StatusConflict, nodeError(http.StatusConflict, "a pending node cannot drain"))
+		}
+		xlog.Error("Failed to drain node", "id", id, "error", err)
+		return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, "failed to drain node"))
+	}
+	if self.Shutdown {
+		xlog.Info("Worker is shutting down; its node drains", "node", id, "immediate", res.Immediate)
+	}
+	out := DrainNodeResponse{
+		Message:       "node set to draining",
+		Status:        nodes.StatusDraining,
+		Immediate:     res.Immediate,
+		DrainDeadline: res.Deadline,
+	}
+	if node, err := registry.GetWithExtras(ctx, id); err == nil {
+		out.LeavingReplicas = node.LeavingReplicas
+	}
+	return c.JSON(http.StatusOK, out)
+}
+
+// ResumeNodeEndpoint sets a draining node back to healthy status and cancels
+// its drain: replicas still on it stay and count again.
+// @Summary Resume a draining node
+// @Tags Nodes
+// @Param id path string true "Node ID"
+// @Success 200 {object} map[string]string
+// @Failure 404 {object} map[string]any
+// @Failure 409 {object} map[string]any
+// @Router /api/nodes/{id}/resume [post]
 func ResumeNodeEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		ctx := c.Request().Context()
@@ -1013,6 +1469,7 @@ func InstallBackendOnNodeEndpoint(_ nodes.NodeCommandSender, galleryService *gal
 		if err := c.Bind(&req); err != nil {
 			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, "invalid request body"))
 		}
+		req.Backend = model.ResolveBrandName(req.Backend)
 		if req.Backend == "" && req.URI == "" {
 			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, "backend name or uri required"))
 		}
@@ -1051,6 +1508,7 @@ func InstallBackendOnNodeEndpoint(_ nodes.NodeCommandSender, galleryService *gal
 
 		ctx, cancelFunc := context.WithCancel(context.Background())
 		op := galleryop.ManagementOp[gallery.GalleryBackend, any]{
+			Origin:             changeorigin.Of(c),
 			ID:                 jobID,
 			GalleryElementName: req.Backend,
 			Galleries:          galleries,
@@ -1087,20 +1545,29 @@ func InstallBackendOnNodeEndpoint(_ nodes.NodeCommandSender, galleryService *gal
 // Only gallery-name upgrades are supported: the distributed upgrade path
 // resolves galleries from server config, so unlike install there is no
 // URI/name/alias or galleries-override surface.
-func UpgradeBackendOnNodeEndpoint(galleryService *galleryop.GalleryService, opcache *galleryop.OpCache, appConfig *config.ApplicationConfig) echo.HandlerFunc {
+func UpgradeBackendOnNodeEndpoint(galleryService *galleryop.GalleryService, opcache *galleryop.OpCache, appConfig *config.ApplicationConfig, guard *BackendUpgradeGuard) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		if galleryService == nil {
 			return c.JSON(http.StatusServiceUnavailable, nodeError(http.StatusServiceUnavailable, "gallery service not configured"))
 		}
 		nodeID := c.Param("id")
 		var req struct {
-			Backend string `json:"backend"`
+			Backend    string `json:"backend"`
+			ExpectedTo string `json:"expected_to"`
 		}
 		if err := c.Bind(&req); err != nil {
 			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, "invalid request body"))
 		}
+		req.Backend = model.ResolveBrandName(req.Backend)
 		if req.Backend == "" {
 			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, "backend name required"))
+		}
+		expectedTo := req.ExpectedTo
+		if expectedTo == "" {
+			expectedTo = c.QueryParam("expected_to")
+		}
+		if refusal := guard.Check(c.Request().Context(), req.Backend, nodeID, expectedTo); refusal != nil {
+			return refusal.Write(c)
 		}
 
 		jobUUID, err := uuid.NewUUID()
@@ -1116,6 +1583,7 @@ func UpgradeBackendOnNodeEndpoint(galleryService *galleryop.GalleryService, opca
 
 		ctx, cancelFunc := context.WithCancel(context.Background())
 		op := galleryop.ManagementOp[gallery.GalleryBackend, any]{
+			Origin:             changeorigin.Of(c),
 			ID:                 jobID,
 			GalleryElementName: req.Backend,
 			Galleries:          appConfig.BackendGalleries,
@@ -1137,7 +1605,7 @@ func UpgradeBackendOnNodeEndpoint(galleryService *galleryop.GalleryService, opca
 }
 
 // DeleteBackendOnNodeEndpoint deletes a backend from a worker node via NATS.
-func DeleteBackendOnNodeEndpoint(unloader nodes.NodeCommandSender) echo.HandlerFunc {
+func DeleteBackendOnNodeEndpoint(unloader nodes.NodeCommandSender, galleryService *galleryop.GalleryService) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		if unloader == nil {
 			return c.JSON(http.StatusServiceUnavailable, nodeError(http.StatusServiceUnavailable, "NATS not configured"))
@@ -1149,14 +1617,26 @@ func DeleteBackendOnNodeEndpoint(unloader nodes.NodeCommandSender) echo.HandlerF
 		if err := c.Bind(&req); err != nil || req.Backend == "" {
 			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, "backend name required"))
 		}
-		reply, err := unloader.DeleteBackend(nodeID, req.Backend)
+		req.Backend = model.ResolveBrandName(req.Backend)
+		message := ""
+		remove := func() error {
+			reply, err := unloader.DeleteBackend(nodeID, req.Backend)
+			if err != nil {
+				message = "failed to delete backend on node"
+				return err
+			}
+			if !reply.Success {
+				message = "backend deletion failed"
+				return errors.New(reply.Error)
+			}
+			return nil
+		}
+		err := galleryService.RecordChange(galleryop.Change{
+			Kind: galleryop.ChangeBackend, Action: galleryop.ActionRemove, Element: req.Backend, NodeID: nodeID, Origin: changeorigin.Of(c),
+		}, remove)
 		if err != nil {
 			xlog.Error("Failed to delete backend on node", "node", nodeID, "backend", req.Backend, "error", err)
-			return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, "failed to delete backend on node"))
-		}
-		if !reply.Success {
-			xlog.Error("Backend delete failed on node", "node", nodeID, "backend", req.Backend, "error", reply.Error)
-			return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, "backend deletion failed"))
+			return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, cmp.Or(message, "failed to delete backend on node")))
 		}
 		return c.JSON(http.StatusOK, map[string]string{"message": "backend deleted"})
 	}
@@ -1301,6 +1781,10 @@ func NodeBackendLogsLinesEndpoint(registry *nodes.NodeRegistry, registrationToke
 		}
 
 		path := "/v1/backend-logs/" + url.PathEscape(modelID)
+		run := c.QueryParam("run")
+		if run != "" {
+			path += "?run=" + url.QueryEscape(run)
+		}
 		resp, err := proxyHTTPToWorker(ctx, dialFor, node.ID, host, path, registrationToken)
 		if err != nil {
 			return c.JSON(http.StatusBadGateway, nodeError(http.StatusBadGateway, fmt.Sprintf("failed to reach worker: %v", err)))
@@ -1309,8 +1793,59 @@ func NodeBackendLogsLinesEndpoint(registry *nodes.NodeRegistry, registrationToke
 
 		c.Response().Header().Set("Content-Type", "application/json")
 		c.Response().WriteHeader(resp.StatusCode)
-		io.Copy(c.Response(), resp.Body)
-		return nil
+		if resp.StatusCode != http.StatusOK || run != "" {
+			_, err := io.Copy(c.Response(), resp.Body)
+			return err
+		}
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return err
+		}
+		var lines []model.BackendLogLine
+		if json.Unmarshal(body, &lines) == nil {
+			registry.LastLogs().Replace(nodeID, modelID, lines)
+		}
+		_, err = c.Response().Write(body)
+		return err
+	}
+}
+
+// keepRelayedLog remembers what a worker streams, for when it is gone.
+func keepRelayedLog(logs *nodes.LastLogs, nodeID, modelID string, msg []byte) {
+	var m struct {
+		Type  string                 `json:"type"`
+		Lines []model.BackendLogLine `json:"lines"`
+		Line  *model.BackendLogLine  `json:"line"`
+	}
+	if json.Unmarshal(msg, &m) != nil {
+		return
+	}
+	switch {
+	case m.Type == "initial":
+		logs.Replace(nodeID, modelID, m.Lines)
+	case m.Type == "line" && m.Line != nil:
+		logs.Append(nodeID, modelID, *m.Line)
+	}
+}
+
+// NodeLastBackendLogEndpoint returns the end of a worker's log that this
+// frontend relayed before.
+// @Summary Read the last known log of a model on a worker
+// @Description Returns the lines that this frontend last relayed from the worker to a viewer, and when. Use it when the worker does not answer. It is not complete: it holds up to 500 lines, nothing that the backend printed later, and nothing of a log that nobody opened on this frontend since it started. Admin only.
+// @Tags Nodes
+// @Produce json
+// @Param id path string true "Node ID"
+// @Param modelId path string true "Model ID"
+// @Success 200 {object} nodes.LastLog
+// @Failure 404 {object} map[string]any "This frontend has no lines of this log"
+// @Router /api/nodes/{id}/backend-logs/{modelId}/last-known [get]
+func NodeLastBackendLogEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		log, ok := registry.LastLogs().Get(c.Param("id"), c.Param("modelId"))
+		if !ok {
+			return c.JSON(http.StatusNotFound, nodeError(http.StatusNotFound, "this frontend has no lines of this log"))
+		}
+		return c.JSON(http.StatusOK, log)
 	}
 }
 
@@ -1380,6 +1915,7 @@ func NodeBackendLogsWSEndpoint(registry *nodes.NodeRegistry, registrationToken s
 				if err != nil {
 					return
 				}
+				keepRelayedLog(registry.LastLogs(), nodeID, modelID, msg)
 				if err := browserWS.WriteMessage(msgType, msg); err != nil {
 					return
 				}
@@ -1562,6 +2098,150 @@ func ResetVRAMBudgetEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
 			return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, "failed to reset vram budget"))
 		}
 		return c.JSON(http.StatusOK, map[string]bool{"reset": true})
+	}
+}
+
+// UpdateNodeWeightRequest is the body for the per-node routing weight endpoint.
+type UpdateNodeWeightRequest struct {
+	// Weight is the relative routing weight, an integer >= 1 (default 100).
+	Weight *int `json:"weight"`
+}
+
+// UpdateNodeWeightEndpoint sets a node's routing weight as a sticky admin
+// override. It applies to the next routing decision: the weighted orderings read
+// the weight from the database on every pick.
+//
+// @Summary Update a node's routing weight
+// @Tags Nodes
+// @Param id path string true "Node ID"
+// @Param request body UpdateNodeWeightRequest true "New weight (integer >= 1)"
+// @Success 200 {object} map[string]int
+// @Failure 400 {object} map[string]any "invalid weight"
+// @Failure 404 {object} map[string]any "node not found"
+// @Router /api/nodes/{id}/weight [put]
+func UpdateNodeWeightEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		ctx := c.Request().Context()
+		nodeID := c.Param("id")
+		if _, err := registry.Get(ctx, nodeID); err != nil {
+			return c.JSON(http.StatusNotFound, nodeError(http.StatusNotFound, "node not found"))
+		}
+		var req UpdateNodeWeightRequest
+		if err := c.Bind(&req); err != nil || req.Weight == nil {
+			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, "invalid request body: weight must be an integer"))
+		}
+		if *req.Weight < 1 {
+			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, "weight must be an integer >= 1"))
+		}
+		if err := registry.SetNodeWeight(ctx, nodeID, *req.Weight); err != nil {
+			xlog.Error("Failed to update node weight", "node", nodeID, "weight", *req.Weight, "error", err)
+			return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, "failed to update node weight"))
+		}
+		return c.JSON(http.StatusOK, map[string]int{"weight": *req.Weight})
+	}
+}
+
+// ResetNodeWeightEndpoint drops the admin override and restores the default
+// weight (100); the worker's LOCALAI_NODE_WEIGHT applies again at its next
+// registration.
+//
+// @Summary Reset a node's routing weight to the default
+// @Tags Nodes
+// @Param id path string true "Node ID"
+// @Success 200 {object} map[string]int
+// @Failure 404 {object} map[string]any "node not found"
+// @Router /api/nodes/{id}/weight [delete]
+func ResetNodeWeightEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		ctx := c.Request().Context()
+		nodeID := c.Param("id")
+		if _, err := registry.Get(ctx, nodeID); err != nil {
+			return c.JSON(http.StatusNotFound, nodeError(http.StatusNotFound, "node not found"))
+		}
+		if err := registry.ResetNodeWeight(ctx, nodeID); err != nil {
+			xlog.Error("Failed to reset node weight", "node", nodeID, "error", err)
+			return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, "failed to reset node weight"))
+		}
+		return c.JSON(http.StatusOK, map[string]int{"weight": nodes.DefaultNodeWeight})
+	}
+}
+
+// GetNodeLimitsEndpoint returns the memory limits a node runs with: each
+// value in force and where it comes from (override, worker, cluster or
+// default).
+//
+// @Summary Read a node's effective memory limits
+// @Tags Nodes
+// @Param id path string true "Node ID"
+// @Success 200 {object} nodes.EffectiveLimits
+// @Failure 404 {object} map[string]any "node not found"
+// @Router /api/nodes/{id}/limits [get]
+func GetNodeLimitsEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		node, err := registry.Get(c.Request().Context(), c.Param("id"))
+		if err != nil {
+			return c.JSON(http.StatusNotFound, nodeError(http.StatusNotFound, "node not found"))
+		}
+		return c.JSON(http.StatusOK, registry.NodePolicy(node).Limits())
+	}
+}
+
+// SetNodeLimitsEndpoint stores admin overrides of a node's memory limits.
+// Only the keys in the body change. The overrides survive worker restarts
+// and win over the worker's env and the cluster settings.
+//
+// @Summary Override a node's memory limits
+// @Description Sets max_active_backends (models kept loaded on the node, 0 = no limit), vram_budget ("80%" or "12GB"; empty clears that override), memory_reclaimer_threshold (0 to 1), model_swap and distributed_memory_eviction (allow, never or inherit) for one node. A key left out keeps its value. Returns the effective limits. Admin only.
+// @Tags Nodes
+// @Param id path string true "Node ID"
+// @Param request body nodes.NodeLimits true "overrides to set"
+// @Success 200 {object} nodes.EffectiveLimits
+// @Failure 400 {object} map[string]any "invalid value"
+// @Failure 404 {object} map[string]any "node not found"
+// @Router /api/nodes/{id}/limits [put]
+func SetNodeLimitsEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		ctx := c.Request().Context()
+		id := c.Param("id")
+		if _, err := registry.Get(ctx, id); err != nil {
+			return c.JSON(http.StatusNotFound, nodeError(http.StatusNotFound, "node not found"))
+		}
+		var req nodes.NodeLimits
+		if err := c.Bind(&req); err != nil {
+			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, "invalid request body"))
+		}
+		if err := req.Validate(); err != nil {
+			return c.JSON(http.StatusBadRequest, nodeError(http.StatusBadRequest, err.Error()))
+		}
+		if err := registry.SetNodeLimits(ctx, id, req); err != nil {
+			xlog.Error("Failed to set node limits", "node", id, "error", err)
+			return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, "failed to set node limits"))
+		}
+		return GetNodeLimitsEndpoint(registry)(c)
+	}
+}
+
+// ResetNodeLimitsEndpoint clears every admin override of a node's memory
+// limits, so the worker's env and the cluster settings apply again.
+//
+// @Summary Clear a node's memory limit overrides
+// @Tags Nodes
+// @Param id path string true "Node ID"
+// @Success 200 {object} nodes.EffectiveLimits
+// @Failure 404 {object} map[string]any "node not found"
+// @Router /api/nodes/{id}/limits [delete]
+func ResetNodeLimitsEndpoint(registry *nodes.NodeRegistry) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		ctx := c.Request().Context()
+		id := c.Param("id")
+		if _, err := registry.Get(ctx, id); err != nil {
+			return c.JSON(http.StatusNotFound, nodeError(http.StatusNotFound, "node not found"))
+		}
+		if err := registry.ResetNodeLimits(ctx, id); err != nil {
+			xlog.Error("Failed to reset node limits", "node", id, "error", err)
+			return c.JSON(http.StatusInternalServerError, nodeError(http.StatusInternalServerError, "failed to reset node limits"))
+		}
+		return GetNodeLimitsEndpoint(registry)(c)
 	}
 }
 

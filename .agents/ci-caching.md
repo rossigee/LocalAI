@@ -13,6 +13,7 @@ Container builds — both the root LocalAI image (`Dockerfile`) and the per-back
 | `.github/workflows/backend_build_darwin.yml` | Reusable: macOS-native backend builds | `workflow_call` |
 | `.github/workflows/image.yml` / `image-pr.yml` | Root LocalAI image (push / PR) | push / PR |
 | `.github/workflows/image_build.yml` / `image_merge.yml` | Reusable: per-arch root-image build + merge | `workflow_call` |
+| `.github/workflows/relay-image.yml` | The `localai/relay` image (`relay/Dockerfile`): one job cross compiles amd64 and arm64, cache tag `cache-localai-relay` | `push` to master (path filtered) + tags, `pull_request` (no push) |
 | `.github/workflows/base-images.yml` | Builds the prebuilt `base-grpc-*` builder bases | Saturdays 05:00 UTC cron, `workflow_dispatch`, master push touching `Dockerfile.base-grpc-builder`, `.docker/install-base-deps.sh`, `.docker/apt-mirror.sh`, or this workflow |
 
 The matrix that drives `backend.yml` / `backend_pr.yml` lives in **`.github/backend-matrix.yml`** (data-only YAML, not embedded in the workflow). `scripts/changed-backends.js` parses it, applies path-filter logic against the PR diff (PR events) or the GitHub Compare API (push events), and emits the filtered matrix plus a `merge-matrix` for backends with multiple per-arch entries.
@@ -22,7 +23,7 @@ The matrix that drives `backend.yml` / `backend_pr.yml` lives in **`.github/back
 - **Cache registry**: `quay.io/go-skynet/ci-cache`
 - **One tag per matrix entry per arch**, derived from `tag-suffix` and `platform-tag`:
   - Backend builds (`backend_build.yml`): `cache<tag-suffix>-<platform-tag>`
-    - e.g. `cache-cpu-faster-whisper-amd64`, `cache-cpu-faster-whisper-arm64`, `cache-gpu-nvidia-cuda-13-llama-cpp-amd64`
+    - e.g. `cache-cpu-acestep-cpp-amd64`, `cache-cpu-acestep-cpp-arm64`, `cache-gpu-nvidia-cuda-13-llama-cpp-amd64`
   - Root image builds (`image_build.yml`): `cache-localai<tag-suffix>-<platform-tag>` (with a `-core` placeholder when `tag-suffix` is empty, so `cache-localai-core-amd64` for the core image)
   - Pre-built base images (`base-images.yml`): `cache-base-grpc-<variant>` (one per `(BUILD_TYPE, arch)` permutation)
 - Each tag stores a multi-arch BuildKit cache manifest (`mode=max`), so every intermediate stage is re-usable, not just the final image.
@@ -42,7 +43,7 @@ PR builds read master's warm cache but never write — this prevents PRs from po
 
 ## Pre-built base images (`base-grpc-*`)
 
-The C++ backend Dockerfiles (`Dockerfile.{llama-cpp,ik-llama-cpp,turboquant}`) compile gRPC from source. On a cold build that's ~25–35 min before any LocalAI source compiles. To skip that on CI, `.github/workflows/base-images.yml` builds and pushes a set of pre-prepped builder bases:
+The C++ backend Dockerfiles (`Dockerfile.{llama-cpp,ik-llama-cpp}`) compile gRPC from source. On a cold build that's ~25–35 min before any LocalAI source compiles. To skip that on CI, `.github/workflows/base-images.yml` builds and pushes a set of pre-prepped builder bases:
 
 | Tag | Contents |
 |---|---|
@@ -59,7 +60,7 @@ The C++ backend Dockerfiles (`Dockerfile.{llama-cpp,ik-llama-cpp,turboquant}`) c
 
 ### How variant Dockerfiles consume the base
 
-`Dockerfile.{llama-cpp,ik-llama-cpp,turboquant}` are multi-target. Three stages plus a final aliasing stage:
+`Dockerfile.{llama-cpp,ik-llama-cpp}` are multi-target. Three stages plus a final aliasing stage:
 
 - `builder-fromsource` — `FROM ${BASE_IMAGE}` then runs `install-base-deps.sh` and the per-backend compile script. Used when `BUILDER_TARGET=builder-fromsource` (the default; local `make backends/<name>`).
 - `builder-prebuilt` — `FROM ${BUILDER_BASE_IMAGE}` (one of the prebuilt `base-grpc-*` tags) and runs only the per-backend compile script. Used when `BUILDER_TARGET=builder-prebuilt` (CI when the matrix entry sets `builder-base-image`).
@@ -68,7 +69,7 @@ The C++ backend Dockerfiles (`Dockerfile.{llama-cpp,ik-llama-cpp,turboquant}`) c
 
 BuildKit prunes the unreferenced builder stage, so each build only runs the path it needs. `backend_build.yml` derives `BUILDER_TARGET=builder-prebuilt` automatically when the matrix entry has a non-empty `builder-base-image`; otherwise it defaults to `builder-fromsource`.
 
-The matrix `(build-type, platforms)` → `builder-base-image` mapping for llama-cpp / ik-llama-cpp / turboquant entries:
+The matrix `(build-type, platforms)` → `builder-base-image` mapping for llama-cpp / ik-llama-cpp entries:
 
 | `build-type` | `platforms` | tag |
 |---|---|---|
@@ -97,7 +98,7 @@ Wait for the new variant to push, then merge the consumer change. Otherwise the 
 
 Multi-arch backends (and the core LocalAI image) build natively per arch instead of running both arches under QEMU emulation on a single x86 runner. The pattern:
 
-- The matrix has TWO entries per multi-arch backend, sharing the same `tag-suffix` but distinct `platforms` + `platform-tag` + `runs-on`. Example: `-cpu-faster-whisper` has one amd64 entry on `ubuntu-latest` and one arm64 entry on `ubuntu-24.04-arm`.
+- The matrix has TWO entries per multi-arch backend, sharing the same `tag-suffix` but distinct `platforms` + `platform-tag` + `runs-on`. Example: `-cpu-acestep-cpp` has one amd64 entry on `ubuntu-latest` and one arm64 entry on `ubuntu-24.04-arm`.
 - Each per-arch build pushes by **canonical digest only** (no tags) via `outputs: type=image,push-by-digest=true,name-canonical=true,push=true`. The digest is uploaded as an artifact named `digests<tag-suffix>-<platform-tag>` (or `digests-localai<...>` for root-image builds).
 - `scripts/changed-backends.js` detects shared `tag-suffix` and emits a `merge-matrix` output. `backend.yml` / `backend_pr.yml` have a `backend-merge-jobs` job that consumes it and calls `backend_merge.yml`.
 - `backend_merge.yml` downloads all matching digest artifacts and runs `docker buildx imagetools create` to publish the final tagged manifest list pointing at both per-arch digests. Same `docker/metadata-action` config as the original monolithic build, so consumers see no tag-shape change.
@@ -194,16 +195,23 @@ Two properties this relies on:
 - `paths-ignore` skips a run only when **every** changed file matches, so a PR touching the gallery *and* Go code still runs everything. That is what makes the exclusion safe rather than a hole.
 - `master` carries no branch protection and no rulesets, so a skipped workflow reports no status and nothing waits on it. If required status checks are ever introduced, these four entries must be excluded from the required set or PRs will hang on "Expected — Waiting for status to be reported".
 
-### `image.yml` on master push is gated too, by a job rather than a path filter
+### Root image admission and full-diff gate
 
 The same reasoning applies to master pushes, and the volume is larger there: on 2026-07-30, **12 of the 23 queued `image.yml` runs** were commits like "add 1 new model to gallery" or a docs fix, each rebuilding all 18 container images.
 
-`image.yml` now has a `changes` job that decides once whether the push can affect any image; the other 11 jobs carry `needs: changes` plus an `if:` on its output. Verified against the shipped `Dockerfile`: the final stage copies only `entrypoint.sh`, `healthcheck.sh` and the `local-ai` binary, there is no `go:embed` of `gallery/` or `docs/`, and the gallery is fetched at runtime from `https://index.localai.io/models` (a caching mirror of `gallery/index.yaml` on master, with `github:mudler/LocalAI/gallery/index.yaml@master` as the fallback mirror). A gallery-only commit therefore produces byte-identical images, and the gallery change reaches users over the network immediately whether or not an image is rebuilt.
+`image.yml` uses `push.paths-ignore` for direct browser specs, per-backend
+Python requirement lists and the Sandbox guest requirement list. A master
+push confined to those paths normally starts no workflow and cannot take the
+publish lock. Admitted runs keep the full local diff gate for gallery, docs,
+examples and Markdown. Eligible tags bypass path filtering and always build.
 
-Two properties to preserve if you touch it:
-
-- **It is a job gate, not `paths-ignore`.** `paths-ignore` on `push` also applies to tag pushes, and a tag created on an existing commit carries an empty commits list, which would silently skip the release image build. The gate short-circuits to "build" for `refs/tags/*`, and for any push whose base commit is missing, zero, or unresolvable.
-- **The merge jobs must name the gate explicitly.** They use `if: ${{ !cancelled() && ... }}`, and `!cancelled()` is true when a dependency is *skipped*, so without the extra condition they would run and try to merge manifest lists for images that were never built.
+GitHub evaluates at most 300 changed files for native path filters. If all
+300 are ignored, a mixed push can be missed; the local gate cannot recover a
+run that never started. Split large mechanical spec/pin updates from image
+changes. If a mixed master push is missed, a subsequent image-input push
+builds the whole current tree. Conversely, GitHub can admit a push without
+path filtering (diff timeout or over 1,000 commits); the local gate retains
+the original build behavior for those runs.
 
 ## The `DEPS_REFRESH` cache-buster (Python backends)
 
@@ -233,7 +241,7 @@ Bump the format to daily (`+%Y-%m-%d`) or hourly (`+%Y-%m-%d-%H`) for faster ref
 
 ## ccache for C++ backend builds
 
-`Dockerfile.{llama-cpp,ik-llama-cpp,turboquant}` declare a BuildKit cache mount on `/root/.ccache`:
+`Dockerfile.{llama-cpp,ik-llama-cpp}` declare a BuildKit cache mount on `/root/.ccache`:
 
 ```dockerfile
 RUN --mount=type=cache,target=/root/.ccache,id=<backend>-ccache-${TARGETARCH}-${BUILD_TYPE},sharing=locked \
@@ -256,7 +264,7 @@ Measured on 2026-07-30 from the `ccache -s` output the compile script already pr
 
 The first two are the decisive control: commit `90355cd44` changed exactly one file, `backend/go/magpie-tts-cpp/Makefile`, nowhere near llama.cpp. The engine source was byte-identical to the previous build, which is precisely the case this section says ccache should serve, and the hit rate was still **0.00%**. A cache that was being restored but merely matching poorly would show partial hits; 0-of-N is the signature of an empty cache.
 
-So the paragraph above about `LLAMA_VERSION` bumps reusing previous `.o` files describes an intended design that is not in effect. `Dockerfile.{llama-cpp,ik-llama-cpp,turboquant,bonsai,ds4,privacy-filter}` pay the ccache wrapper overhead and get nothing back. Multi-hour C++ rebuilds are recompiling identical translation units from scratch.
+So the paragraph above about `LLAMA_VERSION` bumps reusing previous `.o` files describes an intended design that is not in effect. `Dockerfile.{llama-cpp,ik-llama-cpp,privacy-filter}` pay the ccache wrapper overhead and get nothing back. Multi-hour C++ rebuilds are recompiling identical translation units from scratch.
 
 **Do not "fix" this by adding cache mounts to more Dockerfiles.** Wiring the same mount into `Dockerfile.golang` (215 of the 434 matrix entries) was measured locally at 18% faster on a rebuild after a source edit, with a 71.5% ccache hit rate — but only because the local test reused one builder across both builds. In CI it would be a no-op for exactly the reason above.
 
@@ -304,7 +312,7 @@ concurrency:
 
 ### Test, lint and E2E workflows cancel superseded master runs
 
-`test.yml`, `lint.yml`, `build-test.yaml`, `test-extra.yml`, `tests-e2e.yml`, `tests-ui-e2e.yml`, `tests-aio.yml`, `tests-pii-ner-e2e.yml`, `realtime-conformance.yml` and `ci-tools-tests.yaml` use this instead:
+`test.yml`, `lint.yml`, `build-test.yaml`, `test-extra.yml`, `tests-e2e.yml`, `tests-e2e-distributed.yml`, `tests-e2e-p2p.yml`, `tests-ui-e2e.yml`, `tests-ui-unit.yml`, `tests-aio.yml`, `tests-pii-ner-e2e.yml`, `realtime-conformance.yml`, `ci-tools-tests.yaml`, `backend-library.yml`, `model-library.yml`, `decision-images.yml` and `sandbox-tests.yml` use this instead (some use a group prefix without `ci-` or without the repository suffix):
 
 ```yaml
 concurrency:
@@ -332,9 +340,13 @@ concurrency:
 - Tag pushes and `release` events group by SHA, and PRs by number, so they never join the master group.
 - The publish and promote jobs have their own job-level groups with `cancel-in-progress: false`, which stay as they are.
 
-### Image workflows are deliberately not cancelled
+### Image publish concurrency
 
-`image.yml` and `backend.yml` keep the per-SHA group. Both decide what to build from the diff of one push (`event.before` to `sha`): the `changes` job in `image.yml`, `scripts/changed-backends.js` in `backend.yml`. If a queued run were replaced by a newer one, the newer run would only see its own diff. A code commit followed by a gallery-only commit would then build nothing. Do not add a pending-replacement group to them until the diff base is the last commit that was actually built.
+Root image builds publish the whole matrix, so a newer **build** on master can
+supersede an older one. Keep the lock at workflow entry: independent `changes`
+jobs can finish out of order, so taking the lock after that job could let an
+older commit cancel a newer publish.
+Backend builds select a partial matrix from each push and keep per-SHA groups.
 
 ## Self-warming, no separate populator
 
@@ -402,29 +414,13 @@ GitHub Actions caches are limited to 10 GB per repo. Steady-state worst case: ~8
 
 ## Self-hosted runners
 
-`.github/backend-matrix.yml` has zero references to `arc-runner-set` or `bigger-runner` — all backends run on GHA free-tier hosted runners (`ubuntu-latest` for amd64, `ubuntu-24.04-arm` for arm64 native, `macos-14` for Darwin). The migration off self-hosted relied on the per-arch native split (no QEMU emulation) plus `setup-build-disk`'s `/mnt` relocation (~100 GB working space, enough for ROCm dev image + vLLM/torch installs).
+`.github/backend-matrix.yml` has zero references to `bigger-runner` — all backends run on GHA free-tier hosted runners (`ubuntu-latest` for amd64, `ubuntu-24.04-arm` for arm64 native, `macos-14` for Darwin). The migration off self-hosted relied on the per-arch native split (no QEMU emulation) plus `setup-build-disk`'s `/mnt` relocation (~100 GB working space, enough for ROCm dev image + vLLM/torch installs).
 
 One residual self-hosted reference remains in `test-extra.yml` (`tests-vibevoice-cpp-grpc-transcription` uses `bigger-runner` for the 30s JFK-decode timeout headroom). That's a separate concern.
 
-### Small always-on jobs routed to `arc-runner-set`
+### The `arc-runner-set` pool is retired
 
-The hosted pool is shared across the whole *account*, not per repo, so a burst in one repo starves the others. On 2026-07-31 it went to **zero scheduled jobs for 35 consecutive minutes** with 39 jobs queued, while `arc-runner-set` completed 12 jobs without interruption over the same window. Actions was healthy globally at the time (other public repos were scheduling normally), so this is an account-level throttle, not an outage.
-
-`gh-pages.yml` (`build` + `deploy`) is therefore routed to `arc-runner-set` when `github.repository == 'mudler/LocalAI'`. It needs no fork-safety clause because it only triggers on push-to-master and `workflow_dispatch`, so it never executes pull-request code. The repository guard keeps forks (which have no such runner label) from queueing forever. It fetches its own toolchains via `setup-go` / `actions-hugo` and uses no `sudo`/`apt`.
-
-#### What the `arc-runner-set` image actually contains
-
-Measured 2026-07-31 on run `30637392862` by a preflight step, not assumed:
-
-| present | **absent** |
-|---|---|
-| `git`, `curl`, `unzip`, `tar`, `ldd`, `python3` | **`make`**, **`gcc`** |
-
-That is why `lint.yml` is **not** on the self-hosted pool. Both of its jobs were routed there and both failed in one second: `golangci-lint` needs `make` (for `make protogen-go`, itself needing `curl`+`unzip` to fetch protoc, and for `make lint`), and `build-scripts` additionally needs a C toolchain because the packaging-script tests compile a throwaway binary and inspect it with `ldd`. Both jobs are back on `ubuntu-latest`.
-
-The preflight steps were deliberately left in place. They cost about a second on the hosted pool and mean that whenever the runner image gains `make` + `gcc`, re-routing is one `runs-on:` line per job and any remaining gap reports itself by name rather than as an opaque mid-build failure.
-
-Note for any future re-route: `lint.yml` also triggers on `pull_request`, and a fork PR runs untrusted contributor code. That must never reach a persistent self-hosted runner, so any re-route has to stay push-only, e.g. `${{ (github.event_name == 'push' && github.repository == 'mudler/LocalAI') && 'arc-runner-set' || 'ubuntu-latest' }}`.
+`gh-pages.yml` (`build` + `deploy`) was the last user of the self-hosted `arc-runner-set` pool. It now runs on `ubuntu-latest`, and the pool is gone. The hosted pool is shared across the whole *account*, so a burst in one repo can delay these jobs: on 2026-07-31 it scheduled zero jobs for 35 minutes with 39 queued. A delayed Pages publish is acceptable. Do not route a job that runs pull-request code to a persistent self-hosted runner.
 
 ## Touching the cache pipeline
 
@@ -463,8 +459,10 @@ These paths are under `docs/content/`. Gallery edits still run core gallery
 invariants. Host CSS does not trigger package publishing; the package workflow
 retains its original add-on inputs plus shared build and documentation inputs.
 Package pushes run on master, not every feature branch. Tags remain exempt
-from GitHub path filtering, and release events retain the original publishing
-jobs and failure dependencies. PR cancellation does not cancel master runs or
+from GitHub path filtering. A release event builds and publishes nothing: it
+can finalize an available catalog without polling. If publication comes first,
+the tag run finalizes after rendering its catalog. Only the current latest stable
+release can advance the stable aliases. PR cancellation does not cancel master runs or
 replace the per-channel publishing locks.
 
 **Maintenance rule:** when adding or moving source, generated inputs, fixtures,

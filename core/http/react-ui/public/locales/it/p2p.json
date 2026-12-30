@@ -1,4 +1,5 @@
 {
+  "lanInstance": "Istanza LAN",
   "title": "Condivisione",
   "supporting": "Dispositivi e client remoti che raggiungono questo server tramite P2P, e gli inviti che permettono loro di entrare.",
   "loadStatusFailed": "Impossibile leggere lo stato di P2P.",
@@ -6,7 +7,8 @@
     "label": "P2P",
     "devices": "Dispositivi e inviti",
     "federation": "Federazione",
-    "settings": "Impostazioni"
+    "settings": "Impostazioni",
+    "groups": "Gruppi"
   },
   "mode": {
     "off": {
@@ -39,9 +41,16 @@
   "ttl": {
     "600": "10 min",
     "3600": "1 ora",
-    "86400": "1 giorno"
+    "86400": "1 giorno",
+    "hours_one": "{{count}} ora",
+    "hours_other": "{{count}} ore",
+    "minutes_one": "{{count}} min",
+    "minutes_other": "{{count}} min"
   },
   "share": {
+    "allowOpenRelay": "Consenti i relay aperti in questo invito",
+    "allowOpenRelayHint": "Se la connessione diretta non riesce, un relay aperto consentito dall’invito e dalle impostazioni del server può trasportare il traffico cifrato. Il relay vede quali dispositivi si connettono.",
+    "relayHintOnly": "Questo invito consente al relay aperto solo di facilitare la connessione diretta. Può vedere quali dispositivi si connettono, ma non trasportare il loro traffico.",
     "open": "Condividi questa istanza…",
     "title": "Condividi questa istanza",
     "intro": "Crea un link di invito monouso. L'altra parte lo incolla o ne scansiona il codice QR.",
@@ -127,7 +136,7 @@
       "singleUse": "monouso",
       "serverPeer": "ID peer del server",
       "devicePeer": "ID peer del dispositivo",
-      "relay": "Suggerimento relay",
+      "relay": "Relay",
       "relayGated": "{{relay}} (il tuo relay, con accesso controllato)",
       "relayOpen": "{{relay}} (relay aperto)",
       "none": "Nessuno",
@@ -135,6 +144,10 @@
       "passOn": "Registrato su {{relay}}, valido {{ttl}}, monouso",
       "passUnreachable": "Nessuno: {{relay}} non ha risposto",
       "passNone": "Nessuno",
+      "hints": "Hole punching",
+      "hintsSome_one": "Tramite {{count}} relay pubblico",
+      "hintsSome_other": "Tramite {{count}} relay pubblici",
+      "hintsNone": "Nessun relay pubblico",
       "public": "Indirizzo pubblico",
       "publicYes": "Sì",
       "publicNo": "Nessuno (dietro NAT)",
@@ -157,16 +170,27 @@
       "noRelay": {
         "title": "I dispositivi dietro un NAT restrittivo non possono connettersi senza un relay.",
         "body": "Questo server non ha un relay. Circa 3 reti su 10 bloccano le connessioni dirette. Aggiungi un relay o gestiscine uno.",
-        "add": "Aggiungi un relay"
+        "add": "Aggiungi un relay",
+        "userBody": "Questo server non ha un relay. Circa 3 reti su 10 bloccano le connessioni dirette, quindi il telefono potrebbe non connettersi fuori dalla tua rete."
+      },
+      "punchOnly": {
+        "title": "Questo invito funziona solo dove funziona l'hole punching.",
+        "body": "I dispositivi possono connettersi con l'hole punching tramite un relay pubblico. Circa 3 reti su 10 lo bloccano. Aggiungi un relay o gestiscine uno, così ogni dispositivo può connettersi.",
+        "add": "Aggiungi un relay",
+        "userBody": "Il telefono si connette con l'hole punching tramite un relay pubblico. Circa 3 reti su 10 lo bloccano."
       },
       "openRelay": {
         "title": "Questo invito indica un relay aperto.",
-        "body": "Chiunque può usare {{relay}} e potrebbe limitare la velocità di ogni connessione."
+        "body": "Un relay aperto può trasportare traffico cifrato o aiutare a stabilire una connessione diretta. In entrambi i casi può vedere quali dispositivi si connettono."
       },
       "noPublic": {
         "title": "Questo server non ha un indirizzo pubblico.",
-        "body": "Il dispositivo si connette con l'hole punching, o tramite un relay se questo fallisce."
-      }
+        "punch": "Un dispositivo fuori dalla tua rete si connette con l'hole punching tramite un relay pubblico.",
+        "lan": "Solo un dispositivo sulla stessa rete può associarsi con questo invito.",
+        "later": "Il server non ha ancora trovato un relay pubblico per l'hole punching. Possono servire alcuni minuti dopo l'avvio: crea di nuovo l'invito più tardi, o aggiungi un relay.",
+        "noDht": "La DHT pubblica è disattivata, quindi il server non trova relay pubblici per l'hole punching. Aggiungi un relay, o attiva la DHT pubblica."
+      },
+      "askAdmin": "Chiedi al tuo amministratore di aggiungere un relay."
     },
     "connected": {
       "title": "{{label}} connesso",
@@ -219,7 +243,8 @@
       "seen": "Ultimo accesso",
       "path": "Percorso",
       "status": "Stato",
-      "actions": "Azioni"
+      "actions": "Azioni",
+      "owner": "Proprietario"
     },
     "never": "Mai",
     "status": {
@@ -245,7 +270,14 @@
       "remote": "Il remoto perde subito la sua chiave P2P e la sua chiave API, e le sue connessioni aperte si chiudono. I suoi modelli smettono di funzionare sull'altro lato. Gli altri dispositivi non sono interessati. Per connetterlo di nuovo, crea un nuovo invito.",
       "other": "Il nodo perde subito la sua chiave P2P e le sue connessioni aperte si chiudono. Gli altri dispositivi non sono interessati. Per connetterlo di nuovo, crea un nuovo invito."
     },
-    "revoked": "{{label}} revocato."
+    "revoked": "{{label}} revocato.",
+    "owner": {
+      "filter": "Proprietario",
+      "all": "Tutti i proprietari",
+      "none": "Nessun account"
+    },
+    "signsIn": "Accede",
+    "signsInHint": "Questo dispositivo accede all'interfaccia web come il suo proprietario."
   },
   "invite": {
     "connectWith": "Connetti con",
@@ -270,7 +302,6 @@
       "expires": "Scade",
       "expiresAt": "{{when}} · monouso"
     },
-    "openRelay": "Il link indica un relay aperto. Chiunque può usarlo e potrebbe limitare la velocità di ogni connessione.",
     "connect": "Connetti",
     "connecting": "Connessione in corso…",
     "connected": "Connesso",
@@ -381,7 +412,7 @@
       "inFlightNote": "Le richieste in corso sono quelle di questo server. Ogni server di un cluster conta le proprie.",
       "col": {
         "instance": "Istanza",
-        "peer": "Peer ID",
+        "peer": "ID peer",
         "path": "Percorso",
         "inFlight": "In corso",
         "models": "Modelli"
@@ -430,5 +461,145 @@
     "settings": "Modalità e relay nelle impostazioni P2P",
     "workersNote": "I worker entrati tramite P2P sono in Workers.",
     "workersLink": "Vai a Workers"
+  },
+  "my": {
+    "lede": "L'abbinamento fa accedere questo telefono con il tuo account. Revocalo qui se lo perdi.",
+    "count_one": "{{count}} di {{max}} dispositivi",
+    "count_other": "{{count}} di {{max}} dispositivi",
+    "phone": "Telefono",
+    "revoked": "{{label}} revocato.",
+    "renamed": "Rinominato in {{label}}.",
+    "revokeBody": "Il telefono perde subito la sua chiave P2P, le connessioni aperte si chiudono e la sessione termina. Gli altri tuoi dispositivi non cambiano. Per usarlo di nuovo, abbinalo di nuovo.",
+    "pair": {
+      "open": "Abbina un telefono",
+      "title": "Abbina un telefono",
+      "mint": "Crea invito",
+      "labelPlaceholder": "Il mio telefono",
+      "labelHint": "Il nome di questo telefono nel tuo elenco."
+    },
+    "admin": {
+      "title": "Questo telefono riceve una sessione da amministratore.",
+      "body": "Sei un amministratore, quindi il telefono accede con tutti i tuoi permessi. Tienilo bloccato e revocalo qui se lo perdi."
+    },
+    "blocked": {
+      "devices": "Hai {{max}} dispositivi, il massimo consentito. Revocane uno per abbinarne un altro.",
+      "pending": "Hai {{max}} inviti in attesa, il massimo consentito. Annullane uno o attendi che scada."
+    },
+    "result": {
+      "title": "Scansiona questo codice con {{label}}",
+      "sub": "Monouso · {{ttl}}",
+      "how": "Nell'app LocalAI: Aggiungi server, poi scansiona questo codice o incolla il link. Il telefono accede con il tuo account subito dopo l'abbinamento.",
+      "waiting": "In attesa del telefono… Annulla invito ferma questo invito.",
+      "signsIn": "Accede come",
+      "asYou": "Te"
+    },
+    "paired": {
+      "title": "{{label}} è abbinato",
+      "sub": "Il telefono ha effettuato l'accesso con il tuo account.",
+      "body": "Lo trovi in I miei dispositivi, dove puoi rinominarlo o revocarlo. Se non hai abbinato tu questo telefono, revocalo ora.",
+      "notMine": "Non è mio, revoca"
+    },
+    "fail": {
+      "needsAccount": {
+        "title": "Serve un account utente.",
+        "body": "Un telefono abbinato accede con il tuo account. Accedi con un account utente, non con la chiave API del server."
+      },
+      "notShare": {
+        "title": "L'abbinamento è disattivato su questo server.",
+        "body": "Il server ora non condivide via P2P. Chiedi al tuo amministratore di attivare la condivisione."
+      },
+      "ttl": {
+        "title": "Durata troppo lunga.",
+        "body": "Il tuo amministratore consente inviti fino a {{max}}. Scegline una più breve."
+      },
+      "forbidden": {
+        "title": "Non puoi abbinare dispositivi.",
+        "body": "Il tuo account non ha il permesso di abbinare i propri dispositivi. Chiedi al tuo amministratore."
+      },
+      "limit": {
+        "title": "Limite raggiunto.",
+        "devices": "Hai {{max}} dispositivi, il massimo consentito. Revocane prima uno.",
+        "pending": "Hai {{pending}} inviti in attesa, il massimo consentito. Annullane uno o attendi che scada.",
+        "rate": "Puoi creare {{mints}} inviti all'ora, e il server limita gli inviti in attesa nello stesso momento. Riprova più tardi."
+      }
+    },
+    "invites": {
+      "title": "Inviti in attesa",
+      "note": "Nessun telefono li ha ancora usati. Ognuno funziona una sola volta."
+    },
+    "devices": {
+      "title": "Telefoni abbinati",
+      "seen": "Visto {{when}}",
+      "empty": {
+        "title": "Ancora nessun telefono abbinato",
+        "body": "Abbina un telefono per usare questo server da lì, con il tuo account."
+      }
+    },
+    "rename": {
+      "open": "Rinomina",
+      "title": "Rinomina il telefono",
+      "save": "Salva"
+    }
+  },
+  "groups": {
+    "title": "Gruppi di condivisione",
+    "loadFailed": "Impossibile leggere i gruppi di condivisione.",
+    "note": "Un gruppo di condivisione è un insieme con un nome di dispositivi associati e account locali, per esempio la tua famiglia. Ogni membro vede le risorse condivise con il gruppo. Non è un gruppo di federazione, che serve un nome di modello da più istanze.",
+    "new": "Nuovo gruppo",
+    "edit": "Modifica",
+    "delete": "Elimina",
+    "created": "Gruppo {{name}} creato.",
+    "saved": "Gruppo {{name}} salvato.",
+    "deleted": "Gruppo {{name}} eliminato.",
+    "deleteTitle": "Eliminare {{name}}?",
+    "deleteBody": "I suoi membri non vedono più ciò che condivide solo questo gruppo. Dispositivi, account e risorse restano.",
+    "deleteConfirm": "Elimina gruppo",
+    "empty": {
+      "title": "Ancora nessun gruppo di condivisione",
+      "body": "Crea un gruppo di dispositivi associati, poi scegli cosa condividere."
+    },
+    "list": {
+      "title": "Gruppi",
+      "caption": "Gruppi di condivisione con i loro membri",
+      "col": {
+        "name": "Nome",
+        "members": "Dispositivi",
+        "people": "Persone",
+        "shares": "Condiviso",
+        "actions": "Azioni"
+      },
+      "noMembers": "Nessun dispositivo",
+      "noPeople": "Nessuna",
+      "unpaired": "Non più associato: non vede nulla",
+      "unpairedShort": "non associato"
+    },
+    "kind": {
+      "remote": "Remoti",
+      "federation": "Gruppi di federazione",
+      "folder": "Cartelle",
+      "agent": "Agenti"
+    },
+    "matrix": {
+      "title": "Cosa è condiviso e con chi",
+      "note": "Spunta una cella per condividere la risorsa con il gruppo. I membri la vedono sulle loro istanze.",
+      "caption": "Risorse per gruppo di condivisione",
+      "resource": "Risorsa",
+      "empty": "Non c’è ancora nulla da condividere. Aggiungi prima un remoto o un gruppo di federazione.",
+      "cell": "Condividi {{resource}} con {{group}}",
+      "changeFailed": "Impossibile modificare la condivisione: {{message}}"
+    },
+    "sheet": {
+      "newTitle": "Nuovo gruppo di condivisione",
+      "editTitle": "Modifica gruppo di condivisione",
+      "description": "Scegli chi appartiene al gruppo.",
+      "save": "Salva",
+      "name": "Nome",
+      "namePlaceholder": "Famiglia",
+      "members": "Dispositivi associati ({{count}})",
+      "membersHint": "Questi dispositivi vedono ciò che il gruppo condivide.",
+      "noDevices": "Ancora nessun dispositivo associato. Associa prima un dispositivo.",
+      "people": "Account locali ({{count}})",
+      "peopleHint": "Le persone di questa istanza che appartengono al gruppo."
+    }
   }
 }

@@ -195,6 +195,7 @@ export default function AudioTransform() {
       // Acquire the mic first so the recording covers the entire ref playback.
       await echoCap.start()
       const recPromise = echoCap.startRecording()
+      if (!recPromise) return
       const audio = echoAudioRef.current
       if (audio) {
         audio.currentTime = 0
@@ -214,6 +215,7 @@ export default function AudioTransform() {
       addToast(t('studio.workspace.transform.recorded'), 'success')
     } catch (err) {
       detachEchoEndedListener()
+      echoCap.stop()
       addToast(t('studio.workspace.transform.echoFailed', { message: err?.message || String(err) }), 'error')
     }
   }
@@ -272,7 +274,7 @@ export default function AudioTransform() {
         changes={changes}
         submit={{ label: t('audioTransform.actions.transform'), busyLabel: t('audioTransform.actions.processing'), busy: loading, disabled: !model || !audioFile || noModel, why }}
       >
-        <div className="ws-inputs">
+        <div className="studio-ws-inputs">
           <AudioInput
             label={t('audioTransform.labels.audio')}
             file={audioFile}
@@ -332,7 +334,7 @@ export default function AudioTransform() {
             download={{ href: selectedEntry.results.find(r => r.kind === 'output')?.url, name: `audio-transform-${selectedEntry.model || 'output'}.wav` }}
             onRerun={rerun}
           >
-            <div className="ws-audio audio-transform-stack">
+            <div className="studio-ws-audio audio-transform-stack">
               {selectedEntry.results.map((r) => (
                 <WaveformPlayer
                   key={r.kind || r.url}
@@ -353,7 +355,7 @@ export default function AudioTransform() {
             download={{ href: outputUrl, name: `audio-transform-${model || 'output'}-${new Date().toISOString().slice(0, 10)}.wav` }}
             onRerun={rerun}
           >
-            <div className="ws-audio audio-transform-stack">
+            <div className="studio-ws-audio audio-transform-stack">
               <div className="audio-spectrogram-pair">
                 <Spectrogram src={audioUrl} label={t('audioTransform.result.inputSpectrum')} testId="spectrogram-input" />
                 <Spectrogram src={outputUrl} label={t('audioTransform.result.outputSpectrum')} testId="spectrogram-output" />
@@ -365,7 +367,7 @@ export default function AudioTransform() {
           </ResultCard>
         ) : audioUrl ? (
           <ViewCard title={t('audioTransform.result.audio')} sub={t('studio.workspace.transform.waiting')}>
-            <div className="ws-audio audio-transform-stack">
+            <div className="studio-ws-audio audio-transform-stack">
               <div className="audio-spectrogram-pair">
                 <Spectrogram src={audioUrl} label={t('audioTransform.result.inputSpectrum')} testId="spectrogram-input" />
                 <div className="audio-spectrogram">
@@ -439,15 +441,18 @@ function AudioInput({ label, help, file, onChange }) {
   const startRecord = async () => {
     await cap.start()
     if (cap.error) return
+    // No recording without a stream: the start was given up meanwhile.
+    const promise = cap.startRecording()
+    if (!promise) return
     setRecordPending(true)
     try {
-      const promise = cap.startRecording()
-      if (!promise) return
       const result = await promise
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
       onChange(new File([result.blob], `recording-${stamp}.wav`, { type: 'audio/wav' }))
     } finally {
       setRecordPending(false)
+      // Stopping the recorder leaves the microphone open.
+      cap.stop()
     }
   }
 
@@ -465,7 +470,7 @@ function AudioInput({ label, help, file, onChange }) {
             role="tab"
             aria-selected={tab === 'upload'}
             className={`audio-transform-input__tab${tab === 'upload' ? ' active' : ''}`}
-            onClick={() => setTab('upload')}
+            onClick={() => { setTab('upload'); cap.stop() }}
           >
             <Icon name="upload" /> {t('audioTransform.input.upload')}
           </button>

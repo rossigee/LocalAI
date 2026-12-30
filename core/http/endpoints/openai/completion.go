@@ -10,6 +10,8 @@ import (
 	"github.com/mudler/LocalAI/core/backend"
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/http/middleware"
+	"github.com/mudler/LocalAI/core/priority"
+	"github.com/mudler/LocalAI/core/privacy"
 
 	"github.com/google/uuid"
 	"github.com/mudler/LocalAI/core/schema"
@@ -42,15 +44,7 @@ func CompletionEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 		tokenCallback := func(s string, tokenUsage backend.TokenUsage) bool {
 			created := int(time.Now().Unix())
 
-			usage := schema.OpenAIUsage{
-				PromptTokens:     tokenUsage.Prompt,
-				CompletionTokens: tokenUsage.Completion,
-				TotalTokens:      tokenUsage.Prompt + tokenUsage.Completion,
-			}
-			if extraUsage {
-				usage.TimingTokenGeneration = tokenUsage.TimingTokenGeneration
-				usage.TimingPromptProcessing = tokenUsage.TimingPromptProcessing
-			}
+			usage := streamUsageFromTokenUsage(tokenUsage, extraUsage)
 			// Usage rides on the struct for the consumer to track the
 			// running cumulative; the consumer strips it before marshalling
 			// so intermediate chunks stay OpenAI-spec compliant.
@@ -99,6 +93,12 @@ func CompletionEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 			return echo.ErrBadRequest
 		}
 
+		// n is optional and 0 means one choice; a negative n would skip the
+		// generation loop and answer with no choices at all.
+		if input.N < 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid value for 'n'")
+		}
+
 		if config.ResponseFormatMap != nil {
 			d := schema.ChatCompletionResponseFormat{}
 			dat, _ := json.Marshal(config.ResponseFormatMap)
@@ -109,6 +109,13 @@ func CompletionEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 		}
 
 		config.Grammar = input.Grammar
+
+		// The request middleware also copies echo into the model config, which
+		// makes Finetune prepend the templated prompt. This endpoint echoes the
+		// prompt as sent, so turn that off or the prompt comes back twice.
+		if input.Echo {
+			config.Echo = false
+		}
 
 		xlog.Debug("Parameter Config", "config", config)
 
@@ -132,13 +139,13 @@ func CompletionEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 
 			templatedInput, err := evaluator.EvaluateTemplateForPrompt(templates.CompletionPromptTemplate, *config, templates.PromptTemplateData{
 				Input:           predInput,
-				SystemPrompt:    config.SystemPrompt,
+				SystemPrompt:    config.RenderedSystemPrompt(time.Now()),
 				ReasoningEffort: input.ReasoningEffort,
 				Metadata:        input.Metadata,
 			})
 			if err == nil {
 				predInput = templatedInput
-				xlog.Debug("Template found, input modified", "input", predInput)
+				xlog.Debug("Template found, input modified", "input", privacy.Redact(c.Request().Context(), predInput))
 			}
 
 			responses := make(chan schema.OpenAIResponse)
@@ -149,6 +156,30 @@ func CompletionEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 			}()
 
 			var latestUsage *schema.OpenAIUsage
+			wroteChunk := false
+
+			// echo: the prompt goes out as its own chunk, just before the first
+			// generated one, so that an early backend error still gets an HTTP
+			// status.
+			writeEcho := func() error {
+				if !input.Echo || wroteChunk {
+					return nil
+				}
+				respData, err := json.Marshal(schema.OpenAIResponse{
+					ID:          id,
+					Created:     created,
+					Model:       input.Model,
+					Choices:     []schema.Choice{{Index: 0, Text: config.PromptStrings[0]}},
+					Object:      "text_completion",
+					ServiceTier: priority.Of(input.Context).ServiceTier(),
+				})
+				if err != nil {
+					return err
+				}
+				_, err = fmt.Fprintf(c.Response().Writer, "data: %s\n\n", respData)
+				wroteChunk = true
+				return err
+			}
 
 		LOOP:
 			for {
@@ -169,17 +200,23 @@ func CompletionEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 					// OpenAI streaming spec: intermediate chunks must NOT
 					// carry a `usage` field. Strip the tracking copy now.
 					ev.Usage = nil
+					// OpenAI echoes the tier that applied in every chunk.
+					ev.ServiceTier = priority.Of(input.Context).ServiceTier()
 					respData, err := json.Marshal(ev)
 					if err != nil {
 						xlog.Debug("Failed to marshal response", "error", err)
 						continue
 					}
 
-					xlog.Debug("Sending chunk", "chunk", string(respData))
+					xlog.Debug("Sending chunk", "chunk", privacy.Redact(c.Request().Context(), string(respData)))
+					if err := writeEcho(); err != nil {
+						return err
+					}
 					_, err = fmt.Fprintf(c.Response().Writer, "data: %s\n\n", string(respData))
 					if err != nil {
 						return err
 					}
+					wroteChunk = true
 					c.Response().Flush()
 				case err := <-ended:
 					if err == nil {
@@ -187,34 +224,50 @@ func CompletionEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 					}
 					xlog.Error("Stream ended with error", "error", err)
 
-					stopReason := FinishReasonStop
-					errorResp := schema.OpenAIResponse{
-						ID:      id,
-						Created: created,
-						Model:   input.Model,
-						Choices: []schema.Choice{
-							{
-								Index:        0,
-								FinishReason: &stopReason,
-								Text:         "Internal error: " + err.Error(),
-							},
+					// Same handling as /v1/chat/completions: before the first
+					// chunk the status line is still open, so answer with a
+					// real HTTP error; afterwards end the stream with an
+					// OpenAI error object instead of presenting the failure
+					// as generated text with finish_reason "stop".
+					if !wroteChunk {
+						h := c.Response().Header()
+						h.Del("Content-Type")
+						h.Del("Cache-Control")
+						h.Del("Connection")
+						return backendRequestError(err)
+					}
+
+					errorResp := schema.ErrorResponse{
+						Error: &schema.APIError{
+							Message: err.Error(),
+							Type:    "server_error",
+							Code:    "server_error",
 						},
-						Object: "text_completion",
 					}
 					errorData, marshalErr := json.Marshal(errorResp)
 					if marshalErr != nil {
 						xlog.Error("Failed to marshal error response", "error", marshalErr)
-						// Send a simple error message as fallback
-						fmt.Fprintf(c.Response().Writer, "data: {\"error\":\"Internal error\"}\n\n")
+						fmt.Fprintf(c.Response().Writer, "data: {\"error\":{\"message\":\"Internal error\",\"type\":\"server_error\"}}\n\n")
 					} else {
 						fmt.Fprintf(c.Response().Writer, "data: %s\n\n", string(errorData))
 					}
+					fmt.Fprintf(c.Response().Writer, "data: [DONE]\n\n")
 					c.Response().Flush()
 					return nil
 				}
 			}
 
+			// A completion with no tokens still echoes the prompt.
+			if err := writeEcho(); err != nil {
+				return err
+			}
+
 			stopReason := FinishReasonStop
+			if latestUsage != nil && reachedTokenBudget(latestUsage.CompletionTokens, config.Maxtokens) {
+				// Generation stopped because it hit the max_tokens ceiling
+				// rather than a natural stop — report "length" (issue #9716).
+				stopReason = FinishReasonLength
+			}
 			resp := &schema.OpenAIResponse{
 				ID:      id,
 				Created: created,
@@ -225,7 +278,8 @@ func CompletionEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 						FinishReason: &stopReason,
 					},
 				},
-				Object: "text_completion",
+				Object:      "text_completion",
+				ServiceTier: priority.Of(input.Context).ServiceTier(),
 			}
 			respData, _ := json.Marshal(resp)
 
@@ -241,7 +295,7 @@ func CompletionEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 			// Trailing usage chunk per OpenAI spec: emit only when the caller
 			// opted in via stream_options.include_usage.
 			if input.StreamOptions != nil && input.StreamOptions.IncludeUsage && latestUsage != nil {
-				trailer := streamUsageTrailerJSON(id, input.Model, created, *latestUsage)
+				trailer := streamUsageTrailerJSON(id, input.Model, "text_completion", created, *latestUsage, priority.Of(input.Context).ServiceTier())
 				_, _ = fmt.Fprintf(c.Response().Writer, "data: %s\n\n", trailer)
 			}
 
@@ -250,13 +304,22 @@ func CompletionEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 			return nil
 		}
 
+		// The request middleware only keeps string prompts: a token array
+		// ([1,2,3] or [[1,2],[3,4]]), an empty array or a missing prompt leave
+		// nothing to complete, and the loop below would answer 200 with no
+		// choices. Reject it like the OpenAI API does.
+		if len(config.PromptStrings) == 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, "prompt is required: pass a string or an array of strings (token arrays are not supported)")
+		}
+
 		var result []schema.Choice
 
 		totalTokenUsage := backend.TokenUsage{}
 
-		for k, i := range config.PromptStrings {
+		for _, i := range config.PromptStrings {
+			prompt := i
 			templatedInput, err := evaluator.EvaluateTemplateForPrompt(templates.CompletionPromptTemplate, *config, templates.PromptTemplateData{
-				SystemPrompt:    config.SystemPrompt,
+				SystemPrompt:    config.RenderedSystemPrompt(time.Now()),
 				Input:           i,
 				ReasoningEffort: input.ReasoningEffort,
 				Metadata:        input.Metadata,
@@ -269,26 +332,25 @@ func CompletionEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 			r, tokenUsage, _, err := ComputeChoices(
 				input, i, config, cl, appConfig, ml, func(s string, c *[]schema.Choice) {
 					stopReason := FinishReasonStop
-					*c = append(*c, schema.Choice{Text: s, FinishReason: &stopReason, Index: k})
+					if input.Echo {
+						s = prompt + s
+					}
+					*c = append(*c, schema.Choice{Text: s, FinishReason: &stopReason, Index: len(result) + len(*c)})
 				}, nil)
 			if err != nil {
 				return err
 			}
 
+			totalTokenUsage.Prompt += tokenUsage.Prompt
+			totalTokenUsage.Completion += tokenUsage.Completion
+			totalTokenUsage.CachedTokens += tokenUsage.CachedTokens
 			totalTokenUsage.TimingTokenGeneration += tokenUsage.TimingTokenGeneration
 			totalTokenUsage.TimingPromptProcessing += tokenUsage.TimingPromptProcessing
 
 			result = append(result, r...)
 		}
-		usage := schema.OpenAIUsage{
-			PromptTokens:     totalTokenUsage.Prompt,
-			CompletionTokens: totalTokenUsage.Completion,
-			TotalTokens:      totalTokenUsage.Prompt + totalTokenUsage.Completion,
-		}
-		if extraUsage {
-			usage.TimingTokenGeneration = totalTokenUsage.TimingTokenGeneration
-			usage.TimingPromptProcessing = totalTokenUsage.TimingPromptProcessing
-		}
+
+		usage := streamUsageFromTokenUsage(totalTokenUsage, extraUsage)
 
 		resp := &schema.OpenAIResponse{
 			ID:      id,
@@ -297,10 +359,12 @@ func CompletionEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 			Choices: result,
 			Object:  "text_completion",
 			Usage:   &usage,
+			// The tier that applied, as OpenAI echoes it.
+			ServiceTier: priority.Of(input.Context).ServiceTier(),
 		}
 
 		jsonResult, _ := json.Marshal(resp)
-		xlog.Debug("Response", "response", string(jsonResult))
+		xlog.Debug("Response", "response", privacy.Redact(c.Request().Context(), string(jsonResult)))
 
 		middleware.StampUsage(c, input.Model, totalTokenUsage.Prompt, totalTokenUsage.Completion)
 

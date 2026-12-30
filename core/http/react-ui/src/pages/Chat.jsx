@@ -1,4 +1,6 @@
+import { scrollBehavior } from '../utils/motion'
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react'
+import { createPortal } from 'react-dom'
 import { useParams, useOutletContext, useNavigate, useLocation, useSearchParams, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { fromState } from '../utils/editorNav'
@@ -7,6 +9,8 @@ import { useAutoReadAloud } from '../hooks/useAutoReadAloud'
 import { useChatComposer } from '../hooks/useChatComposer'
 import { useComposerArrival } from '../hooks/useComposerTransition'
 import { useChatEgress } from '../hooks/useChatEgress'
+import { useChatReach, useDraftReach } from '../hooks/useChatReach'
+import { reachKey } from '../utils/chatReach'
 import { useChatSandboxProfile } from '../hooks/useChatSandboxProfile'
 import { useLive } from '../hooks/useLive'
 import { useModels } from '../hooks/useModels'
@@ -19,11 +23,17 @@ import { isAutomated, knownKind, resolveOrigin } from '../utils/originChats'
 import { foldNotes, isConnectorChat } from '../utils/connectorChat'
 // eslint-disable-next-line no-unused-vars
 import { ConnectorHeader, HostNote, ThreadContext } from '../components/chat/ConnectorChat'
+import AddonMessage from '../components/chat/AddonMessage'
 import { highlightAll, enhanceCodeBlocks } from '../utils/markdown'
 import {
-  threadRows, placeProposals, streamingParts, lastUserText, chatMarkdown, menuChats, downloadFrom, chatFromExport,
+  threadRows, liveAppRows, liveBusy, placeProposals, streamingParts, lastUserText, chatMarkdown, menuChats, downloadFrom, chatFromExport,
 } from '../utils/chatThread'
-import { withOptimistic } from '../utils/optimisticSend'
+import { NO_LIVE } from '../utils/chatLive'
+import { useThrottledValue } from '../hooks/useThrottledValue'
+import { queuedOptimistic, withOptimistic } from '../utils/optimisticSend'
+import { queueState } from '../utils/queuedMessages'
+import { useQueuedEdit } from '../hooks/useQueuedEdit'
+import { useTakenLines } from '../hooks/useTakenLines'
 import { chatFootState, showHint } from '../utils/chatFoot'
 import { BROWSER_IMPORT_DISMISSED, browserChatStores, importBrowserChats } from '../utils/browserChats'
 // eslint-disable-next-line no-unused-vars
@@ -33,10 +43,12 @@ import { useChatPreviewPane } from '../hooks/useChatPreviewPane'
 // eslint-disable-next-line no-unused-vars
 import { FileChipRow } from '../components/chat/FileChips'
 import { codeBlocksOf, extensionForLanguage, isPreviewableBlock, turnFiles } from '../utils/previewPane'
-import { chatsApi, modelsApi } from '../utils/api'
+import { chatsApi, discardIncognitoChat, modelsApi } from '../utils/api'
 import { apiUrl } from '../utils/basePath'
 // eslint-disable-next-line no-unused-vars
 import ChatComposer from '../components/chat/ChatComposer'
+// eslint-disable-next-line no-unused-vars -- used only inside JSX
+import QueuedMessages, { QueuedEditNotice } from '../components/chat/QueuedMessages'
 // eslint-disable-next-line no-unused-vars -- used only inside JSX
 import LiveButton from '../components/chat/LiveButton'
 // eslint-disable-next-line no-unused-vars -- used only inside JSX
@@ -45,6 +57,7 @@ import LiveSetupSheet from '../components/chat/LiveSetupSheet'
 import LiveDock from '../components/chat/LiveDock'
 import { OPEN_CHAT_FILE_EVENT } from '../components/chat/chatActions'
 import { contextSinceClear, parseGoalCommand, parseInvocation } from '../utils/slashCommands'
+import { withPluginDraft } from '../utils/chatPlugins'
 import { findLoop, parseLoopCommand } from '../utils/chatLoops'
 // eslint-disable-next-line no-unused-vars
 import { ChatAboutCard, ContextMarker, GoalCard, SlashHelpCard } from '../components/chat/CommandCards'
@@ -94,7 +107,11 @@ import CommandsConsentCard from '../components/chat/CommandsConsentCard'
 import NetworkConsentCard from '../components/chat/NetworkConsentCard'
 import LoopBar, { LoopList } from '../components/chat/LoopBar'
 import { EgressCardsContext } from '../components/chat/egressCardsContext'
+import { SettledChangesContext } from '../components/chat/settledChangesContext'
+import { settledChanges } from '../utils/addonChange'
 import MessageAttachments from '../components/chat/Attachments'
+import { setViewerCollection } from '../utils/viewerBus'
+import { conversationItems } from '../utils/viewerModel'
 import ChatMessage, { ActivityRow, ProposalsRow, StreamingTurn, ErrorCard } from '../components/chat/ChatMessage'
 // eslint-disable-next-line no-unused-vars
 import { AppRow } from '../components/chat/ActivityFold'
@@ -105,14 +122,24 @@ import HomeUndoToast from '../components/home/HomeUndoToast'
 // eslint-disable-next-line no-unused-vars
 import ConfirmDialog from '../components/ConfirmDialog'
 // eslint-disable-next-line no-unused-vars
+import { IncognitoButton, IncognitoNote } from '../components/chat/Incognito'
+import { incognitoBlocks, incognitoChatLevel, incognitoLevels, offeredLevel, rememberIncognitoChat, setIncognitoMarker } from '../utils/incognito'
+// eslint-disable-next-line no-unused-vars
 import ChatsMenu from '../components/ChatsMenu'
 import { ChatSendContext } from '../components/chat/chatSendContext'
 import { useAuth } from '../context/AuthContext'
 import { useOperations } from '../hooks/useOperations'
+import { useModelLoadStatus } from '../hooks/useModelLoadStatus'
+import { useHubAuth } from '../components/hub/useHubAuth'
+import { loadPhaseView, loadStatusPollEnabled } from '../utils/modelLoadPhase'
+import { formatDuration } from '../utils/uploadQueue'
 import { useLoadedModels } from '../hooks/useLoadedModels'
+import { servedModelId, withLoadedAliases } from '../utils/loadedAliases'
 import { copyToClipboard } from '../utils/clipboard'
 import { chatAddress, seqOfSearch } from '../utils/chatSearch'
 import Icon from '../components/Icon'
+// eslint-disable-next-line no-unused-vars
+import ThreadSkeleton from '../components/chat/ThreadSkeleton'
 // eslint-disable-next-line no-unused-vars
 import BackgroundLayer from '../components/wellknown/BackgroundLayer'
 import { useIdentity, useUiString } from '../components/wellknown/Identity'
@@ -120,9 +147,13 @@ import { useIdentity, useUiString } from '../components/wellknown/Identity'
 import WorkspaceChangeNote from '../components/wellknown/WorkspaceChangeNote'
 import { turnChanges, describeChanges, liveTurns } from '../utils/changeNotes'
 import { usePages } from '../hooks/usePages'
-import { CHAT_UNDO_MS, useChatDelete } from '../hooks/useChatDelete'
+import { CHAT_UNDO_MS, useChatDelete, useChatDeleted } from '../hooks/useChatDelete'
 import { announceChats } from '../hooks/useRecentChats'
 import { readSidebarCollapsed } from '../utils/sidebarState'
+// eslint-disable-next-line no-unused-vars
+import Callout from '../components/ui/Callout'
+// eslint-disable-next-line no-unused-vars
+import Button from '../components/ui/Button'
 import './chat.css'
 import './chats.css'
 
@@ -130,6 +161,12 @@ import './chats.css'
 const HEADER_PULLED = 2
 
 const FOCUS_MODE_KEY = 'localai_chat_focus_mode'
+const FOCUS_HINT_SEEN_KEY = 'localai_chat_focus_hint_dismissed'
+
+// The streamed answer is Markdown, and parsing and sanitising it costs the
+// whole text: 90 ms is below the eye's sense of lag and turns a token storm
+// into about eleven parses a second.
+const STREAM_MD_MS = 90
 
 // The navigation state of the empty chat. /app/chats without state is an
 // address and goes to Home (see ChatsRoute in router.jsx); the page keeps a
@@ -160,7 +197,7 @@ function ChatPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const [searchParams] = useSearchParams()
-  const { t } = useTranslation('chat')
+  const { t, i18n } = useTranslation('chat')
   const { t: tc } = useTranslation('chats')
   const { t: tw } = useTranslation('workspace')
   const { t: tp } = useTranslation('pages')
@@ -189,13 +226,51 @@ function ChatPage() {
   // The composer: the text and files belong to the open chat (useChatDrafts);
   // a new chat has a model, an agent and drafted switches (useChatComposer).
   const activeChat = activeId ? (chat.detail || chat.chats.find(c => c.id === activeId) || null) : null
+  // Incognito: the level of the open chat (the server says it), or the one
+  // picked for the next chat. It lives in this component only.
+  const [incognitoDraft, setIncognitoDraft] = useState(() => location.state?.incognito || '')
+  const incognitoLevel = activeId ? (activeChat?.incognito || incognitoChatLevel(activeId)) : incognitoDraft
+  const incognitoBlocked = incognitoBlocks(incognitoLevel)
   const composer = useChatComposer({
-    chatId: activeId, userId: user?.id, activeChat, filesOn: chat.files.on, canAgents,
+    chatId: activeId, userId: user?.id, activeChat, filesOn: chat.files.on && !incognitoBlocked.attach, pluginsOn: chat.files.on, canAgents,
     initialModel: searchParams.get('model') || '', initialAgent: location.state?.agentId || '',
   })
   const { drafts, draftModel, agentId, pickedAgent, effectiveModel, switches } = composer
   const { models: chatModels, modelsLoading: chatModelsLoading } = composer
   const { text: input, setText: setInput, files } = drafts
+
+  // Every request of the page carries the level while an incognito chat is
+  // open or being started (utils/incognito.js).
+  useEffect(() => {
+    setIncognitoMarker(incognitoLevel)
+    return () => setIncognitoMarker('')
+  }, [incognitoLevel])
+  // An incognito chat ends when the page leaves it: another chat, Home, a
+  // closed tab. The server would drop it after an idle hour anyway.
+  const incognitoOpen = activeId && incognitoLevel ? activeId : ''
+  // A chat opened by its address is known from the server's answer.
+  if (incognitoOpen) rememberIncognitoChat(incognitoOpen, incognitoLevel)
+  // The discard of a cleanup waits a tick: React runs an effect twice on
+  // mount in development (StrictMode), and the second run takes the discard
+  // back instead of losing a chat that just opened.
+  const pendingDiscardRef = useRef(null)
+  useEffect(() => {
+    if (!incognitoOpen) return undefined
+    const pending = pendingDiscardRef.current
+    if (pending?.id === incognitoOpen) {
+      clearTimeout(pending.timer)
+      pendingDiscardRef.current = null
+    }
+    const warn = (e) => { e.preventDefault(); e.returnValue = '' }
+    const discardNow = () => discardIncognitoChat(incognitoOpen, { keepalive: true })
+    window.addEventListener('beforeunload', warn)
+    window.addEventListener('pagehide', discardNow)
+    return () => {
+      window.removeEventListener('beforeunload', warn)
+      window.removeEventListener('pagehide', discardNow)
+      pendingDiscardRef.current = { id: incognitoOpen, timer: setTimeout(() => discardIncognitoChat(incognitoOpen), 0) }
+    }
+  }, [incognitoOpen])
 
   // The dock: pages beside the chat, kept with the chat (usePageDock). There
   // is none until something opens it.
@@ -280,7 +355,6 @@ function ChatPage() {
   const [confirmDialog, setConfirmDialog] = useState(null)
   const [renaming, setRenaming] = useState(false)
   const [showShortcuts, setShowShortcuts] = useState(false)
-  const [editingPending, setEditingPending] = useState(null) // { id, text }
   // The goal that the last /goal of this chat replaced ({ id, text }): the goal
   // bar says it once, until the goal changes again.
   const [goalReplaced, setGoalReplaced] = useState(null)
@@ -316,7 +390,9 @@ function ChatPage() {
     return browserChatStores(st)
   })
   const importInputRef = useRef(null)
-  const { ids: loadedIds, loaded: loadedModels } = useLoadedModels()
+  const { ids: realLoadedIds, loaded: loadedModels } = useLoadedModels()
+  // An alias is warm when its target is loaded: the server lists the target only.
+  const loadedIds = useMemo(() => withLoadedAliases(realLoadedIds, chatModels), [realLoadedIds, chatModels])
   const messagesEndRef = useRef(null)
   const messagesRef = useRef(null)
   const stickToBottomRef = useRef(true)
@@ -358,19 +434,45 @@ function ChatPage() {
   const { refresh: refreshEgress } = egress
   const commandsRev = switches.commandsRev
   useEffect(() => { if (commandsRev) refreshEgress() }, [commandsRev, refreshEgress])
+  // Where the data of the chat can go: the shield in the footer. It is read
+  // again when the model, the tool switches or the network change.
+  const reachDeps = reachKey({
+    chatId: activeId || '', model, agentId: activeId ? '' : agentId, builtins: switches.builtins, addons: switches.addons,
+    mcpOff: (switches.servers || []).filter((x) => x.off).map((x) => x.name).concat((switches.connectors || []).filter((c) => c.off).map((c) => `connector:${c.id}`)),
+    egress,
+  })
+  const chatReach = useChatReach(activeId, reachDeps)
+  const draftReach = useDraftReach({
+    enabled: !activeId, model: draftModel, agentId,
+    projectId: incognitoDraft ? '' : (composer.pickedAgent?.project_id || composer.projectId),
+    switches, egress,
+  })
+  const reach = activeId ? chatReach : draftReach
+  // The actions of the privacy panel: pick another model, or switch off the
+  // tool that sends data out. A link of the panel navigates by itself.
+  const onReachAction = useCallback((action) => {
+    if (action?.kind === 'model') pickerRef.current?.open()
+    else if (action?.kind === 'builtin' && action.group) switches.toggleBuiltin(action.group, false)
+    else if (action?.kind === 'mcp' && action.mcpKey) switches.toggleMCP(action.mcpKey, false)
+  }, [switches])
   // The cards of the chat by their tool line; the ones that wait are drawn
   // under the live fold until the call ends.
   const egressCards = useMemo(() => ({
     byTool: cardsByTool(egress.cards.filter(c => c.state !== 'pending' && c.tool_seq)), chatId: activeId, egress,
   }), [egress, activeId])
   const waitingCards = egress.cards.filter(c => c.state === 'pending' || (!c.tool_seq && c.state !== 'expired'))
-  const chatFiles = useChatFiles(chat.files.on ? activeId : null, chat.ticks.files)
+  // A zero-retention chat has no files: it takes no attachment, so the chat
+  // reads no file list and draws no Files button and no preview pane.
+  const filesOn = chat.files.on && !incognitoBlocked.attach
+  const chatFiles = useChatFiles(filesOn ? activeId : null, chat.ticks.files)
+  // Previous and next in the file viewer step through this chat's files.
+  useEffect(() => setViewerCollection(() => conversationItems(chatFiles.files)), [chatFiles.files])
   // The preview pane on the right: the chat's files and what its answers
   // produced. It opens by itself on a new result (useChatPreviewPane).
   const pane = useChatPreviewPane({
-    chatId: activeId, userId: user?.id, files: chatFiles.files, loaded: chat.files.on ? chatFiles.loaded : true,
+    chatId: activeId, userId: user?.id, files: chatFiles.files, loaded: filesOn ? chatFiles.loaded : true,
     messages: chat.messages, ready: !!activeId && !chat.loading && chat.detail?.id === activeId, running: chat.running,
-    blocked: pageDock.dock.open, madeHere: chat.madeHere || arrival.handoff?.chat?.id || null, startedTurn: chat.startedTurn,
+    blocked: pageDock.dock.open || incognitoBlocked.attach, madeHere: chat.madeHere || arrival.handoff?.chat?.id || null, startedTurn: chat.startedTurn,
   })
   // The dock and the files pane share the right side, one at a time: the one
   // the person opens last takes it, and the other hides without being closed
@@ -386,6 +488,36 @@ function ChatPage() {
   }, [pane.open])
   const withArrival = arrival.messages
   const messages = useMemo(() => withOptimistic(withArrival(chat.messages, activeId), chat.sending, activeId), [withArrival, chat.messages, chat.sending, activeId])
+  const taken = useTakenLines(activeId, chat.messages, chat.pending)
+  const queueing = queuedOptimistic(chat.sending, chat.messages, activeId)
+  const inputRef = useRef(input)
+  inputRef.current = input
+  // The box has the height the person gave it: show the end of a long text.
+  const [boxEnd, setBoxEnd] = useState(0)
+  const focusBoxEnd = () => setBoxEnd(n => n + 1)
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!boxEnd || !el) return
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+    el.scrollTop = el.scrollHeight
+  }, [boxEnd])
+  const queuedEdit = useQueuedEdit({
+    chatId: activeId, loaded: chat.detail?.id === activeId, pending: chat.pending,
+    // The words of an edit that came too late, unless something is typed there.
+    toBox: (text) => {
+      if (inputRef.current.trim()) return false
+      setInput(text)
+      focusBoxEnd()
+      return true
+    },
+    refresh: chat.refreshChat,
+    onClose: () => textareaRef.current?.focus(),
+  })
+  // The notice of words that went to the box ends when they left the box.
+  const { notice: editNotice, dismiss: dismissEditNotice } = queuedEdit
+  const boxEmpty = !input.trim()
+  useEffect(() => { if (editNotice?.boxed && boxEmpty) dismissEditNotice() }, [editNotice, boxEmpty, dismissEditNotice])
   const hasThread = messages.some(m => m.role === 'user' || m.role === 'assistant')
   const modelWarm = !!model && loadedIds.has(model)
   const title = activeChat?.title || tc('list.untitled')
@@ -411,19 +543,48 @@ function ChatPage() {
   const [contextBusy, setContextBusy] = useState('')
   useEffect(() => { setCmdCard(null); setContextBusy('') }, [activeId])
 
-  // What the model is waiting for while it comes up: a byte transfer this
-  // frontend is doing for it. A model that is simply not loaded yet has no
-  // phases, so the card says only that.
+  // What the model is waiting for while it comes up. In distributed mode the
+  // server reports the phase of the cold load (installing the backend, staging
+  // files, loading) with its budget and, for a backend that reports it, the
+  // load progress. Otherwise a byte transfer this frontend is doing for it is
+  // all there is. A model that is simply not loaded yet has no phases, so the
+  // card says only that. Only a distributed server has cold-load jobs, so no
+  // other server is asked for them.
+  const { features } = useHubAuth()
+  const loadStatus = useModelLoadStatus(model, loadStatusPollEnabled(features, chat.running, modelWarm))
   const loadProgress = useMemo(() => {
     if (!chat.running || !model) return null
-    const op = operations.find(o => o.taskType === 'staging' && o.name === model)
+    const view = loadPhaseView(loadStatus)
+    if (view) {
+      const node = view.node
+      // Literal keys, so the extractor and the i18n check see every one.
+      const labels = {
+        pending: () => (node ? t('load.phase.pendingOn', { node }) : t('load.phase.pending')),
+        installing: () => (node ? t('load.phase.installingOn', { node }) : t('load.phase.installing')),
+        staging: () => (node ? t('load.phase.stagingOn', { node }) : t('load.phase.staging')),
+        loading: () => (node ? t('load.phase.loadingOn', { node }) : t('load.phase.loading')),
+      }
+      const details = []
+      if (view.phase === 'loading' && view.weightsRead) details.push(t('load.phase.weightsRead'))
+      if (view.budgetSeconds) details.push(t('load.phase.budget', { time: formatDuration(view.budgetSeconds, i18n.language) }))
+      return {
+        label: labels[view.phase](),
+        progress: view.progress,
+        detail: details.join(' '),
+        sent: view.sent,
+        total: view.total,
+      }
+    }
+    // Staging is listed under the model that serves the request.
+    const served = servedModelId(model, chatModels)
+    const op = operations.find(o => o.taskType === 'staging' && o.name === served)
     if (!op) return null
     return {
       label: op.nodeName ? t('streaming.transferringTo', { node: op.nodeName }) : t('streaming.transferring'),
       progress: op.progress || 0,
       detail: op.message || '',
     }
-  }, [operations, chat.running, model, t])
+  }, [operations, loadStatus, chat.running, model, chatModels, t, i18n.language])
 
   // Focus mode: once a conversation has a message we slim the surrounding
   // chrome (collapse the global app rail). Esc gives the user back the full
@@ -434,8 +595,14 @@ function ChatPage() {
   })
   const focusActive = focusModeEnabled && hasThread && !focusOverride
   const prevAppCollapseRef = useRef(null)
+  const [showFocusHint, setShowFocusHint] = useState(false)
+  const dismissFocusHint = useCallback(() => {
+    setShowFocusHint(false)
+    try { localStorage.setItem(FOCUS_HINT_SEEN_KEY, 'true') } catch { /* private mode */ }
+  }, [])
   const toggleFocusMode = (next) => {
     setFocusModeEnabled(next)
+    if (!next) dismissFocusHint()
     try { localStorage.setItem(FOCUS_MODE_KEY, String(next)) } catch { /* private mode */ }
   }
 
@@ -488,7 +655,7 @@ function ChatPage() {
   // nothing waits for a change of data to scroll.
   useEffect(() => {
     if (!stickToBottomRef.current) return
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    messagesEndRef.current?.scrollIntoView({ behavior: scrollBehavior() })
   }, [messages.length, chat.pending.length])
   useEffect(() => {
     const el = messagesRef.current
@@ -509,7 +676,6 @@ function ChatPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'auto' })
     setFocusOverride(false)
     setRenaming(false)
-    setEditingPending(null)
   }, [activeId])
 
   // Collapse the global app rail when a conversation begins, and restore it
@@ -520,6 +686,12 @@ function ChatPage() {
     if (focusActive) {
       if (prevAppCollapseRef.current === null) {
         prevAppCollapseRef.current = readSidebarCollapsed()
+        const isDesktop = typeof window.matchMedia !== 'function' || window.matchMedia('(min-width: 1024px)').matches
+        if (isDesktop && !prevAppCollapseRef.current) {
+          let seen = false
+          try { seen = localStorage.getItem(FOCUS_HINT_SEEN_KEY) === 'true' } catch { /* private mode */ }
+          if (!seen) setShowFocusHint(true)
+        }
       }
       window.dispatchEvent(new CustomEvent('sidebar-collapse', { detail: { collapsed: true } }))
     } else if (prevAppCollapseRef.current !== null) {
@@ -637,9 +809,14 @@ function ChatPage() {
     const block = codeBlocksOf(msg.text).find(b => b.code.trim() === text)
     return block ? { msg, block } : null
   }
+  // While a turn streams, React replaces the answer's HTML on every flush, so
+  // highlighting here would re-highlight the whole growing block for every
+  // piece. The blocks stay plain <pre><code> until the turn ends, then this
+  // effect runs once over the whole thread.
+  const running = chat.running
   useEffect(() => {
     const el = messagesRef.current
-    if (!el) return undefined
+    if (!el || running) return undefined
     let obs
     const labels = {
       copyLabel: t('actions.copy'),
@@ -660,10 +837,11 @@ function ChatPage() {
     obs = new MutationObserver(run)
     run()
     return () => obs.disconnect()
-  }, [activeId, t])
+  }, [activeId, t, running])
 
   // The Download and Open preview buttons of a code block.
   const openBlock = pane.openBlock
+  const paneBlocked = incognitoBlocked.attach
   useEffect(() => {
     const el = messagesRef.current
     if (!el) return undefined
@@ -673,6 +851,8 @@ function ChatPage() {
       const pre = btn.closest('.code-block')?.querySelector('pre')
       const found = pre && blockOfRef.current(pre)
       if (btn.classList.contains('code-preview-btn')) {
+        // A zero-retention chat has no preview pane.
+        if (paneBlocked) { addToast(tc('incognito.blocked'), 'warning'); return }
         if (found) openBlock(`${found.msg.seq}-${found.block.index}`)
         return
       }
@@ -687,7 +867,7 @@ function ChatPage() {
     }
     el.addEventListener('click', handler)
     return () => el.removeEventListener('click', handler)
-  }, [openBlock])
+  }, [openBlock, paneBlocked, addToast, tc])
 
   // Sends the composer. The message that starts a chat creates it first. In a
   // chat that exists a message always goes: while a turn runs it waits and
@@ -712,7 +892,7 @@ function ChatPage() {
     const savedGroup = switches.builtins.find(b => b.group === 'saved_agents')
     const subOff = !!switches.builtins.find(b => b.group === 'subagents')?.off
     const inv = typeof override === 'string' ? null : parseInvocation(text, {
-      skills: switches.skills, agents: composer.agents, savedAgentsOn: !!savedGroup && !savedGroup.off && !subOff,
+      skills: switches.skills, agents: composer.agents, savedAgentsOn: !!savedGroup && !savedGroup.off && !subOff, pluginCommands: composer.plugins?.commands,
     })
     if (inv?.error) {
       setLocalError(t(`slash.errors.${inv.error}`, { name: inv.name }))
@@ -740,7 +920,9 @@ function ChatPage() {
         navigate(`/app/chats/${target}`)
       }
       stickToBottomRef.current = true
-      await chat.send(target, text, sending, command)
+      // Only the composer calls with no override. A suggestion and Continue
+      // hand in words that nobody typed.
+      await chat.send(target, text, sending, command, { typed: typeof override !== 'string' })
     } catch (e) {
       // Give the text and files back to the chat they were written in, unless
       // the user typed something else there. Another chat may be open by now.
@@ -751,7 +933,7 @@ function ChatPage() {
     } finally {
       setBusy(false)
     }
-  }, [input, files, activeId, busy, effectiveModel, draftModel, agentId, switches, composer.agents, chat, select, navigate, addToast, t, tc, drafts, sayError])
+  }, [input, files, activeId, busy, effectiveModel, draftModel, agentId, switches, composer.agents, composer.plugins, chat, select, navigate, addToast, t, tc, drafts, sayError])
 
   // The Home page hands over the first message in the location state. It goes
   // once, when a model is known; without one the text waits in the box. A
@@ -812,6 +994,7 @@ function ChatPage() {
   // Branch copies the chat up to and including the line into a new chat, which opens.
   const handleFork = useCallback(async (seq) => {
     if (!activeId) return
+    if (incognitoBlocked.fork) { addToast(tc('incognito.blocked'), 'warning'); return }
     try {
       const forked = await chatsApi.fork(activeId, seq)
       await chat.refreshList()
@@ -820,7 +1003,7 @@ function ChatPage() {
     } catch (e) {
       addToast(e.message, 'error')
     }
-  }, [activeId, chat, navigate, addToast, t])
+  }, [activeId, chat, navigate, addToast, t, tc, incognitoBlocked.fork])
 
   // Up in an empty box edits the last waiting message, or puts your last
   // message back in the box to send again.
@@ -828,9 +1011,10 @@ function ChatPage() {
     if (e.key !== 'ArrowUp' || input || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return false
     if (!activeId) return false
     const last = chat.pending[chat.pending.length - 1]
-    if (last) {
+    if (last && !last.held) {
       e.preventDefault()
-      setEditingPending({ id: last.id, text: last.text })
+      stickToBottomRef.current = true
+      queuedEdit.open(last)
       return true
     }
     const text = lastUserText(messages)
@@ -906,10 +1090,18 @@ function ChatPage() {
   const pendingDelete = deletes.pending
   const commitDelete = deletes.commit
 
+  useChatDeleted((id) => {
+    drafts.clear(id)
+    pane.forget(id)
+    if (routeId === id) navigate('/app/chats', { replace: true, state: NEW_CHAT })
+    chat.refreshList()
+  })
+
   const requestDelete = (c) => {
     const wasActive = c.id === activeId
-    deletes.request({ id: c.id, name: c.name || c.title || tc('list.untitled'), wasActive })
-    if (wasActive) navigate('/app/chats', { state: NEW_CHAT })
+    if (deletes.request({ id: c.id, name: c.name || c.title || tc('list.untitled'), wasActive }) && wasActive) {
+      navigate('/app/chats', { state: NEW_CHAT })
+    }
   }
   const undoDelete = () => {
     const pending = deletes.undo()
@@ -927,7 +1119,7 @@ function ChatPage() {
   // read only when this page shows a chat that something else started.
   const hasAutomated = visibleChats.some(c => c.origin) || Boolean(activeChat?.origin)
   const originCtx = useOriginContext(hasAutomated)
-  const originTitle = (c) => resolveOrigin({ origin: c.origin, originId: c.originId }, originCtx).title
+  const originTitle = (c) => resolveOrigin({ origin: c.origin, originId: c.originId, originAddon: c.originAddon }, originCtx).title
 
   const promptDeleteAll = () => setConfirmDialog({
     title: t('deleteAllDialog.title'),
@@ -1001,6 +1193,7 @@ function ChatPage() {
     copy: (text) => actionsRef.current.copyText(text),
     edit: (seq, text) => actionsRef.current.edit(seq, text),
     fork: (seq) => actionsRef.current.handleFork(seq),
+    forkBlocked: incognitoBlocked.fork ? tc('incognito.blocked') : '',
     regenerate: (seq) => actionsRef.current.handleRegenerate(seq),
     focusRelative: (index, delta) => {
       const els = Array.from(messagesRef.current?.querySelectorAll('[data-testid="chat-message"]') || [])
@@ -1008,9 +1201,22 @@ function ChatPage() {
       const next = els[at + delta]
       if (next) { next.focus(); next.scrollIntoView({ block: 'nearest' }) }
     },
-  }), [])
+  }), [incognitoBlocked.fork, tc])
 
-  const rows = useMemo(() => foldNotes(placeProposals(threadRows(messages, chat.live), { streaming: chat.running })), [messages, chat.live, chat.running])
+  // The transcript is built once per messages change, and the live turn adds
+  // only its app rows: during a pure text stream `liveTools` does not change,
+  // so `rows` keeps its identity and the settled messages stop re-rendering.
+  // Whether a live turn is on screen changes once per turn, not per piece; it
+  // tells threadRows that the last turn's answer may still be on its way.
+  const streamingTurn = liveBusy(chat.live)
+  const thread = useMemo(() => threadRows(messages, NO_LIVE, { streaming: streamingTurn }), [messages, streamingTurn])
+  // Held add-on changes confirmed later in this chat, for the cards of the
+  // turns that left them waiting.
+  const settled = useMemo(() => settledChanges(messages.filter(m => m.role === 'tool').map(m => m.text)), [messages])
+  const liveTools = chat.live.tools
+  const liveApps = useMemo(() => liveAppRows(messages, { text: '', reasoning: '', tools: liveTools }), [messages, liveTools])
+  const placed = useMemo(() => placeProposals([...thread, ...liveApps], { streaming: chat.running }), [thread, liveApps, chat.running])
+  const rows = useMemo(() => foldNotes(placed), [placed])
   // The cards of a turn that is still running go after the streaming text.
   const tailProposals = rows.length > 0 && rows[rows.length - 1].kind === 'proposals' ? rows[rows.length - 1] : null
   // Only the last answer can be answered again (the server cuts after the last
@@ -1049,7 +1255,6 @@ function ChatPage() {
     return <WorkspaceChangeNote key={`wc-${row.msg.turn}`} desc={desc} live={live.has(row.msg.turn)} addToast={addToast} pageTitle={pageTitle} />
   }
   // A file chip of a step, or of an answer, opens the preview pane at its file.
-  const filesOn = chat.files.on
   const openFile = pane.openFile
   useEffect(() => {
     if (!filesOn) return undefined
@@ -1058,14 +1263,38 @@ function ChatPage() {
     return () => window.removeEventListener(OPEN_CHAT_FILE_EVENT, on)
   }, [filesOn, openFile])
   // The files an answer's turn created or changed: chips under its last answer.
+  // One list a turn, kept until the files change, so the memoised row does not
+  // render again for each piece of a streamed answer.
+  const filesByTurn = useMemo(() => {
+    const out = new Map()
+    for (const turn of noteKeyByTurn.keys()) out.set(turn, turnFiles(chatFiles.files, turn))
+    return out
+  }, [chatFiles.files, noteKeyByTurn])
   const fileChipsFor = (row) => {
     if (!filesOn || row.kind !== 'msg' || row.msg.role !== 'assistant' || noteKeyByTurn.get(row.msg.turn) !== row.key) return null
-    const list = turnFiles(chatFiles.files, row.msg.turn)
-    if (list.length === 0) return null
+    const list = filesByTurn.get(row.msg.turn)
+    if (!list?.length) return null
     return <FileChipRow key={`fc-${row.msg.turn}`} files={list} onOpen={openFile} text={row.msg.text} />
   }
 
+  const attachToMessage = composer.attach
+  const dropOnPane = useCallback((list) => attachToMessage('file', list), [attachToMessage])
+
   const streaming = streamingParts(chat.live)
+  // The streamed Markdown is parsed and sanitised for the whole text on every
+  // render, and the text grows a piece at a time: the page shows it on the
+  // throttle, while the visibility of the turn follows the live values so it
+  // appears at the first piece.
+  const streamText = useThrottledValue(streaming.text, STREAM_MD_MS)
+  const streamReasoning = useThrottledValue(streaming.reasoning, STREAM_MD_MS)
+  // A throttled value lags: when a round closes (a tool call starts) the live
+  // text goes back to empty, and the lagging copy is no longer a prefix of it.
+  // Only a prefix of the live text is shown late; anything else is shown now.
+  const shownLive = useMemo(() => ({
+    ...chat.live,
+    text: chat.live.text.startsWith(streamText) ? streamText : chat.live.text,
+    reasoning: chat.live.reasoning.startsWith(streamReasoning) ? streamReasoning : chat.live.reasoning,
+  }), [chat.live, streamText, streamReasoning])
   const sendLive = useCallback((text) => activeId && chat.send(activeId, text), [activeId, chat])
 
   const openFind = () => setFind(f => ({ ...f, open: true, token: f.token + 1 }))
@@ -1077,7 +1306,11 @@ function ChatPage() {
   const stepFind = (delta) => setFind(f => (f.count === 0 ? f : { ...f, index: (f.index + delta + f.count) % f.count }))
 
   // The first message of a new chat is drawn before the chat exists.
-  const isEmpty = messages.length === 0 && (!activeId || (!chat.running && !chat.loading))
+  // The address names a chat that is not selected yet (it is selected in an
+  // effect, after the first paint): it is being opened, not empty.
+  const openingChat = !!routeId && activeId !== routeId
+  const queued = chat.pending.length + (queueing ? 1 : 0)
+  const isEmpty = messages.length === 0 && queued === 0 && !openingChat && (!activeId || (!chat.running && !chat.loading))
   // An agent shared with you runs with your own access: before the first
   // message the chat says what of it you lack.
   const emptyAgentId = isEmpty ? ((activeId ? activeChat?.agent_id : agentId) || '') : ''
@@ -1100,9 +1333,10 @@ function ChatPage() {
   // Creates the chat with the drafted switches, then gives it the reasoning
   // effort picked before it existed.
   const createWithDraft = async () => {
-    const id = await chat.createChat(draftModel, agentId, switches.draftSwitches(), composer.projectId)
-    // The shared projects picked in the composer are pulled into the new chat.
-    if (composer.pulledDraft?.length) {
+    const id = await chat.createChat(draftModel, agentId, withPluginDraft(switches.draftSwitches(), composer.plugins?.draftSwitches?.()), composer.projectId, incognitoDraft)
+    // The shared projects picked in the composer are pulled into the new chat
+    // (not into an incognito one: it belongs to no project).
+    if (composer.pulledDraft?.length && !incognitoDraft) {
       try { await chat.setPulled(id, composer.pulledDraft) } catch (e) { addToast(tpj('toasts.pullFailed', { message: e.message }), 'warning') }
       composer.setPulledDraft([])
     }
@@ -1126,6 +1360,26 @@ function ChatPage() {
       addToast(e.message || t('settings.saveFailed'), 'error')
     }
   }
+
+  const incognitoButton = (
+    <IncognitoButton
+      levels={activeId ? [] : incognitoLevels(chat.incognitoSetting)}
+      level={incognitoLevel}
+      locked={Boolean(activeId)}
+      onChange={(l) => setIncognitoDraft(l ? offeredLevel(chat.incognitoSetting, l) : '')}
+      onTurnOff={() => setConfirmDialog({
+        title: tc('incognito.discardTitle'),
+        message: tc('incognito.discardMessage'),
+        confirmLabel: tc('incognito.discardConfirm'),
+        danger: true,
+        onConfirm: () => {
+          setConfirmDialog(null)
+          setIncognitoDraft('')
+          navigate('/app')
+        },
+      })}
+    />
+  )
 
   const composerChips = (
     <>
@@ -1227,7 +1481,7 @@ function ChatPage() {
       return
     }
     let prompt = c.prompt
-    const inv = parseInvocation(prompt, { skills: switches.skills, agents: [], savedAgentsOn: false })
+    const inv = parseInvocation(prompt, { skills: switches.skills, agents: [], savedAgentsOn: false, pluginCommands: composer.plugins?.commands })
     if (inv?.skill) prompt = `/${inv.skill}${inv.text ? ` ${inv.text}` : ''}`
     try {
       await chat.startLoop(activeId, c.interval, prompt)
@@ -1296,15 +1550,32 @@ function ChatPage() {
   const failureShown = showInterrupted ? INTERRUPTED : (chat.failure || chat.failureSaved)
   // The one state of the status line, and whether the keyboard hint shows:
   // only while the composer has focus, is empty and the chat is idle.
+  const queue = queueState({
+    pending: chat.pending, editing: !!queuedEdit.edit, running: chat.running, wait: chat.waiting, lastTurn: chat.lastTurn, resumes: chat.willResume,
+    loading: !!(loadProgress || !modelWarm) && !streaming.text && !streaming.reasoning && streaming.steps.length === 0,
+  })
   const footState = chatFootState({
     activeId, noModel, running: chat.running, sending: busy, lastTurn: chat.lastTurn,
-    pending: chat.pending, live: chat.live, warm: modelWarm, command: contextBusy,
+    // In the line of an agent, or behind an edit, they do not wait for the person.
+    pending: queue.send ? chat.pending : [], live: chat.live, inference: chat.inference, warm: modelWarm, command: contextBusy,
   })
   const footHint = showHint({ focused: composerFocused, empty: !input.trim() && files.length === 0, state: footState })
   const footModel = chat.usage?.model || model
   const footBackend = loadedModels.find(m => m.id === footModel)?.backend || ''
+  const removeQueued = () => setConfirmDialog({
+    title: tc('pending.removeAllTitle', { count: chat.pending.length }),
+    message: tc('pending.removeAllText'),
+    confirmLabel: tc('pending.removeAll'),
+    danger: true,
+    onConfirm: () => {
+      setConfirmDialog(null)
+      chat.cancelPending(activeId, chat.pending.map(p => p.id))
+    },
+  })
+  // An open edit is saved first: what you see is what goes.
+  const sendQueued = async () => { if (await queuedEdit.save()) chat.sendNow(activeId) }
   const placeholder = effectiveModel
-    ? (chat.running ? t('input.placeholderQueue') : uiString('composer.placeholder', t('input.placeholderModel', { model: effectiveModel }), { model: effectiveModel }))
+    ? (chat.waiting && !chat.waiting.timed_out ? tc('pending.line.placeholder') : queued > 0 && queue.send ? tc('pending.placeholder') : chat.running ? t('input.placeholderQueue') : uiString('composer.placeholder', t('input.placeholderModel', { model: effectiveModel }), { model: effectiveModel }))
     : (noModel ? t('input.placeholderNoModel') : t('input.placeholderPick'))
 
   return (
@@ -1331,6 +1602,7 @@ function ChatPage() {
           manageMode={manage}
           name={activeId ? title : t('menu.newChat')}
           canRename={!!activeId}
+          pending={openingChat || (!!activeId && !activeChat)}
           onRename={(name) => chat.rename(activeId, name)}
           renaming={renaming}
           setRenaming={setRenaming}
@@ -1348,7 +1620,7 @@ function ChatPage() {
           )}
           extra={(
             <>
-              {activeId && chat.files.on && <FilesButton open={pane.open} count={chatFiles.files.length} onToggle={pane.toggle} />}
+              {activeId && filesOn && <FilesButton open={pane.open} count={chatFiles.files.length} onToggle={pane.toggle} />}
               {dockOn && <DockButton open={pageDock.dock.open} onToggle={pageDock.toggle} />}
               <WorkspaceSlot name="chatHeader" onTool={handleSend} onCommand={fillComposer} />
             </>
@@ -1376,7 +1648,7 @@ function ChatPage() {
         )}
 
         {activeId && isAutomated(activeChat) && (() => {
-          const o = resolveOrigin({ origin: activeChat.origin, originId: activeChat.origin_id }, originCtx)
+          const o = resolveOrigin({ origin: activeChat.origin, originId: activeChat.origin_id, originAddon: activeChat.origin_addon || activeChat.originAddon }, originCtx)
           const kind = knownKind(o.kind)
           const name = o.title || t(`origin.kindFallback.${kind}`)
           if (isConnectorChat(activeChat)) {
@@ -1400,6 +1672,47 @@ function ChatPage() {
           )
         })()}
 
+        {showFocusHint && focusActive && createPortal(
+          <Callout
+            tone="warn"
+            role="status"
+            className="cx-focus-hint"
+            testId="focus-mode-hint"
+            actions={(
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={dismissFocusHint}
+                  data-testid="focus-hint-dismiss"
+                >
+                  {t('toasts.dontShowAgain')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon="close"
+                  aria-label={t('header.close')}
+                  title={t('header.close')}
+                  onClick={() => setShowFocusHint(false)}
+                  data-testid="focus-hint-close"
+                />
+              </>
+            )}
+          >
+            <span>{t('toasts.focusModeAutoCollapsed')}</span>
+            <button
+              type="button"
+              className="cx-link cx-focus-hint__link"
+              onClick={() => { setShowFocusHint(false); setShowSettings(true) }}
+              data-testid="focus-hint-settings"
+            >
+              {t('header.chatSettings')}
+            </button>
+          </Callout>,
+          document.body,
+        )}
+
         <div className="cx-stage">
           <div className="cx-body" ref={messagesRef}>
             {isEmpty && (
@@ -1412,6 +1725,8 @@ function ChatPage() {
             )}
             {needsAgent && <div className="cx-agent-needs"><AgentNeedsNotice agentId={needsAgent} /></div>}
             <div className="cx-thread" data-testid="chat-thread" role="region" aria-label={tc('transcript')} hidden={isEmpty}>
+              {(openingChat || (!!activeId && chat.loading)) && messages.length === 0 && <ThreadSkeleton />}
+              <SettledChangesContext.Provider value={settled}>
               <EgressCardsContext.Provider value={egressCards}>
               <ChatSendContext.Provider value={sendLive}>
               {rows.map((row, i) => {
@@ -1421,6 +1736,7 @@ function ChatPage() {
                 if (row.kind === 'marker') return <ContextMarker key={row.key} marker={row.marker} before={row.before} after={row.after} />
                 if (row.kind === 'goal') return <GoalMarker key={row.key} msg={row.msg} />
                 if (row.kind === 'thread') return <ThreadContext key={row.key} msg={row.msg} />
+                if (row.kind === 'addon') return <AddonMessage key={row.key} chatId={activeId} msg={row.msg} />
                 if (row.kind === 'hostnote') return <HostNote key={row.key} msg={row.msg} count={row.count} />
                 return [
                   <ChatMessage
@@ -1439,6 +1755,7 @@ function ChatPage() {
                     canRegenerate={!chat.running && row.key === lastAnswerKey}
                     proposalTick={chat.ticks.proposals}
                     identity={shownIdentity}
+                    taken={taken.includes(row.msg.seq)}
                   />,
                   changeNoteFor(row),
                   fileChipsFor(row),
@@ -1446,17 +1763,16 @@ function ChatPage() {
               })}
               </ChatSendContext.Provider>
               </EgressCardsContext.Provider>
+              </SettledChangesContext.Provider>
 
-              {(chat.running || streaming.text || streaming.reasoning || streaming.tools.length > 0) && (
+              {(chat.running || streaming.text || streaming.reasoning || streaming.tools.length > 0 || streaming.steps.length > 0) && (
                 <StreamingTurn
                   files={chatFiles.files}
                   onOpenFile={filesOn ? openFile : undefined}
                   identity={shownIdentity}
                   model={model}
                   warm={modelWarm}
-                  content={streaming.text}
-                  reasoning={streaming.reasoning}
-                  toolCalls={streaming.tools}
+                  live={shownLive}
                   waiting={(loadProgress || !modelWarm) ? (
                     <LoadCard model={model} progress={loadProgress} />
                   ) : (
@@ -1490,6 +1806,21 @@ function ChatPage() {
                   {n.kind === 'compacted' ? tc('notes.compacted', { before: n.before, after: n.after }) : tc('notes.subAgentDone', { title: n.title })}
                 </p>
               ))}
+              {activeId && queued > 0 && (
+                <QueuedMessages
+                  key={activeId}
+                  pending={chat.pending}
+                  state={queue}
+                  editor={queuedEdit}
+                  sending={queueing}
+                  wait={chat.waiting}
+                  lang={i18n.language}
+                  onSendNow={sendQueued}
+                  onStopWaiting={() => chat.stopWaiting(activeId)}
+                  onRemove={(id) => { textareaRef.current?.focus(); chat.cancelPending(activeId, id) }}
+                  onRemoveAll={removeQueued}
+                />
+              )}
             </div>
             <div ref={messagesEndRef} />
           </div>
@@ -1498,18 +1829,25 @@ function ChatPage() {
               type="button"
               className="cx-jump"
               data-testid="chat-jump-latest"
+              title={t('actions.jumpToLatest')}
               onClick={() => {
                 stickToBottomRef.current = true
                 setScrolledUp(false)
-                messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+                messagesEndRef.current?.scrollIntoView({ behavior: scrollBehavior() })
               }}
             >
-              <Icon name="arrow-down" /> {t('actions.jumpToLatest')}
+              <Icon name="arrow-down" />{' '}
+              {queued === 0 ? t('actions.jumpToLatest') : (
+                <>
+                  {tc(queue.send ? 'pending.jumpHold' : 'pending.jump', { count: queued })}
+                  <span className="sr-only"> · {t('actions.jumpToLatest')}</span>
+                </>
+              )}
             </button>
           )}
         </div>
 
-        {/* Dock: the Home command bar under the thread, with the waiting messages over it. */}
+        {/* Dock: the Home command bar under the thread, with what needs the person over it. */}
         <div className="cx-dock">
           {/* The toast stack stays above the whole dock, so a toast never
               covers the shortcut row it talks about. */}
@@ -1544,12 +1882,11 @@ function ChatPage() {
                 <button type="button" className="cx-link" onClick={() => { setLocalError(''); setFolderAgent(''); chat.clearError() }}>{tc('errors.dismiss')}</button>
               </p>
             )}
-            {activeId && chat.pending.length > 0 && (
-              <PendingList
-                chat={chat}
-                editing={editingPending}
-                setEditing={setEditingPending}
-                t={tc}
+            {queuedEdit.notice && (
+              <QueuedEditNotice
+                notice={queuedEdit.notice}
+                onUse={() => { setInput(v => (v.trim() ? `${v.trimEnd()}\n\n${queuedEdit.notice.text}` : queuedEdit.notice.text)); queuedEdit.dismiss(); focusBoxEnd() }}
+                onDismiss={queuedEdit.dismiss}
               />
             )}
             {activeId && (
@@ -1562,7 +1899,7 @@ function ChatPage() {
               />
             )}
             {activeId && loopListFor === activeId && <LoopList loops={chat.loops} onClose={() => setLoopListFor('')} />}
-            <LoopBar loops={chat.loops} jobs={chat.jobs} chatId={activeId} chat={chat} />
+            <LoopBar key={activeId || 'none'} loops={chat.loops} jobs={chat.jobs} chatId={activeId} chat={chat} />
             {activeId && chat.reconnecting && !gaveUp && (
               <p className="cx-reconnect" role="status" data-testid="chat-reconnecting">
                 <Icon name="alert-circle" /> {t('connection.lost')}
@@ -1580,7 +1917,7 @@ function ChatPage() {
               composer={composer}
               chatId={activeId}
               activeChat={activeChat}
-              filesOn={chat.files.on}
+              filesOn={chat.files.on && !incognitoBlocked.attach}
               loadedIds={loadedIds}
               imageModel={chat.imageModel}
               onPickModel={pickModel}
@@ -1592,6 +1929,7 @@ function ChatPage() {
               slotContext={composerSlotContext}
               toolbarSlot={<WorkspaceSlot name="composerToolbar" onTool={handleSend} onCommand={fillComposer} />}
               onDictateError={(m) => addToast(m, 'error')}
+              mode={incognitoButton}
               live={activeId && !liveOn ? <LiveButton live={liveVoice} onNeedSetup={openLiveSetup} buttonRef={liveButtonRef} /> : null}
               dock={activeId && liveOn ? <LiveDock live={liveVoice} waiting={chat.running} onTypeInstead={typeInsteadOfLive} onEnd={endLive} /> : null}
               onSubmit={handleSend}
@@ -1615,7 +1953,9 @@ function ChatPage() {
               textareaTestId="chat-input"
               sendId="chat-submit-btn"
               sendTestId="chat-send"
+              incognito={incognitoLevel}
             />
+            <IncognitoNote level={incognitoLevel} />
             <ChatFoot
               state={footState}
               status={status}
@@ -1627,6 +1967,8 @@ function ChatPage() {
               quiet={!activeId}
               onContinue={footState.key === 'paused' && chat.goal?.state !== 'active' ? () => handleSend(t('foot.paused.message')) : undefined}
               goal={activeId ? chat.goal : null}
+              reach={reach}
+              onReachAction={onReachAction}
             />
           </div>
         </div>
@@ -1657,14 +1999,14 @@ function ChatPage() {
           onAsk={fillComposer}
         />
       )}
-      {pane.open && activeId && (
+      {pane.open && activeId && !incognitoBlocked.attach && (
         <ChatFilesPane
           state={chatFiles}
           chatId={activeId}
           focus={pane.focus}
           blocks={pane.blocks}
           onClose={pane.close}
-          onDropFiles={(list) => composer.attach('file', list)}
+          onDropFiles={dropOnPane}
           addToast={addToast}
         />
       )}
@@ -1722,65 +2064,6 @@ function ChatPage() {
         onConfirm={confirmDialog?.onConfirm}
         onCancel={() => setConfirmDialog(null)}
       />
-    </div>
-  )
-}
-
-// The messages that wait for the model, over the composer. While a turn runs
-// they reach the model together at its next step; after a Stop or a failed
-// turn they wait for Send now. Each can be changed or cancelled until then.
-// eslint-disable-next-line no-unused-vars -- used as JSX above
-function PendingList({ chat, editing, setEditing, t }) {
-  const { pending, running, lastTurn, activeId } = chat
-  const waiting = !running
-  const save = () => { chat.editPending(activeId, editing.id, editing.text); setEditing(null) }
-  return (
-    <div className="cx-pending" data-testid="pending-list">
-      <div className="cx-pending__head">
-        <span>{t('pending.header', { count: pending.length })}{running ? ` · ${t('pending.note')}` : ''}</span>
-        {waiting && (
-          <button type="button" className="cx-btn cx-btn--primary" onClick={() => chat.sendNow(activeId)}>
-            {t('composer.sendNow')}
-          </button>
-        )}
-      </div>
-      {waiting && lastTurn !== 'done' && lastTurn !== '' && (
-        <p className="cx-pending__why">{lastTurn === 'stopped' ? t('pending.afterStop') : t('pending.afterFailure')}</p>
-      )}
-      {pending.map((p) => (
-        <div key={p.id} className="cx-pending__row" data-testid="pending-row">
-          {editing?.id === p.id ? (
-            <>
-              <input
-                className="cx-pending__edit"
-                aria-label={t('pending.edit')}
-                value={editing.text}
-                onChange={(e) => setEditing({ id: p.id, text: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') { e.preventDefault(); save() }
-                  if (e.key === 'Escape') { e.stopPropagation(); setEditing(null) }
-                }}
-                autoFocus
-              />
-              <span className="cx-pending__acts">
-                <button type="button" className="cx-link" onClick={save}>{t('pending.save')}</button>
-                <button type="button" className="cx-link" onClick={() => setEditing(null)}>{t('pending.discard')}</button>
-              </span>
-            </>
-          ) : (
-            <>
-              <div className="cx-pending__body">
-                {p.text && <div className="cx-pending__text">{p.text}</div>}
-                <MessageAttachments attachments={p.attachments} />
-              </div>
-              <span className="cx-pending__acts">
-                <button type="button" className="cx-link" onClick={() => setEditing({ id: p.id, text: p.text })}>{t('pending.edit')}</button>
-                <button type="button" className="cx-link cx-link--danger" onClick={() => chat.cancelPending(activeId, p.id)}>{t('pending.cancel')}</button>
-              </span>
-            </>
-          )}
-        </div>
-      ))}
     </div>
   )
 }

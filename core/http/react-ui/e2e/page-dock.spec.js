@@ -1,6 +1,7 @@
 import { test, expect } from './coverage-fixtures.js'
 import { holdHomeFiles, unlockHomeFiles } from './home-files-lock.js'
 import { b64, composer, offerMockModel } from './journey-fixtures.js'
+import { noWellKnown } from './home-fixtures.js'
 
 // The dock beside a chat against the real test server and the mock model:
 // pages in tabs, opened from the Pages list, from a slot and by the assistant's
@@ -319,6 +320,11 @@ test('a docked page is live, sandboxed, and its chat.send waits for the person t
   await ask.getByTestId('dock-send').click()
   await expect(dockFrame(page).locator('#sent')).toHaveText('sent')
   await expect(page.getByTestId('chat-thread')).toContainText('Move the dentist to Friday', { timeout: 15_000 })
+  // The send is what this test is about, not the answer. The mock model calls
+  // a tool on every step until the step limit, and those 40 rounds of the
+  // server and the chat view, on a loaded runner, made the beat of the docked
+  // page late enough that the frame was stopped as busy. Stop the run here.
+  expect((await request.post(`/api/chats/${id}/stop`)).ok()).toBeTruthy()
   await expect.poll(async () => (await api(request, `/api/chats/${id}`)).running, { timeout: 60_000 }).toBe(false)
   await expect(dockFrame(page).locator('#count')).toHaveText('7')
   await put(request, `/pages/${BOARD}/tasks.json`, TASKS())
@@ -340,6 +346,8 @@ test('a docked page keeps running past the start budget of its frame', async ({ 
 
 test('the dock looks right in the dark theme', async ({ page, request }) => {
   await setTheme(page, 'dark')
+  // A theme in ui.json wins over the browser copy, and other specs write one.
+  await noWellKnown(page, 'ui')
   await page.setViewportSize({ width: 1280, height: 800 })
   const id = await newChat(request, 'Plan the week')
   await request.put(`/api/chats/${id}/dock`, { data: { open: true, tabs: [{ page: BOARD }, { page: NOTES }], active: 0 } })

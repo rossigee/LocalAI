@@ -33,12 +33,68 @@ export function changeProposalView(p, err, now = Date.now()) {
 // A knowledge change adds an entry to a collection instead of writing a file of
 // the home, so it has no change set (rev stays 0) and its target is the name
 // of the collection, not a path. Undo removes the entry.
-export const writesElsewhere = (p) => p?.kind === 'knowledge' || isVoiceProfile(p)
+export const writesElsewhere = (p) => p?.kind === 'knowledge' || isVoiceProfile(p) || isPluginAction(p) || isDelivery(p)
 
 // A voice profile proposal saves a recording as a voice-cloning profile. The
 // person confirms that the speaker agreed; there is nothing to edit, and Undo is
 // the delete button of the Voice library.
 export const isVoiceProfile = (p) => p?.kind === 'voice_profile'
+
+// The sentence under a proposal that did not apply. A delivery change writes no
+// file, so an outdated one has words of its own.
+export const changeWhyKey = (kind, p) => `changes.why.${kind === 'stale' && isDelivery(p) ? 'staleDelivery' : kind}`
+
+// What Ask again sends to the assistant.
+export const askAgainKey = (p) => isDelivery(p) ? 'changes.askAgainDeliveryText' : 'changes.askAgainText'
+
+// A delivery proposal adds or removes a place where an add-on may reach the
+// person. Only their confirmation, from their own tab, writes it.
+export const isDelivery = (p) => p?.kind === 'delivery'
+
+// What the card shows of a delivery proposal, or null when it cannot be read.
+export function deliveryFields(p) {
+  try {
+    const c = JSON.parse(p?.content || '{}')
+    if ((c.op !== 'add' && c.op !== 'remove') || !c.addon || !c.item) return null
+    return {
+      op: c.op, addon: String(c.addon), addonName: String(c.addonName || c.addon), item: c.item,
+      answer: c.item.type === 'inbox' || c.op !== 'add' ? '' : String(c.answer || 'me'),
+      oldAnswer: c.op === 'add' ? String(c.oldAnswer || '') : '',
+      before: Array.isArray(c.before) ? c.before : [], after: Array.isArray(c.after) ? c.after : [],
+      defaults: Array.isArray(c.defaults) ? c.defaults.map(String) : [],
+    }
+  } catch {
+    return null
+  }
+}
+
+// A place of a delivery proposal in words; t is the chats translator.
+export function deliveryPlace(item, t) {
+  if (item?.type === 'inbox') return t('changes.delivery.type.inbox')
+  let name = item?.name || ''
+  if (item?.type === 'own') name = t('changes.delivery.type.own')
+  else if (!name) name = t(item?.type === 'direct' ? 'changes.delivery.type.direct' : 'changes.delivery.type.chat')
+  if (item?.bot) name = `${name} · ${item.bot}`
+  // Set only when who may answer there is what changes.
+  return item?.answer ? `${name} (${t(`changes.delivery.who.${item.answer}`)})` : name
+}
+
+// A plugin proposal is an action of the plugins tool of an assistant chat
+// (install, switch, remove, new marketplace) that runs when the person
+// confirms. There is nothing to edit, and Undo is on the Plugins tab.
+export const isPluginAction = (p) => p?.kind === 'plugin'
+
+// What the card shows of a plugin proposal: the fields of the action, kept as
+// the JSON content of the proposal. Only the fields the action uses are set.
+export function pluginActionFields(p) {
+  try {
+    const c = JSON.parse(p?.content || '{}')
+    const rows = [['action', c.action], ['plugin', c.plugin], ['scope', c.scope], ['install', c.id], ['source', c.source], ['ref', c.ref], ['marketplace', c.marketplace]]
+    return rows.filter(([, v]) => typeof v === 'string' && v !== '').map(([k, v]) => [k, v])
+  } catch {
+    return []
+  }
+}
 
 // What the card shows of a voice profile proposal: the arguments of the create
 // call, kept as the JSON content of the proposal.
@@ -143,7 +199,7 @@ export function timeLeft(p, now = Date.now()) {
 }
 
 // A kind the card has no wording for is shown by its raw name.
-export const KNOWN_KINDS = ['memory', 'profile', 'skill', 'page', 'dashboard', 'knowledge', 'voice_profile']
+export const KNOWN_KINDS = ['memory', 'profile', 'skill', 'page', 'dashboard', 'knowledge', 'voice_profile', 'plugin', 'delivery']
 export const KNOWN_SCOPES = ['user', 'agent', 'channel', 'project']
 
 // A short, readable size.

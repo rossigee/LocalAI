@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/http/middleware"
+	"github.com/mudler/LocalAI/core/privacy"
 	"github.com/mudler/LocalAI/core/schema"
 
 	"github.com/mudler/LocalAI/core/backend"
@@ -248,6 +250,27 @@ func stageVideoReferences(ctx context.Context, directory string, input *schema.V
 
 *
 */
+// validateVideoRequestNumbers rejects negative geometry, frame, fps and step
+// values. 0 means "not set" and keeps the backend default, but a negative
+// value used to reach the backend unchanged.
+func validateVideoRequestNumbers(input *schema.VideoRequest) error {
+	for _, field := range []struct {
+		name  string
+		value int32
+	}{
+		{"width", input.Width},
+		{"height", input.Height},
+		{"num_frames", input.NumFrames},
+		{"fps", input.FPS},
+		{"step", input.Step},
+	} {
+		if field.value < 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("invalid value for '%s'", field.name))
+		}
+	}
+	return nil
+}
+
 // VideoEndpoint
 // @Summary Creates a video from a prompt and optional image or audio conditioning.
 // @Tags video
@@ -266,6 +289,21 @@ func VideoEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfi
 		if !ok || config == nil {
 			xlog.Error("Video Endpoint - Invalid Config")
 			return echo.ErrBadRequest
+		}
+		if err := validateVideoRequestNumbers(input); err != nil {
+			return err
+		}
+
+		if err := backend.CheckRequestParams(input.Params); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error()).SetInternal(err)
+		}
+
+		// seed is optional: without it the model uses the seed its config sets
+		// (-1, a random seed, unless the YAML sets one), as on
+		// /v1/images/generations. stablediffusion-ggml takes 0 as a fixed
+		// seed, so every request without a seed rendered the same video.
+		if input.Seed == 0 && config.Seed != nil && int(int32(*config.Seed)) == *config.Seed {
+			input.Seed = int32(*config.Seed)
 		}
 
 		stageInput := func(name, ref string) (string, error) {
@@ -309,6 +347,13 @@ func VideoEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfi
 		}
 		defer refs.cleanup()
 
+		// cfg_scale is optional: without it the model uses the cfg_scale its
+		// config sets, as /3d/generations does. Only stablediffusion-ggml read
+		// the load-time value back; diffusers fell back to a fixed 4.0.
+		if input.CFGScale == 0 && config.CFGScale > 0 {
+			input.CFGScale = config.CFGScale
+		}
+
 		xlog.Debug("Parameter Config", "config", config)
 
 		switch config.Backend {
@@ -326,6 +371,13 @@ func VideoEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfi
 		// never trained at, and there is no size that is right for all of them.
 		width := input.Width
 		height := input.Height
+
+		// step is optional: without it the model uses the step its config
+		// sets, as on /v1/images/generations.
+		step := input.Step
+		if step == 0 && config.Step > 0 && config.Step <= math.MaxInt32 {
+			step = int32(config.Step)
+		}
 
 		b64JSON := input.ResponseFormat == "b64_json"
 
@@ -368,7 +420,7 @@ func VideoEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfi
 			"num_frames", input.NumFrames,
 			"fps", input.FPS,
 			"cfg_scale", input.CFGScale,
-			"step", input.Step,
+			"step", step,
 			"seed", input.Seed,
 			"width", width,
 			"height", height,
@@ -376,6 +428,7 @@ func VideoEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfi
 
 		fn, err := backend.VideoGeneration(
 			backend.VideoGenerationOptions{
+				Privacy:        privacy.FromContext(c.Request().Context()),
 				Height:         height,
 				Width:          width,
 				Prompt:         input.Prompt,
@@ -391,7 +444,7 @@ func VideoEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfi
 				FPS:            input.FPS,
 				Seed:           input.Seed,
 				CFGScale:       input.CFGScale,
-				Step:           input.Step,
+				Step:           step,
 				Params:         input.Params,
 			},
 			ml,

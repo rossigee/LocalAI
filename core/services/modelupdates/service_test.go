@@ -69,7 +69,8 @@ func (f *fixture) list(_ context.Context, fresh bool) ([]*gallery.GalleryModel, 
 	if fresh {
 		gallery.ForgetGalleryIndexes()
 	}
-	return gallery.AvailableGalleryModels(f.galleries, f.systemState)
+	models, _, err := gallery.AvailableGalleryModels(f.galleries, f.systemState)
+	return models, err
 }
 
 type recordingNotifier struct {
@@ -216,6 +217,7 @@ var _ = Describe("The model update check", func() {
 		Expect(it.Held).To(BeTrue())
 		Expect(it.NeedsPerson).To(BeFalse())
 		Expect(it.AvailableDigest).ToNot(Equal(it.InstalledDigest))
+		Expect(it.ChangedFiles).ToNot(BeEmpty(), "a person can upgrade it, and sees what changes")
 	})
 
 	It("reports a rolled back upgrade as failed with its error", func() {

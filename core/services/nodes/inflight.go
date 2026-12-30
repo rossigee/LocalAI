@@ -3,14 +3,18 @@ package nodes
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/mudler/LocalAI/core/services/hosttelemetry"
 	"github.com/mudler/LocalAI/pkg/grpc"
 	"github.com/mudler/LocalAI/pkg/grpc/grpcerrors"
 	pb "github.com/mudler/LocalAI/pkg/grpc/proto"
 	"github.com/mudler/xlog"
 	ggrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // InFlightTrackingClient wraps a grpc.Backend and tracks active inference requests
@@ -38,6 +42,7 @@ type InFlightTrackingClient struct {
 
 	firstOnce       sync.Once // guards onFirstComplete
 	onFirstComplete func()    // called once after the first tracked inference call completes
+	onUnreachable   func()    // called when a tracked call could not connect to the backend
 }
 
 // Compile-time contract: *InFlightTrackingClient must implement the FULL backend
@@ -64,12 +69,39 @@ func (c *InFlightTrackingClient) Unwrap() grpc.Backend {
 	return backend
 }
 
+// IsRemoteNode says that the backend of this client runs on a worker node. See
+// grpc.RemoteNodeBackend.
+func (c *InFlightTrackingClient) IsRemoteNode() bool { return true }
+
 // OnFirstComplete registers a callback that fires once after the first tracked
 // inference call completes. This is used to release the initial in-flight
 // reservation (set during model load) after the triggering request finishes,
 // so that in-flight returns to 0 when the model is idle.
 func (c *InFlightTrackingClient) OnFirstComplete(fn func()) {
 	c.onFirstComplete = fn
+}
+
+// OnUnreachable registers a callback that fires each time a tracked inference
+// call fails because no connection to the backend could be made. It must be
+// set before the client is used.
+func (c *InFlightTrackingClient) OnUnreachable(fn func()) {
+	c.onUnreachable = fn
+}
+
+// neverConnected reports whether err, the error of a call on this client, means
+// that the call found no connection to the backend.
+//
+// The code alone does not say so: a backend also answers Unavailable, for
+// example when the service it forwards to is down. A canceled call or one that
+// ran out of time has another code, whatever the dial was doing. The dial error
+// is known for a custom dialer only; a direct dial is known by the text that
+// gRPC gives it.
+func (c *InFlightTrackingClient) neverConnected(err error) bool {
+	if status.Code(err) != codes.Unavailable {
+		return false
+	}
+	return grpc.LastDialErrorOf(c.Unwrap()) != nil ||
+		strings.Contains(err.Error(), "transport: Error while dialing")
 }
 
 func (c *InFlightTrackingClient) track(ctx context.Context) func() {
@@ -102,7 +134,13 @@ func (c *InFlightTrackingClient) track(ctx context.Context) func() {
 // another model's backend: the cached row still names that address, and a
 // liveness-only probe cannot tell the stale row from a valid one, so the wrong
 // backend answers (#10952). The two conditions differ in cause but not in cure.
+//
+// A call that could not connect says nothing about the model, so its row stays;
+// onUnreachable hears of it.
 func (c *InFlightTrackingClient) reconcile(err error) error {
+	if err != nil && c.onUnreachable != nil && c.neverConnected(err) {
+		c.onUnreachable()
+	}
 	mismatch := grpcerrors.IsModelMismatch(err)
 	if !grpcerrors.IsModelNotLoaded(err) && !mismatch {
 		return err
@@ -125,15 +163,48 @@ func (c *InFlightTrackingClient) reconcile(err error) error {
 
 // --- Tracked inference methods ---
 
+// measure starts the measurement of one request for the telemetry of the node.
+func (c *InFlightTrackingClient) measure(streamed bool) *measure {
+	rec, ok := c.registry.(InferenceRecorder)
+	if !ok {
+		return &measure{}
+	}
+	start := time.Now()
+	var obs *hosttelemetry.Observer
+	if provider, ok := c.registry.(interface{ Telemetry() *hosttelemetry.Hub }); ok {
+		obs = provider.Telemetry().ObserveRequest(c.nodeID, c.modelName, start, streamed)
+	} else {
+		obs = hosttelemetry.NewObserver(start)
+	}
+	return &measure{rec: rec, nodeID: c.nodeID, modelName: c.modelName, obs: obs}
+}
+
 func (c *InFlightTrackingClient) Predict(ctx context.Context, in *pb.PredictOptions, opts ...ggrpc.CallOption) (*pb.Reply, error) {
 	defer c.track(ctx)()
+	m := c.measure(false)
+	defer m.abandon()
 	reply, err := c.inner.Predict(ctx, in, opts...)
+	if err == nil {
+		m.reply(reply, false)
+		m.done()
+	}
 	return reply, c.reconcile(err)
 }
 
 func (c *InFlightTrackingClient) PredictStream(ctx context.Context, in *pb.PredictOptions, f func(reply *pb.Reply), opts ...ggrpc.CallOption) error {
 	defer c.track(ctx)()
-	return c.reconcile(c.inner.PredictStream(ctx, in, f, opts...))
+	m := c.measure(true)
+	defer m.abandon()
+	err := c.inner.PredictStream(ctx, in, func(reply *pb.Reply) {
+		m.reply(reply, true)
+		if !reply.GetProgressOnly() {
+			f(reply)
+		}
+	}, opts...)
+	if err == nil {
+		m.done()
+	}
+	return c.reconcile(err)
 }
 
 func (c *InFlightTrackingClient) Embeddings(ctx context.Context, in *pb.PredictOptions, opts ...ggrpc.CallOption) (*pb.EmbeddingResult, error) {

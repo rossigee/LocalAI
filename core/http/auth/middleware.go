@@ -1,11 +1,8 @@
 package auth
 
 import (
-	"bytes"
 	"crypto/subtle"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,6 +19,7 @@ const (
 	contextKeyAPIKey              = "auth_apikey" // #nosec G101 -- the name of a request context key, not a credential
 	contextKeySource              = "auth_source"
 	contextKeyHeaderAuthenticated = "auth_header_authenticated"
+	contextKeyStorageUserID       = "auth_storage_user_id"
 )
 
 // Middleware returns an Echo middleware that handles authentication.
@@ -67,6 +65,9 @@ func Middleware(db *gorm.DB, appConfig *config.ApplicationConfig) echo.Middlewar
 				if user != nil {
 					c.Set(contextKeyUser, user)
 					c.Set(contextKeyRole, user.Role)
+					if IsLegacyOwner(user, appConfig.Auth.LegacyOwnerEmail) {
+						c.Set(contextKeyStorageUserID, "")
+					}
 					authenticated = true
 					// A paired client's key is a device acting for its owner, not
 					// the person being active.
@@ -111,7 +112,7 @@ func Middleware(db *gorm.DB, appConfig *config.ApplicationConfig) echo.Middlewar
 
 			// 4. Public rules are evaluated after authentication so public handlers
 			// can still observe a valid user when credentials are supplied.
-			public := isPublicRoute(c.Request().Method, path)
+			public := isPublicRequest(c)
 			overridden := isExemptPath(path, appConfig)
 			alternativeAuth := usesAlternativeAuthentication(path)
 			if authenticated || public || overridden || alternativeAuth {
@@ -203,7 +204,7 @@ func RequireFeature(db *gorm.DB, feature string) echo.MiddlewareFunc {
 			}
 			val, exists := perm.Permissions[feature]
 			if !exists {
-				if !isDefaultOnFeature(feature) {
+				if !isDefaultOnFeature(db, feature) {
 					return c.JSON(http.StatusForbidden, schema.ErrorResponse{
 						Error: &schema.APIError{
 							Message: "feature not enabled for your account",
@@ -233,6 +234,55 @@ func GetUser(c echo.Context) *User {
 		return nil
 	}
 	return u
+}
+
+// IsLegacyOwner reports whether user is the account configured to own the
+// data created before user authentication was enabled.
+//
+// The e-mail alone is not proof: an OAuth provider may report an address it
+// has not verified, and e-mail addresses are not unique across identities.
+// The owner must therefore also hold the admin role, which LocalAI grants only
+// to the first account, to a verified OAuth/OIDC e-mail that matches
+// LOCALAI_ADMIN_EMAIL, or through an existing administrator. An unverified
+// identity that claims the owner's address keeps its own storage area.
+func IsLegacyOwner(user *User, legacyOwnerEmail string) bool {
+	owner := strings.TrimSpace(legacyOwnerEmail)
+	return user != nil && owner != "" && user.Role == RoleAdmin &&
+		strings.EqualFold(strings.TrimSpace(user.Email), owner)
+}
+
+// LegacyOwnerID returns the ID of the account that IsLegacyOwner accepts for
+// legacyOwnerEmail, or "" when none is configured or registered.
+func LegacyOwnerID(db *gorm.DB, legacyOwnerEmail string) (string, error) {
+	owner := strings.TrimSpace(legacyOwnerEmail)
+	if db == nil || owner == "" {
+		return "", nil
+	}
+	var users []User
+	if err := db.Where("LOWER(email) = LOWER(?) AND role = ?", owner, RoleAdmin).Order("created_at").Find(&users).Error; err != nil {
+		return "", err
+	}
+	for i := range users {
+		if IsLegacyOwner(&users[i], owner) {
+			return users[i].ID, nil
+		}
+	}
+	return "", nil
+}
+
+// GetStorageUserID returns the user ID that scopes per-user storage
+// (collections, fine-tuning and quantization jobs). It is the authenticated
+// user's ID, except for the legacy owner, whose storage is the root area
+// (empty ID) that holds everything created while auth was off. Without an
+// authenticated user it is empty, as before auth existed.
+func GetStorageUserID(c echo.Context) string {
+	if id, ok := c.Get(contextKeyStorageUserID).(string); ok {
+		return id
+	}
+	if u := GetUser(c); u != nil {
+		return u.ID
+	}
+	return ""
 }
 
 // GetUserRole returns the role of the authenticated user, or empty string.
@@ -309,7 +359,7 @@ func RequireRouteFeature(db *gorm.DB) echo.MiddlewareFunc {
 			// that does carry a client key is no preflight, and a route that a
 			// later change registers for every method (Any) would otherwise
 			// answer it. It takes the same deny-by-default path as any other.
-			if ck := ClientKey(c); ck != nil && (method == http.MethodOptions || !isPublicRoute(method, c.Request().URL.Path)) {
+			if ck := ClientKey(c); ck != nil && (method == http.MethodOptions || !isPublicRequest(c)) {
 				if clientFeature == "" || !ck.ClientAllows(clientFeature) {
 					return c.JSON(http.StatusForbidden, schema.ErrorResponse{
 						Error: &schema.APIError{
@@ -343,7 +393,7 @@ func RequireRouteFeature(db *gorm.DB) echo.MiddlewareFunc {
 			}
 			val, exists := perm.Permissions[feature]
 			if !exists {
-				if !isDefaultOnFeature(feature) {
+				if !isDefaultOnFeature(db, feature) {
 					return c.JSON(http.StatusForbidden, schema.ErrorResponse{
 						Error: &schema.APIError{
 							Message: "feature not enabled for your account: " + feature,
@@ -367,15 +417,16 @@ func RequireRouteFeature(db *gorm.DB) echo.MiddlewareFunc {
 }
 
 // RequireModelAccess returns a global middleware that checks the user is allowed
-// to use the resolved model. It extracts the model name directly from the request
-// (path param, query param, JSON body, or form value) rather than relying on a
-// context key set by downstream route-specific middleware.
+// to use the models the request names (body, path and query). It is the early
+// half of the check: the handler that resolves the model calls
+// AuthorizeServedModel with the name it serves.
 func RequireModelAccess(db *gorm.DB) echo.MiddlewareFunc {
 	if db == nil {
 		return NoopMiddleware()
 	}
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
+			c.Set(contextKeyModelDB, db)
 			user := GetUser(c)
 			if user == nil {
 				return next(c)
@@ -408,59 +459,14 @@ func RequireModelAccess(db *gorm.DB) echo.MiddlewareFunc {
 				return next(c)
 			}
 
-			modelName := extractModelFromRequest(c)
-			if modelName == "" {
-				return next(c)
-			}
-
-			for _, m := range allowlist.Models {
-				if m == modelName {
-					return next(c)
+			for _, name := range requestModelNames(c) {
+				if !slices.Contains(allowlist.Models, name) {
+					return ModelDeniedResponse(c, modelNotAllowed(name))
 				}
 			}
-
-			return c.JSON(http.StatusForbidden, schema.ErrorResponse{
-				Error: &schema.APIError{
-					Message: "access denied to model: " + modelName,
-					Code:    http.StatusForbidden,
-					Type:    "authorization_error",
-				},
-			})
+			return next(c)
 		}
 	}
-}
-
-// extractModelFromRequest extracts the model name from various request sources.
-// It checks URL path params, query params, JSON body, and form values.
-// For JSON bodies, it peeks at the body and resets it so downstream handlers
-// can still read it.
-func extractModelFromRequest(c echo.Context) string {
-	// 1. URL path param (e.g. /v1/engines/:model/completions)
-	if model := c.Param("model"); model != "" {
-		return model
-	}
-	// 2. Query param
-	if model := c.QueryParam("model"); model != "" {
-		return model
-	}
-	// 3. Peek at JSON body
-	if strings.HasPrefix(c.Request().Header.Get("Content-Type"), "application/json") {
-		body, err := io.ReadAll(c.Request().Body)
-		c.Request().Body = io.NopCloser(bytes.NewReader(body)) // always reset
-		if err == nil && len(body) > 0 {
-			var m struct {
-				Model string `json:"model"`
-			}
-			if json.Unmarshal(body, &m) == nil && m.Model != "" {
-				return m.Model
-			}
-		}
-	}
-	// 4. Form value (multipart/form-data)
-	if model := c.FormValue("model"); model != "" {
-		return model
-	}
-	return ""
 }
 
 // RequireQuota returns a global middleware that enforces per-user quota rules.
@@ -498,7 +504,10 @@ func RequireQuota(db *gorm.DB) echo.MiddlewareFunc {
 				return next(c)
 			}
 
-			model := extractModelFromRequest(c)
+			var model string
+			if names := requestModelNames(c); len(names) > 0 {
+				model = names[0]
+			}
 
 			exceeded, retryAfter, msg := QuotaExceeded(db, user.ID, model)
 			if exceeded {
@@ -512,6 +521,7 @@ func RequireQuota(db *gorm.DB) echo.MiddlewareFunc {
 				})
 			}
 
+			c.Set(contextKeyCountedModels, map[string]bool{model: true})
 			return next(c)
 		}
 	}
@@ -536,7 +546,7 @@ func tryAuthenticate(c echo.Context, db *gorm.DB, appConfig *config.ApplicationC
 
 	// a. Session cookie -> web UI
 	if cookie, err := c.Cookie(sessionCookie); err == nil && cookie.Value != "" {
-		if user, session := ValidateSession(db, cookie.Value, hmacSecret); user != nil {
+		if user, session := ValidateRequestSession(c.Request().Context(), db, cookie.Value, hmacSecret); user != nil {
 			// Store session for rotation check in middleware
 			c.Set("_auth_session", session)
 			c.Set(contextKeyTicketCredential, ticketCredential{"Cookie", cookie.String()})
@@ -551,7 +561,7 @@ func tryAuthenticate(c echo.Context, db *gorm.DB, appConfig *config.ApplicationC
 		token := strings.TrimPrefix(authHeader, "Bearer ")
 
 		// b1. Session token via Bearer -> still web UI
-		if user, _ := ValidateSession(db, token, hmacSecret); user != nil {
+		if user, _ := ValidateRequestSession(c.Request().Context(), db, token, hmacSecret); user != nil {
 			c.Set(contextKeyHeaderAuthenticated, true)
 			c.Set(contextKeyTicketCredential, ticketCredential{"Authorization", authHeader})
 			c.Set(contextKeySource, UsageSourceWeb)

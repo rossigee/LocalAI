@@ -62,9 +62,14 @@ var _ = Describe("The advisory lock keys", func() {
 			"KeyChatsEgressPrune":    KeyChatsEgressPrune,
 			"KeyChatsFileIndex":      KeyChatsFileIndex,
 			"KeyChatsLoops":          KeyChatsLoops,
+			"KeyChatsHandover":       KeyChatsHandover,
 			"KeyOpenResponsesSweep":  KeyOpenResponsesSweep,
 			"KeyRemotesRefresh":      KeyRemotesRefresh,
 			"KeyModelUpdateCheck":    KeyModelUpdateCheck,
+			"KeyUpgradeRuns":         KeyUpgradeRuns,
+			"KeyPluginsRefresh":      KeyPluginsRefresh,
+			"KeyPromptCacheSync":     KeyPromptCacheSync,
+			"KeyPromptCacheStore":    KeyPromptCacheStore,
 		}
 		seen := map[int64]string{}
 		for name, key := range keys {

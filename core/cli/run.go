@@ -19,6 +19,8 @@ import (
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/http"
 	"github.com/mudler/LocalAI/core/http/tlsconf"
+	"github.com/mudler/LocalAI/core/services/reclaim"
+	"github.com/mudler/LocalAI/core/startup/firstinstall"
 	"github.com/mudler/LocalAI/internal"
 	"github.com/mudler/LocalAI/pkg/diagnostics"
 	"github.com/mudler/LocalAI/pkg/modelartifacts"
@@ -38,6 +40,7 @@ import (
 type RunCMD struct {
 	AddonHostPolicy              string `name:"addon-host-policy" env:"LOCALAI_ADDON_HOST_POLICY" help:"Absolute path to administrator host operation policy JSON, read once at startup. Empty disables environment policy" group:"addons"`
 	AddonHostOps                 string `name:"addon-host-ops" env:"LOCALAI_ADDON_HOST_OPS" help:"Add-ons that may call host operations, as a comma list of addon-id=operation-prefix. An add-on that is not listed gets no host operation channel. Empty gives none" group:"addons"`
+	AddonPreinstall              string `name:"addon-preinstall" env:"LOCALAI_ADDON_PREINSTALL" help:"Absolute path to a JSON file naming add-ons to install at start from signed bundle files, read once at startup. Single node only" group:"addons"`
 	AddonHostDeny                string `name:"addon-host-deny" env:"LOCALAI_ADDON_HOST_DENY" help:"Host operations no grant may enable, as a comma list of addon-id=operation (a prefix such as egress., an exact name or *). Use *=prefix for every add-on. Deny always wins over grants and is unioned with the deny rules of the policy file" group:"addons"`
 	AddonHostBlanket             string `name:"addon-host-blanket" env:"LOCALAI_ADDON_HOST_BLANKET" help:"Blanket approval of declared host operations at install and upgrade: off, official or any. When set, the UI shows it read-only. Unset leaves the choice to the administrator in the UI" group:"addons"`
 	AddonHostUIGrantsWithoutAuth bool   `name:"addon-host-ui-grants-without-auth" env:"LOCALAI_ADDON_HOST_UI_GRANTS_WITHOUT_AUTH" default:"false" help:"Let the UI change host grants although authentication is off. By default they are locked then, because anyone who can reach this server could change them" group:"addons"`
@@ -49,12 +52,14 @@ type RunCMD struct {
 	AddonsOwnerAddress           string `name:"addons-owner-address" env:"LOCALAI_ADDONS_OWNER_ADDRESS" help:"Address of the add-on owner carrier, as https://host:port with no path. Use a stable service name, never a pod address. Required for the owner and frontend roles" group:"addons"`
 	AddonsOwnerListen            string `name:"addons-owner-listen" env:"LOCALAI_ADDONS_OWNER_LISTEN" help:"Owner role only: the address the carrier listens on. Empty listens on all interfaces, on the port of --addons-owner-address" group:"addons"`
 	AddonsCarrierDir             string `name:"addons-carrier-dir" env:"LOCALAI_ADDONS_CARRIER_DIR" type:"path" help:"Directory with the carrier key set made by 'local-ai util addons-carrier-keys'. Required for the owner and frontend roles" group:"addons"`
-	TrustedProxies               string `name:"trusted-proxies" env:"LOCALAI_TRUSTED_PROXIES" default:"" help:"Comma-separated IPs and CIDRs of reverse proxies in front of LocalAI. Only when the TCP peer is in this list is the client address taken from X-Forwarded-For (right-most untrusted entry). Used by the access log, login rate limits and traces. Empty trusts nobody" group:"api"`
+	TrustedProxies               string `name:"trusted-proxies" env:"LOCALAI_TRUSTED_PROXIES" default:"" help:"Comma-separated IPs and CIDRs of reverse proxies in front of LocalAI. Only when the TCP peer is in this list is the client address taken from X-Forwarded-For (right-most untrusted entry). Used by the access log, login rate limits and traces. The scheme, host and prefix headers (X-Forwarded-Proto, X-Forwarded-Host, X-Forwarded-Prefix, Forwarded) are also believed only from these peers; they set the links, redirects and the Web UI base path. Empty trusts nobody" group:"api"`
 	LogClient                    bool   `name:"log-client" env:"LOCALAI_LOG_CLIENT" default:"false" help:"Add the duration, client address, user agent and request id to the HTTP access log. Off by default. The address is the TCP peer unless it is a trusted proxy (see --trusted-proxies). Turn it on with --log-client" group:"logging"`
 	AutoUpgradeAddons            bool   `name:"auto-upgrade-addons" env:"LOCALAI_AUTO_UPGRADE_ADDONS" default:"false" help:"Upgrade installed add-ons on their own when a newer version appears in their library. Off by default; upgrades then stay manual" group:"addons"`
+	RequireVerifiedManualFiles   bool   `name:"addons-require-verified-manual-files" env:"LOCALAI_ADDONS_REQUIRE_VERIFIED_MANUAL_FILES" help:"Disable one-file publisher exceptions on the add-on owner" group:"addons"`
 	AddonsOfficialLibrary        bool   `name:"addons-official-library" env:"LOCALAI_ADDONS_OFFICIAL_LIBRARY" default:"true" help:"Register the official add-on library on the first start, when the add-on owner has no sources.json yet. A library the admin removes later stays removed. Turn it off with --addons-official-library=false" group:"addons"`
 	AddonsBackendLibrary         bool   `name:"addons-backend-library" env:"LOCALAI_ADDONS_BACKEND_LIBRARY" default:"true" help:"Register the backend library on the first start, when the add-on owner has no sources.json yet. A build from master reads it as the backend source; a tagged build reads the backend gallery until the release cutover. Turn it off to read the backend gallery only" group:"addons"`
 	OfficialLibraries            bool   `name:"official-libraries" env:"LOCALAI_OFFICIAL_LIBRARIES" default:"true" help:"Use the official (shipped default) library sources of add-ons, backends and models. Off: they stay in the list, shown as off, and are not read. Sources you added are not affected. Also a runtime setting (official_libraries)" group:"addons"`
+	PluginMarketplaces           string `name:"plugin-marketplaces" env:"LOCALAI_PLUGIN_MARKETPLACES" help:"Marketplaces of plugins in the Claude Code plugin format that a fresh server gets instead of the curated LocalAI marketplace: comma-separated owner/repo, https git URLs or https marketplace.json URLs, each optionally id=source. Read at the first start only" group:"addons"`
 	AddonsBackendMaxBytes        int64  `name:"addons-backend-max-bytes" env:"LOCALAI_ADDONS_BACKEND_MAX_BYTES" default:"8589934592" help:"Largest compressed size, in bytes, of a backend image installed from a library. Add-ons keep their own limit of 512 MiB" group:"addons"`
 	AddonsWSLDistro              string `name:"addons-wsl-distro" env:"LOCALAI_ADDONS_WSL_DISTRO" help:"Windows only: the WSL 2 distribution that runs the add-ons whose package runs in WSL 2 (osSettings.windows.execution wsl2). Empty uses the default distribution of WSL" group:"addons"`
 	Pprof                        bool   `name:"pprof" env:"LOCALAI_PPROF" default:"false" help:"Enable the private loopback profiling listener" group:"diagnostics"`
@@ -102,6 +107,9 @@ type RunCMD struct {
 	BackendImagesBranchTag    string   `env:"LOCALAI_BACKEND_IMAGES_BRANCH_TAG,BACKEND_IMAGES_BRANCH_TAG" help:"Fallback branch tag for backend images" group:"backends" default:"master"`
 	BackendDevSuffix          string   `env:"LOCALAI_BACKEND_DEV_SUFFIX,BACKEND_DEV_SUFFIX" help:"Development suffix for backend images" group:"backends" default:"development"`
 	AutoUpgradeBackends       bool     `env:"LOCALAI_AUTO_UPGRADE_BACKENDS,AUTO_UPGRADE_BACKENDS" help:"Automatically upgrade backends when new versions are detected" group:"backends" default:"false"`
+	KeepPreviousVersions      bool     `name:"keep-previous-versions" env:"LOCALAI_KEEP_PREVIOUS_VERSIONS" help:"Keep the version that an update replaces, one of each backend and model, so it can be rolled back. Also a runtime setting" group:"backends" default:"true"`
+	UpgradeRunKeep            int      `env:"LOCALAI_UPGRADE_RUN_KEEP" help:"Most finished upgrade runs, and most other changes of the change log, kept; the oldest beyond it are removed (-1 keeps any number)" group:"backends" default:"200"`
+	UpgradeRunRetention       int      `name:"upgrade-run-retention-days" env:"LOCALAI_UPGRADE_RUN_RETENTION_DAYS" help:"Days to keep finished upgrade runs and the other changes of the change log (-1 keeps them forever)" group:"backends" default:"30"`
 	PreferDevelopmentBackends bool     `env:"LOCALAI_PREFER_DEV_BACKENDS,PREFER_DEV_BACKENDS" help:"Prefer compatible installed development backends for generic aliases and development downloads (requires restart)" group:"backends" default:"false"`
 	PreloadModels             string   `env:"LOCALAI_PRELOAD_MODELS,PRELOAD_MODELS" help:"A List of models to apply in JSON at start" group:"models"`
 	Models                    []string `env:"LOCALAI_MODELS,MODELS" help:"A List of model configuration URLs to load" group:"models"`
@@ -110,6 +118,43 @@ type RunCMD struct {
 	F16         bool `name:"f16" env:"LOCALAI_F16,F16" help:"Default to 16-bit float (f16) memory and KV cache for models whose config does not set f16" group:"performance"`
 	Threads     int  `env:"LOCALAI_THREADS,THREADS" short:"t" help:"Number of threads used for parallel computation. Usage of the number of physical cores in the system is suggested" group:"performance"`
 	ContextSize int  `env:"LOCALAI_CONTEXT_SIZE,CONTEXT_SIZE" help:"Default context size for models" group:"performance"`
+
+	// Disk tier of the llama.cpp prompt cache.
+	PromptCacheDisk                bool          `env:"LOCALAI_PROMPT_CACHE_DISK" group:"models" default:"true" help:"Keep the prompt cache of long llama.cpp prompts on disk under <data-path>/prompt-cache, so it survives a model reload. Each user has a separate namespace. Can also be changed at runtime via the prompt_cache_disk setting"`
+	PromptCachePath                string        `env:"LOCALAI_PROMPT_CACHE_PATH" type:"path" group:"models" help:"Directory of the disk prompt cache. Give a directory on a local disk. Default: <data-path>/prompt-cache. On a network disk, or when it is not writable, the disk prompt cache is off"`
+	BlobCacheSizeMiB               int           `name:"blob-cache-size-mib" env:"LOCALAI_BLOB_CACHE_SIZE_MIB" group:"storage" default:"0" help:"Most MiB of local disk for copies of the file contents of the chats, when the files are on a network disk (not S3). 0 is automatic: the smaller of 10 GiB and a tenth of the free disk. -1 is off. Can also be changed at runtime via the blob_cache_size_mib setting"`
+	BlobCachePath                  string        `env:"LOCALAI_BLOB_CACHE_PATH" type:"path" group:"storage" help:"Directory of that cache, on a local disk. The cache uses only the folder localai-blob-cache that it makes there. Default: a folder of this user below the temporary folder"`
+	PromptCacheDiskMaxSizeMiB      int           `env:"LOCALAI_PROMPT_CACHE_DISK_MAX_SIZE_MIB" group:"models" default:"0" help:"Most MiB the disk prompt cache of this node may use. 0 is automatic: the smaller of 20 GiB and a tenth of the free disk at start"`
+	PromptCacheDiskTTL             time.Duration `env:"LOCALAI_PROMPT_CACHE_DISK_TTL" group:"models" default:"168h" help:"How long a disk prompt cache entry is kept after its last use"`
+	PromptCacheDiskUserQuotaMiB    int           `env:"LOCALAI_PROMPT_CACHE_DISK_USER_QUOTA_MIB" group:"models" default:"0" help:"Most MiB of the disk prompt cache one user may use. 0 is automatic: an equal share of the cap when there is more than one user. -1 is no quota"`
+	PromptCacheDiskMinTokens       int           `env:"LOCALAI_PROMPT_CACHE_DISK_MIN_TOKENS" group:"models" default:"1024" help:"Shortest prompt, in tokens, that the disk prompt cache keeps"`
+	PromptCacheDiskShared          bool          `env:"LOCALAI_PROMPT_CACHE_DISK_SHARED" group:"models" default:"false" help:"Use one disk prompt cache namespace for every user, so users reuse each other's entries. Turn on only when every user may see the prompts of every other user"`
+	PromptCacheDiskLowFreeMiB      int           `env:"LOCALAI_PROMPT_CACHE_DISK_LOW_FREE_MIB" group:"models" default:"0" help:"Free disk space, in MiB, under which the disk prompt cache stops writing and shrinks. 0 is automatic: 15% of the disk, between 10 GiB and 50 GiB"`
+	PromptCacheDiskReclaim         bool          `env:"LOCALAI_PROMPT_CACHE_DISK_RECLAIM" group:"models" default:"true" help:"When the free disk space falls under the low mark of the disk prompt cache, free space that LocalAI owns before the cache pauses: staging leftovers, then cache entries, then previous backend builds. Never deletes a loaded or pinned model"`
+	PromptCacheDiskReclaimDryRun   bool          `env:"LOCALAI_PROMPT_CACHE_DISK_RECLAIM_DRY_RUN" group:"models" default:"false" help:"Make the automatic disk space reclaimer only log what it would delete"`
+	PromptCacheDiskCriticalFreeMiB int           `env:"LOCALAI_PROMPT_CACHE_DISK_CRITICAL_FREE_MIB" group:"models" default:"0" help:"Free disk space, in MiB, under which the disk prompt cache is disabled until the free space is above the low mark again. 0 is automatic: 5% of the disk, at most 10 GiB"`
+	PromptCacheCluster             bool          `env:"LOCALAI_PROMPT_CACHE_CLUSTER" group:"models" default:"false" help:"Distributed mode: copy disk prompt cache entries to a central store, so another node can restore them. Can also be changed at runtime via the prompt_cache_cluster setting"`
+	PromptCacheClusterMaxSizeMiB   int           `env:"LOCALAI_PROMPT_CACHE_CLUSTER_MAX_SIZE_MIB" group:"models" default:"0" help:"Most MiB the central store of the prompt cache may use. 0 is automatic"`
+	PromptCacheClusterUserQuotaMiB int           `env:"LOCALAI_PROMPT_CACHE_CLUSTER_USER_QUOTA_MIB" group:"models" default:"0" help:"Most MiB of the central store one user may use. 0 is no quota"`
+	PromptCacheClusterUploadMbps   int           `env:"LOCALAI_PROMPT_CACHE_CLUSTER_UPLOAD_MBPS" group:"models" default:"0" help:"Upload limit of one node to the central store, in Mbit/s. 0 is no limit"`
+
+	// Storage reclaim: delete the least recently used items when a limit is passed.
+	ReclaimInterval       time.Duration `env:"LOCALAI_RECLAIM_INTERVAL" group:"models" default:"10m" help:"How often the storage reclaim checks its limits. At least 10s. Can also be changed at runtime via the reclaim_interval setting"`
+	ReclaimModelsEnabled  bool          `env:"LOCALAI_RECLAIM_MODELS_ENABLED" group:"models" default:"false" help:"Delete the least recently used models when a limit below is passed. Off by default"`
+	ReclaimModelsMaxSize  string        `env:"LOCALAI_RECLAIM_MODELS_MAX_SIZE" group:"models" help:"Most space the models may use, such as 200GB or 500GiB. Empty is no cap"`
+	ReclaimModelsMinFree  string        `env:"LOCALAI_RECLAIM_MODELS_MIN_FREE" group:"models" help:"Free disk space to keep, as a percentage (10%) or an amount (50GB), or auto. 0 is none. Empty is auto: the low watermark of the disk prompt cache, 15% of the disk between 10 GiB and 50 GiB"`
+	ReclaimModelsTTL      string        `env:"LOCALAI_RECLAIM_MODELS_TTL" group:"models" help:"Delete models not used for this long, such as 7d or 6h. 0 is none. Empty is the default of the models: none"`
+	ReclaimModelsPolicy   string        `env:"LOCALAI_RECLAIM_MODELS_POLICY" group:"models" help:"Order of deletion. Only lru is supported. Empty is lru"`
+	ReclaimOutputsEnabled bool          `env:"LOCALAI_RECLAIM_OUTPUTS_ENABLED" group:"models" default:"false" help:"Delete the least recently used outputs when a limit below is passed. Off by default"`
+	ReclaimOutputsMaxSize string        `env:"LOCALAI_RECLAIM_OUTPUTS_MAX_SIZE" group:"models" help:"Most space the outputs may use, such as 200GB or 500GiB. Empty is no cap"`
+	ReclaimOutputsMinFree string        `env:"LOCALAI_RECLAIM_OUTPUTS_MIN_FREE" group:"models" help:"Free disk space to keep, as a percentage (10%) or an amount (50GB). 0 is none. Empty is the default of the outputs: none"`
+	ReclaimOutputsTTL     string        `env:"LOCALAI_RECLAIM_OUTPUTS_TTL" group:"models" help:"Delete outputs not used for this long, such as 7d or 6h. 0 is none. Empty is the default of the outputs: 7d"`
+	ReclaimOutputsPolicy  string        `env:"LOCALAI_RECLAIM_OUTPUTS_POLICY" group:"models" help:"Order of deletion. Only lru is supported. Empty is lru"`
+	ReclaimStagingEnabled bool          `env:"LOCALAI_RECLAIM_STAGING_ENABLED" group:"models" default:"false" help:"Delete the least recently used staging when a limit below is passed. Off by default"`
+	ReclaimStagingMaxSize string        `env:"LOCALAI_RECLAIM_STAGING_MAX_SIZE" group:"models" help:"Most space the staging may use, such as 200GB or 500GiB. Empty is no cap"`
+	ReclaimStagingMinFree string        `env:"LOCALAI_RECLAIM_STAGING_MIN_FREE" group:"models" help:"Free disk space to keep, as a percentage (10%) or an amount (50GB). 0 is none. Empty is the default of the staging: none"`
+	ReclaimStagingTTL     string        `env:"LOCALAI_RECLAIM_STAGING_TTL" group:"models" help:"Delete staging not used for this long, such as 7d or 6h. 0 is none. Empty is the default of the staging: 6h"`
+	ReclaimStagingPolicy  string        `env:"LOCALAI_RECLAIM_STAGING_POLICY" group:"models" help:"Order of deletion. Only lru is supported. Empty is lru"`
 
 	Address                            string        `env:"LOCALAI_ADDRESS,ADDRESS" default:":8080" help:"Bind address for the API server" group:"api"`
 	ShutdownTimeout                    time.Duration `name:"shutdown-timeout" env:"LOCALAI_SHUTDOWN_TIMEOUT" default:"20s" help:"On SIGTERM or SIGINT, stop accepting requests and wait this long for in-flight requests to finish, then close the chats and exit. The whole stop takes up to this plus 21s, so keep the sum below the termination grace period of the platform (the default 20s needs a grace period of at least 41s). 0 exits without waiting" group:"api"`
@@ -137,7 +182,10 @@ type RunCMD struct {
 	HttpGetExemptedEndpoints           []string      `env:"LOCALAI_HTTP_GET_EXEMPTED_ENDPOINTS" default:"^/$,^/app(/.*)?$,^/browse(/.*)?$,^/login/?$,^/assets/.*$,^/static/.*$,^/swagger.*$" help:"If LOCALAI_DISABLE_API_KEY_REQUIREMENT_FOR_HTTP_GET is overriden to true, this is the list of endpoints to exempt. Only adjust this in case of a security incident or as a result of a personal security posture review" group:"hardening"`
 	P2PMode                            string        `name:"p2p-mode" env:"LOCALAI_P2P_MODE" default:"off" enum:"off,connect,share" help:"P2P mode: off, connect (dial out to remotes over P2P, accept nobody; needs no authentication) or share (connect, and accept paired devices; needs authentication)" group:"p2p"`
 	P2PListen                          []string      `name:"p2p-listen" env:"LOCALAI_P2P_LISTEN_MADDRS" help:"Listen multiaddrs of the P2P host in mode share (default: TCP and QUIC on every interface, random ports)" group:"p2p"`
+	P2PRelay                           []string      `name:"p2p-relay" sep:"none" help:"Relay multiaddr ending in /p2p/<peer ID>. Repeat for multiple addresses, or use none for direct connections only. Overrides the comma-separated LOCALAI_P2P_RELAYS list." group:"p2p"`
 	P2PBootstrap                       []string      `name:"p2p-bootstrap" env:"LOCALAI_P2P_BOOTSTRAP_PEERS_MADDRS" help:"Bootstrap peers of the P2P host, multiaddrs that end in /p2p/<peer ID> (default: the public bootstrap peers while the public DHT is on). Runtime setting p2p_bootstrap_peers" group:"p2p"`
+	P2PName                            string        `name:"p2p-name" env:"LOCALAI_P2P_NAME" help:"Instance name announced for LAN pairing in share mode (default LocalAI, up to 64 bytes)" group:"p2p"`
+	P2PLANPairing                      bool          `name:"p2p-lan-pairing" env:"LOCALAI_P2P_LAN_PAIRING" help:"Discover and pair new LocalAI instances on the LAN in share mode (off by default; requires mDNS)" group:"p2p"`
 	P2PIdentity                        string        `name:"p2p-identity" env:"LOCALAI_P2P_IDENTITY" help:"Key file of the P2P peer identity (default: <data path>/p2p/identity.key). It must survive a restart: every paired device and remote knows this server by it" group:"p2p"`
 	SingleActiveBackend                bool          `env:"LOCALAI_SINGLE_ACTIVE_BACKEND,SINGLE_ACTIVE_BACKEND" help:"Allow only one backend to be run at a time (deprecated: use --max-active-backends=1 instead)" group:"backends"`
 	MaxActiveBackends                  int           `env:"LOCALAI_MAX_ACTIVE_BACKENDS,MAX_ACTIVE_BACKENDS" default:"0" help:"Maximum number of backends to keep loaded at once (0 = unlimited, 1 = single backend mode). Least recently used backends are evicted when limit is reached" group:"backends"`
@@ -150,10 +198,13 @@ type RunCMD struct {
 	WatchdogInterval                   string        `env:"LOCALAI_WATCHDOG_INTERVAL,WATCHDOG_INTERVAL" default:"500ms" help:"Interval between watchdog checks (e.g., 500ms, 5s, 1m) (default: 500ms)" group:"backends"`
 	EnableMemoryReclaimer              bool          `env:"LOCALAI_MEMORY_RECLAIMER,MEMORY_RECLAIMER,LOCALAI_GPU_RECLAIMER,GPU_RECLAIMER" default:"false" help:"Enable memory threshold monitoring to auto-evict backends when memory usage exceeds threshold (uses GPU VRAM if available, otherwise RAM)" group:"backends"`
 	MemoryReclaimerThreshold           float64       `env:"LOCALAI_MEMORY_RECLAIMER_THRESHOLD,MEMORY_RECLAIMER_THRESHOLD,LOCALAI_GPU_RECLAIMER_THRESHOLD,GPU_RECLAIMER_THRESHOLD" default:"0.95" help:"Memory usage threshold (0.0-1.0) that triggers backend eviction (default 0.95 = 95%%)" group:"backends"`
+	VRAMTotal                          string        `env:"LOCALAI_VRAM_TOTAL" help:"Total VRAM of this node as an absolute amount (e.g. 40GB or 48GiB). Overrides GPU detection; use it when the detected VRAM is wrong. LOCALAI_VRAM_BUDGET then caps the share LocalAI may use. Empty uses detection." group:"backends"`
 	VRAMBudget                         string        `env:"LOCALAI_VRAM_BUDGET" help:"Cap VRAM used for model allocation on this node, as a percentage (e.g. 80%) or absolute amount (e.g. 12GB). Empty uses all detected VRAM." group:"backends"`
 	ForceEvictionWhenBusy              bool          `env:"LOCALAI_FORCE_EVICTION_WHEN_BUSY,FORCE_EVICTION_WHEN_BUSY" default:"false" help:"Force eviction even when models have active API calls (default: false for safety)" group:"backends"`
 	SizeAwareEviction                  bool          `env:"LOCALAI_SIZE_AWARE_EVICTION,SIZE_AWARE_EVICTION" default:"false" help:"Evict the largest loaded model first rather than the least-recently-used one, keeping small utility models resident and maximizing freed memory per eviction" group:"backends"`
 	LRUEvictionMaxRetries              int           `env:"LOCALAI_LRU_EVICTION_MAX_RETRIES,LRU_EVICTION_MAX_RETRIES" default:"30" help:"Maximum number of retries when waiting for busy models to become idle before eviction (default: 30)" group:"backends"`
+	ModelSwap                          bool          `env:"LOCALAI_MODEL_SWAP,MODEL_SWAP" default:"true" negatable:"" help:"Unload the least recently used idle model to make room for another when the active model limit or the memory is reached. When false, the request waits for the LRU retry window, then gets a 503 with Retry-After (default: true)" group:"backends"`
+	DistributedMemoryEviction          bool          `env:"LOCALAI_DISTRIBUTED_MEMORY_EVICTION" default:"false" help:"Distributed mode: unload least recently used idle models on a node to make room for a model whose size estimate is read from its local weight file. Such a load is never refused; without this, the model loads beside the others. A worker can override it for its node (default: false)" group:"backends"`
 	LRUEvictionRetryInterval           string        `env:"LOCALAI_LRU_EVICTION_RETRY_INTERVAL,LRU_EVICTION_RETRY_INTERVAL" default:"1s" help:"Interval between retries when waiting for busy models to become idle (e.g., 1s, 2s) (default: 1s)" group:"backends"`
 	ModelLoadFailureCooldown           string        `env:"LOCALAI_MODEL_LOAD_FAILURE_COOLDOWN,MODEL_LOAD_FAILURE_COOLDOWN" default:"10s" help:"After a model load fails, refuse new load attempts for that model for this long (returned as HTTP 503 + Retry-After) so a client polling a broken model doesn't respawn a crashing backend every request. Doubles per consecutive failure up to 5m; reset on success. Set to 0 to disable (e.g., 10s, 30s)" group:"backends"`
 	DisableGalleryEndpoint             bool          `env:"LOCALAI_DISABLE_GALLERY_ENDPOINT,DISABLE_GALLERY_ENDPOINT" help:"Disable the gallery endpoints" group:"api"`
@@ -174,6 +225,10 @@ type RunCMD struct {
 	DisablePageArea       bool   `env:"LOCALAI_DISABLE_PAGE_AREA" default:"false" help:"Turn off the page area of Home for all users (it can be switched on again in the runtime settings)" group:"assistant"`
 	ChatsHostExec         string `env:"LOCALAI_CHATS_HOST_EXEC" default:"" enum:",off,ask,on" help:"Who gets the chats' built-in bash, which runs commands on this machine with no isolation and with its network: off, ask (administrators, who allow each command) or on. Empty: off with accounts, ask without. An add-on that runs commands in isolation replaces it" group:"assistant"`
 	ChatsAutoResume       bool   `env:"LOCALAI_CHATS_AUTO_RESUME" default:"false" help:"Go on by itself with a chat turn that a restart interrupted: up to 3 tries, after 15 seconds, 1 minute and 5 minutes, and only within 30 minutes of the interruption. Off: a person, or the page, resumes it" group:"assistant"`
+	Incognito             string `env:"LOCALAI_INCOGNITO" default:"" enum:",allow,forbid" help:"Whether web UI sessions may start incognito conversations: allow or forbid. Empty: allow. It can be changed in the runtime settings" group:"assistant"`
+	IncognitoMaxLevel     string `env:"LOCALAI_INCOGNITO_MAX_LEVEL" default:"" enum:",memory-off,zero-retention" help:"The highest incognito level the server honours: memory-off (no long-term memory, logs and traces stay) or zero-retention (no persisted content, usage counters only). Empty: zero-retention" group:"assistant"`
+
+	ChatsModelLoadWait time.Duration `env:"LOCALAI_CHATS_MODEL_LOAD_WAIT" default:"15m" help:"How long a chat turn waits, in total, for its model while the model is still loading, before the turn stops with a 'still loading' error. 0 means the default (15m)" group:"assistant"`
 
 	// Removed agent, job and skill options: accepted and ignored.
 	RemovedAgentOptions `embed:""`
@@ -185,7 +240,14 @@ type RunCMD struct {
 	DisableTriggers          bool          `env:"LOCALAI_DISABLE_TRIGGERS" default:"false" help:"Turn off the trigger runner and the triggers API (the rest of the chats stays on)" group:"chats"`
 	DisableConnectors        bool          `env:"LOCALAI_DISABLE_CONNECTORS" default:"false" help:"Turn off the connector bots (Telegram, Slack) and the connectors API (the rest of the chats stays on)" group:"chats"`
 	SkipBindingCapsMigration bool          `env:"LOCALAI_SKIP_BINDING_CAPS_MIGRATION" default:"false" help:"Do not give the usual permissions, once, to connector bindings saved before permissions were enforced (they stay with none until the owner chooses); also skip the one-time add of loops.wait to existing bindings" group:"chats"`
+	AutomationsPollInterval  time.Duration `env:"LOCALAI_AUTOMATIONS_POLL_INTERVAL" default:"60s" help:"The shortest time between two checks of one source of a watched add-on event, such as a mail folder. Values under one minute are raised to one minute" group:"chats"`
+	AutomationsSkipApprovals bool          `env:"LOCALAI_AUTOMATIONS_SKIP_APPROVALS" default:"false" help:"Turn off the approvals of the automations: the steps whose approval is on run at once, and each skipped approval is written to the log of its run. Approvals are opt-in per step. Off by default" group:"chats"`
 	DisableConnectorTalkback bool          `env:"LOCALAI_DISABLE_CONNECTOR_TALKBACK" default:"false" help:"Turn off the tool with which an agent writes to a chat of its connection, and the reports of triggers to a channel (the rest of the connectors stays on)" group:"chats"`
+	BackendLogsPersist       bool          `env:"LOCALAI_BACKEND_LOGS_PERSIST" default:"true" negatable:"" help:"Store the output of the backends under <data-path>/backend-logs, so it survives a restart. Only the user of the server can read the files. With --no-backend-logs-persist the logs stay in memory and what was stored is deleted. Also a runtime setting" group:"api"`
+	BackendLogsMaxSizeMB     int           `name:"backend-logs-max-size-mb" env:"LOCALAI_BACKEND_LOGS_MAX_SIZE_MB" default:"100" help:"Most disk space of the stored backend logs, in MiB. The oldest go first" group:"api"`
+	BackendLogsRetentionDays int           `env:"LOCALAI_BACKEND_LOGS_RETENTION_DAYS" default:"7" help:"Days to keep the stored backend logs" group:"api"`
+	WorkerHistoryDays        int           `name:"worker-history-retention-days" env:"LOCALAI_WORKER_HISTORY_RETENTION_DAYS" help:"Days to keep the 5-minute worker history, 1 to 90 (default: 7)" group:"api"`
+	WorkerHistoryDailyDays   int           `name:"worker-history-daily-retention-days" env:"LOCALAI_WORKER_HISTORY_DAILY_RETENTION_DAYS" help:"Days to keep the daily worker history, 1 to 90 (default: 90)" group:"api"`
 	AgentJobRetentionDays    int           `env:"LOCALAI_AGENT_JOB_RETENTION_DAYS,AGENT_JOB_RETENTION_DAYS" default:"30" help:"Days to keep finished agent jobs" group:"chats"`
 	TriggerRunKeep           int           `env:"LOCALAI_TRIGGER_RUN_KEEP" default:"200" help:"Finished runs kept for each trigger, beyond those of the last two days (-1 keeps all)" group:"chats"`
 	TriggerRunRetention      int           `name:"trigger-run-retention-days" env:"LOCALAI_TRIGGER_RUN_RETENTION_DAYS" default:"30" help:"Days to keep finished trigger runs (-1 keeps them forever)" group:"chats"`
@@ -199,6 +261,7 @@ type RunCMD struct {
 	CollectionsStateDir        string `env:"LOCALAI_COLLECTIONS_STATE_DIR" help:"State directory of the collections" group:"collections"`
 	CollectionsVectorEngine    string `env:"LOCALAI_COLLECTIONS_VECTOR_ENGINE" help:"Vector engine of the collections: chromem or postgres (default chromem)" group:"collections"`
 	CollectionsEmbeddingModel  string `env:"LOCALAI_COLLECTIONS_EMBEDDING_MODEL" help:"Embedding model of the collections (default granite-embedding-107m-multilingual)" group:"collections"`
+	CollectionsRerankerModel   string `env:"LOCALAI_COLLECTIONS_RERANKER_MODEL" help:"Reranker model that reorders the results of a collection search (default none)" group:"collections"`
 	CollectionsDatabaseURL     string `env:"LOCALAI_COLLECTIONS_DATABASE_URL" help:"Database URL of the collections, for the postgres vector engine" group:"collections"`
 	CollectionsMaxChunkingSize int    `env:"LOCALAI_COLLECTIONS_MAX_CHUNKING_SIZE" help:"Maximum chunking size for collection documents (default 400)" group:"collections"`
 	CollectionsChunkOverlap    int    `env:"LOCALAI_COLLECTIONS_CHUNK_OVERLAP" help:"Chunk overlap size for collection documents (default 0)" group:"collections"`
@@ -215,15 +278,33 @@ type RunCMD struct {
 	OIDCIssuer           string `env:"LOCALAI_OIDC_ISSUER" help:"OIDC issuer URL for auto-discovery" group:"auth"`
 	OIDCClientID         string `env:"LOCALAI_OIDC_CLIENT_ID" help:"OIDC Client ID (auto-enables auth)" group:"auth"`
 	OIDCClientSecret     string `env:"LOCALAI_OIDC_CLIENT_SECRET" help:"OIDC Client Secret" group:"auth"`
+	DefaultLanguage      string `env:"LOCALAI_DEFAULT_LANGUAGE" help:"Default UI language code (e.g. en, it, es, de, zh-CN, id, ko, pt-BR, fr, bn) when no user preference is set" group:"api"`
 	ExternalBaseURL      string `env:"LOCALAI_BASE_URL" help:"External base URL of this instance (e.g. https://localhost:8080). Used for OAuth callbacks and self-referential links (generated images/videos, job status). When unset, derived from X-Forwarded-Proto/Host or Forwarded headers." group:"api"`
-	AuthAdminEmail       string `env:"LOCALAI_ADMIN_EMAIL" help:"Email address to auto-promote to admin role" group:"auth"`
+	AuthAdminEmail       string `env:"LOCALAI_ADMIN_EMAIL" help:"Verified OAuth/OIDC email address to auto-promote; does not reserve bootstrap admin (the first account is admin)" group:"auth"`
+	AuthLegacyOwnerEmail string `env:"LOCALAI_AUTH_LEGACY_OWNER" help:"Email address of the account that keeps the data created while auth was off (root storage area)" group:"auth"`
 	AuthRegistrationMode string `env:"LOCALAI_REGISTRATION_MODE" default:"open" help:"Registration mode: 'open' (default), 'approval', or 'invite' (invite code required)" group:"auth"`
 	DisableLocalAuth     bool   `env:"LOCALAI_DISABLE_LOCAL_AUTH" default:"false" help:"Disable local email/password registration and login (use with OAuth/OIDC-only setups)" group:"auth"`
+	LinkVerifiedEmail    bool   `env:"LOCALAI_AUTH_LINK_VERIFIED_EMAIL" default:"false" help:"Let a first OAuth or OIDC sign-in whose email the provider verified sign in to the local account with that email. When off, such a sign-in is refused" group:"auth"`
 	AuthAPIKeyHMACSecret string `env:"LOCALAI_AUTH_HMAC_SECRET" help:"HMAC secret for API key hashing (auto-generated if empty)" group:"auth"`
 	DefaultAPIKeyExpiry  string `env:"LOCALAI_DEFAULT_API_KEY_EXPIRY" help:"Default expiry for API keys (e.g. 90d, 1y; empty = no expiry)" group:"auth"`
+	SMTPHost             string `env:"LOCALAI_SMTP_HOST" help:"Outbound SMTP server hostname for password reset and invite emails (needs --external-base-url)" group:"auth"`
+	SMTPPort             int    `env:"LOCALAI_SMTP_PORT" default:"587" help:"Outbound SMTP server port" group:"auth"`
+	SMTPUser             string `env:"LOCALAI_SMTP_USER" help:"Outbound SMTP username" group:"auth"`
+	SMTPPassword         string `env:"LOCALAI_SMTP_PASSWORD" help:"Outbound SMTP password" group:"auth"`
+	SMTPFrom             string `env:"LOCALAI_SMTP_FROM" help:"Sender email address for outbound auth emails" group:"auth"`
+	SMTPTLS              string `env:"LOCALAI_SMTP_TLS" default:"starttls" help:"Outbound SMTP TLS mode: starttls, tls, or none" group:"auth"`
+
+	// Voice profile limits for users who are not administrators.
+	VoiceProfilesPerUser     int   `name:"voice-profiles-per-user" env:"LOCALAI_VOICE_PROFILES_PER_USER" default:"20" help:"Most voice profiles one user who is not an administrator may own. 0 means no limit. Administrators have no limit" group:"auth"`
+	VoiceProfileBytesPerUser int64 `name:"voice-profile-bytes-per-user" env:"LOCALAI_VOICE_PROFILE_BYTES_PER_USER" default:"104857600" help:"Most bytes of reference audio the voice profiles of one user who is not an administrator may hold in total. 0 means no limit: with open registration, any account can then fill the disk. Administrators have no limit" group:"auth"`
+
+	// GitHub sign-in limited to members of GitHub orgs.
+	GitHubAllowedOrgs []string `name:"github-allowed-orgs" env:"LOCALAI_GITHUB_ALLOWED_ORGS" help:"Allow GitHub sign-in only to active members of at least one of these GitHub orgs (comma-separated logins, case-insensitive). Checked at every sign-in. Adds the read:org scope. Empty allows every GitHub user" group:"auth"`
 
 	// Distributed / Horizontal Scaling
 	Distributed                  bool   `env:"LOCALAI_DISTRIBUTED" default:"false" help:"Enable distributed mode (requires PostgreSQL; NATS is optional)" group:"distributed"`
+	AcceptWorkers                string `env:"LOCALAI_ACCEPT_WORKERS" default:"auto" help:"Accept workers on a single-machine instance, with no PostgreSQL and no NATS: workers join with a join token and hold a tunnel to this instance, and their registry is a SQLite file in the data path. auto (the default): nothing is created at start, and the pool is built, with no restart, at the first join token, worker connection or Workers page; it stays off in distributed mode or with no writable data path. true: build the pool at start. false: never. Not distributed mode (true cannot be set with --distributed): this machine keeps its models and backends, and a model runs on a worker when one can serve it. With authentication off, a join token can be made only from this machine" group:"distributed"`
+	LocalInference               string `env:"LOCALAI_LOCAL_INFERENCE" help:"Distributed mode: whether this frontend may run a model itself. disabled (the default): never, a request that no worker can serve gets 503. auto: workers first; this frontend loads a model only when no worker node is healthy and no scheduling rule governs the model, and only if the backend is installed on it. Can also be changed at runtime with the local_inference setting." group:"distributed"`
 	InstanceID                   string `env:"LOCALAI_INSTANCE_ID" help:"Unique instance ID for distributed mode (auto-generated UUID if empty)" group:"distributed"`
 	PeerAddress                  string `env:"LOCALAI_PEER_ADDRESS" help:"host:port at which the other frontends dial this one to reach a worker tunnel it holds (found from the route to the database if empty)" group:"distributed"`
 	PeerTLS                      bool   `env:"LOCALAI_PEER_TLS" default:"false" help:"dial the other frontends over wss; they must sit behind TLS at the address they publish. On when this frontend serves the API over TLS (--tls-cert, --tls-self-signed). Without either, the peer link, which carries the credential of this replica and relayed requests, is clear text" group:"distributed"`
@@ -234,6 +315,12 @@ type RunCMD struct {
 	StorageRegion                string `env:"LOCALAI_STORAGE_REGION" default:"us-east-1" help:"S3 region" group:"distributed"`
 	StorageAccessKey             string `env:"LOCALAI_STORAGE_ACCESS_KEY" help:"S3 access key ID" group:"distributed"`
 	StorageSecretKey             string `env:"LOCALAI_STORAGE_SECRET_KEY" help:"S3 secret access key" group:"distributed"`
+	PromptCacheStorageBucket     string `env:"LOCALAI_PROMPT_CACHE_STORAGE_BUCKET" help:"S3 bucket for the cluster copy of the disk prompt cache. Empty: the bucket of --storage-bucket, which every worker can read" group:"distributed"`
+	PromptCacheStorageURL        string `env:"LOCALAI_PROMPT_CACHE_STORAGE_URL" help:"S3-compatible endpoint URL of the prompt cache bucket. Empty: --storage-url" group:"distributed"`
+	PromptCacheStorageRegion     string `env:"LOCALAI_PROMPT_CACHE_STORAGE_REGION" help:"S3 region of the prompt cache bucket. Empty: --storage-region" group:"distributed"`
+	PromptCacheStorageAccessKey  string `env:"LOCALAI_PROMPT_CACHE_STORAGE_ACCESS_KEY" help:"S3 access key ID of the prompt cache bucket. Empty: --storage-access-key. Do not give it to the workers" group:"distributed"`
+	PromptCacheStorageSecretKey  string `env:"LOCALAI_PROMPT_CACHE_STORAGE_SECRET_KEY" help:"S3 secret access key of the prompt cache bucket. Empty: --storage-secret-key. Do not give it to the workers" group:"distributed"`
+	StorageAcceptBlobBackend     string `env:"LOCALAI_STORAGE_ACCEPT_BLOB_BACKEND" enum:",filesystem,objectstore" default:"" help:"Accept a planned switch of the Files blob storage to this backend (filesystem or objectstore). The database records the backend the Files were set up with and refuses a node that uses the other one. Set this on one node for one start after you moved the blobs, then remove it" group:"distributed"`
 	RegistrationToken            string `env:"LOCALAI_REGISTRATION_TOKEN" help:"Token that backend nodes must provide to register (empty = no auth required)" group:"distributed"`
 	RegistrationRequireAuth      bool   `env:"LOCALAI_REGISTRATION_REQUIRE_AUTH" default:"false" help:"Fail startup when distributed mode is enabled but LOCALAI_REGISTRATION_TOKEN is empty (node endpoints and worker file-transfer server would otherwise be unauthenticated)" group:"distributed"`
 	DistributedRequireAuth       bool   `env:"LOCALAI_DISTRIBUTED_REQUIRE_AUTH" default:"false" help:"Umbrella switch: require BOTH NATS JWT credentials and a registration token when distributed mode is enabled (implies --nats-require-auth and --registration-require-auth)" group:"distributed"`
@@ -246,6 +333,8 @@ type RunCMD struct {
 	BackendUpgradeTimeout        string `env:"LOCALAI_NATS_BACKEND_UPGRADE_TIMEOUT" help:"NATS round-trip timeout for backend.upgrade requests (default 15m)." group:"distributed"`
 	ModelLoadTimeout             string `env:"LOCALAI_NATS_MODEL_LOAD_TIMEOUT" help:"Fixed gRPC deadline for the remote LoadModel call sent to a worker node once its backend is installed and model files are staged. Unset (the default), the deadline is derived from the checkpoint size instead: 5m plus 20s per GiB, capped at 6h, so multi-tens-of-GB diffusion/video checkpoints get the minutes they need without a fixed cliff. Set this only to pin a specific budget; the value is used verbatim, including when it is shorter than the derived one." group:"distributed"`
 	ModelLoadWait                string `env:"LOCALAI_MODEL_LOAD_WAIT" help:"How long an inference request waits for a model that is still cold-loading onto a worker before it is answered with 503, a Retry-After header and live staging progress (default 60s). The request is served the moment the model becomes ready, so a model already most of the way staged needs no client retry. Set to 0 to wait as long as the load takes — only safe when no ingress or load balancer with an idle timeout sits in front." group:"distributed"`
+	ModelLoadStall               string `env:"LOCALAI_MODEL_LOAD_STALL" help:"How long a running cold load of a model may make no progress (no new phase, file or bytes) before a request starts a load of the same model on another node that matches the model's rule, instead of waiting for it (default 5m). Set to 0 to always wait for the running load." group:"distributed"`
+	DrainTimeout                 string `env:"LOCALAI_DRAIN_TIMEOUT" help:"How long a drained worker node keeps the replicas it serves while their replacements load on other nodes (default 10m). After it, the replicas left on the node are removed. A drain request can set its own deadline with ?timeout=." group:"distributed"`
 	StaleNodeThreshold           string `env:"LOCALAI_STALE_NODE_THRESHOLD" help:"How long a worker node may go without a durable heartbeat before the health monitor marks it offline (default 5m). Because a beat that only carries a fresher timestamp is held back by --node-heartbeat-checkpoint, this must stay comfortably wider than that interval; raise both together. Dead-node detection through the per-model gRPC health check and through request-time failure is unaffected by this knob." group:"distributed"`
 	NodeHeartbeatCheckpoint      string `env:"LOCALAI_NODE_HEARTBEAT_CHECKPOINT" help:"Minimum gap between durable heartbeat writes for a worker node (default 60s). A beat that only carries a fresher timestamp is dropped until this interval elapses; every field is compared against the value last written, so a node's first beat, a changed total VRAM/total disk/GPU vendor, and a free VRAM/RAM/disk reading that has moved more than 256 MiB from the written value all still write immediately, and a node that is not active is never suppressed. Set below the worker heartbeat interval to write on every beat." group:"distributed"`
 	ModelConfigResyncInterval    string `env:"LOCALAI_MODEL_CONFIG_RESYNC_INTERVAL" help:"How often each frontend compares its model configs with the shared models directory (default 30s). Frontends normally learn about a model install, edit or removal from a message on NATS; this pass catches a change whose message a frontend missed, for example during a NATS reconnect, so an old config is served for at most this long. A pass reads only the config files and skips the parse when none of them changed." group:"distributed"`
@@ -343,6 +432,10 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 	if err := r.checkRemovedOptions(); err != nil {
 		return err
 	}
+	relayOverrides, err := r.resolveP2PRelayOverrides()
+	if err != nil {
+		return err
+	}
 	if err := r.resolveP2PMode(); err != nil {
 		return err
 	}
@@ -354,6 +447,15 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 		fmt.Println(internal.Version)
 		return nil
 	}
+
+	// The VRAM total must be in place before the first detection below
+	// (GetSystemState) so every reading of the host uses it.
+	xsysinfo.ApplyVRAMTotalSetting(r.VRAMTotal)
+
+	// Claim a new local data root before TLS or the add-on carrier creates it.
+	// A new frontend or database connection need not mean a new installation.
+	firstOwnerStart := r.AddonsEnabled && (r.AddonsRole == "" || r.AddonsRole == addonRoleCombined) &&
+		!r.Distributed && r.AuthDatabaseURL == "" && firstinstall.Prepare(r.DataPath, r.LocalaiConfigDir)
 
 	tlsMaterial, err := tlsconf.Resolve(r.TLSCert, r.TLSKey, r.TLSSelfSigned, r.DataPath)
 	if err != nil {
@@ -370,6 +472,10 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 		return err
 	}
 	logAddonHostOpsResolution(hostOps)
+	preinstall, err := config.ResolveAddonPreinstall(r.AddonPreinstall)
+	if err != nil {
+		return err
+	}
 	blanket, err := config.ParseAddonHostBlanket(r.AddonHostBlanket)
 	if err != nil {
 		return err
@@ -432,12 +538,14 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 		defer cancelRun(nil)
 	}
 	opts := []config.AppOption{
+		config.WithExplicitSettings(osExplicitRuntimeSettings()...),
 		config.WithAddonHostOps(hostOps.Grants),
 		config.WithAddonHostOpsSource(hostOps.Source),
 		config.WithAddonHostDeny(hostOps.Deny),
 		config.WithAddonHostBlanket(blanket),
 		config.WithAddonHostUIGrantsLocked(!r.AddonHostUIGrants),
 		config.WithAddonHostUIGrantsWithoutAuth(r.AddonHostUIGrantsWithoutAuth),
+		config.WithAddonPreinstall(preinstall),
 		config.WithProxyAPIKeyEnvLookup(os.Getenv),
 		config.WithContext(runCtx),
 		config.WithArtifactDownloadConcurrency(r.ArtifactDownloadConcurrency),
@@ -469,6 +577,23 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 		// after the two options above.
 		libraryOptionFor(r),
 		config.WithVRAMPersistentCache(r.VRAMPersistentCache),
+		config.WithPromptCacheDisk(r.PromptCacheDisk),
+		config.WithPromptCachePath(r.PromptCachePath),
+		config.WithBlobCacheSizeMiB(r.BlobCacheSizeMiB),
+		config.WithBlobCachePath(r.BlobCachePath),
+		config.WithPromptCacheDiskMaxSizeMiB(r.PromptCacheDiskMaxSizeMiB),
+		config.WithPromptCacheDiskTTL(r.PromptCacheDiskTTL),
+		config.WithPromptCacheDiskUserQuotaMiB(r.PromptCacheDiskUserQuotaMiB),
+		config.WithPromptCacheDiskMinTokens(r.PromptCacheDiskMinTokens),
+		config.WithPromptCacheDiskShared(r.PromptCacheDiskShared),
+		config.WithPromptCacheDiskLowFreeMiB(r.PromptCacheDiskLowFreeMiB),
+		config.WithPromptCacheDiskCriticalFreeMiB(r.PromptCacheDiskCriticalFreeMiB),
+		config.WithPromptCacheDiskReclaim(r.PromptCacheDiskReclaim),
+		config.WithPromptCacheDiskReclaimDryRun(r.PromptCacheDiskReclaimDryRun),
+		config.WithPromptCacheCluster(r.PromptCacheCluster),
+		config.WithPromptCacheClusterMaxSizeMiB(r.PromptCacheClusterMaxSizeMiB),
+		config.WithPromptCacheClusterUserQuotaMiB(r.PromptCacheClusterUserQuotaMiB),
+		config.WithPromptCacheClusterUploadMbps(r.PromptCacheClusterUploadMbps),
 		config.WithCors(r.CORS),
 		config.WithCorsAllowOrigins(r.CORSAllowOrigins),
 		config.WithDisableCSRF(r.DisableCSRF),
@@ -494,9 +619,11 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 		config.WithMITMListen(r.MITMListen),
 		config.WithMITMCADir(r.MITMCADir),
 		config.WithPIIDefaultDetectors(r.PIIDefaultDetectors),
+		config.WithP2PRelayOverrides(relayOverrides),
 		config.WithP2PMode(r.P2PMode),
 		config.WithP2PListenAddrs(r.P2PListen),
 		config.WithP2PBootstrapPeers(r.P2PBootstrap),
+		config.WithP2PLANPairing(r.P2PName, r.P2PLANPairing),
 		config.WithP2PIdentityPath(r.P2PIdentity),
 		config.WithLlamaCPPTunnelCallback(func(tunnels []string) {
 			if err := splitenv.SetLlama(tunnels); err != nil {
@@ -545,6 +672,13 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 	if r.StorageSecretKey != "" {
 		opts = append(opts, config.WithStorageSecretKey(r.StorageSecretKey))
 	}
+	opts = append(opts, config.WithPromptCacheStorage(config.PromptCacheStorage{
+		URL: r.PromptCacheStorageURL, Bucket: r.PromptCacheStorageBucket, Region: r.PromptCacheStorageRegion,
+		AccessKey: r.PromptCacheStorageAccessKey, SecretKey: r.PromptCacheStorageSecretKey,
+	}))
+	if r.StorageAcceptBlobBackend != "" {
+		opts = append(opts, config.WithStorageAcceptBlobBackend(r.StorageAcceptBlobBackend))
+	}
 	if r.BackendInstallTimeout != "" {
 		d, err := parseDistributedDuration("LOCALAI_NATS_BACKEND_INSTALL_TIMEOUT", r.BackendInstallTimeout)
 		if err != nil {
@@ -572,6 +706,20 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 			return err
 		}
 		opts = append(opts, config.WithModelLoadWait(d))
+	}
+	if r.ModelLoadStall != "" {
+		d, err := parseDistributedDuration("LOCALAI_MODEL_LOAD_STALL", r.ModelLoadStall)
+		if err != nil {
+			return err
+		}
+		opts = append(opts, config.WithModelLoadStall(d))
+	}
+	if r.DrainTimeout != "" {
+		d, err := parseDistributedDuration("LOCALAI_DRAIN_TIMEOUT", r.DrainTimeout)
+		if err != nil {
+			return err
+		}
+		opts = append(opts, config.WithDrainTimeout(d))
 	}
 	if r.StaleNodeThreshold != "" {
 		d, err := parseDistributedDuration("LOCALAI_STALE_NODE_THRESHOLD", r.StaleNodeThreshold)
@@ -660,6 +808,26 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 	if !r.DistributedPrefixCache {
 		opts = append(opts, config.DisablePrefixCache)
 	}
+	acceptAuto, acceptOn, err := config.ParseAcceptWorkers(r.AcceptWorkers)
+	if err != nil {
+		return err
+	}
+	switch {
+	case acceptOn:
+		if r.Distributed {
+			return config.ErrAcceptWorkersWithDistributed
+		}
+		opts = append(opts, config.WithAcceptWorkers)
+	case acceptAuto:
+		// Auto stays off in distributed mode: see WorkerPoolAutoReason.
+		opts = append(opts, config.WithAcceptWorkersAuto)
+	}
+	if r.LocalInference != "" {
+		if err := config.ValidateLocalInference(r.LocalInference); err != nil {
+			return err
+		}
+		opts = append(opts, config.WithLocalInference(r.LocalInference))
+	}
 	if !r.DistributedDiskHeadroomCheck {
 		opts = append(opts, config.DisableDiskHeadroomCheck)
 	}
@@ -733,11 +901,20 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 	if r.DisableConnectorTalkback {
 		opts = append(opts, config.DisableConnectorTalkback)
 	}
+	if r.AutomationsPollInterval > 0 {
+		opts = append(opts, config.WithAutomationsPollInterval(r.AutomationsPollInterval))
+	}
+	if r.AutomationsSkipApprovals {
+		opts = append(opts, config.WithAutomationsSkipApprovals(true))
+	}
 	if r.SkipBindingCapsMigration {
 		opts = append(opts, config.SkipBindingCapsMigration)
 	}
+	opts = append(opts, config.WithBackendLogs(r.BackendLogsPersist, r.BackendLogsMaxSizeMB, r.BackendLogsRetentionDays))
+	opts = append(opts, config.WithWorkerHistoryRetention(r.WorkerHistoryDays, r.WorkerHistoryDailyDays))
 	opts = append(opts, config.WithAgentJobRetentionDays(r.AgentJobRetentionDays), config.WithMCPCIJobTimeout(r.MCPCIJobTimeout))
 	opts = append(opts, config.WithTriggerRunRetention(r.TriggerRunKeep, r.TriggerRunRetention))
+	opts = append(opts, config.WithUpgradeRunRetention(r.UpgradeRunKeep, r.UpgradeRunRetention))
 
 	// Collections
 	if r.DisableCollections {
@@ -767,8 +944,17 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 	if r.ChatsHostExec != "" {
 		opts = append(opts, config.WithChatsHostExec(r.ChatsHostExec))
 	}
+	if r.Incognito != "" {
+		opts = append(opts, config.WithIncognito(r.Incognito))
+	}
+	if r.IncognitoMaxLevel != "" {
+		opts = append(opts, config.WithIncognitoMaxLevel(r.IncognitoMaxLevel))
+	}
 	if r.ChatsAutoResume {
 		opts = append(opts, config.WithChatsAutoResume(true))
+	}
+	if r.ChatsModelLoadWait > 0 {
+		opts = append(opts, config.WithChatsModelLoadWait(r.ChatsModelLoadWait))
 	}
 	if r.CollectionsStateDir != "" {
 		opts = append(opts, config.WithCollectionsStateDir(r.CollectionsStateDir))
@@ -778,6 +964,9 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 	}
 	if r.CollectionsEmbeddingModel != "" {
 		opts = append(opts, config.WithCollectionsEmbeddingModel(r.CollectionsEmbeddingModel))
+	}
+	if r.CollectionsRerankerModel != "" {
+		opts = append(opts, config.WithCollectionsRerankerModel(r.CollectionsRerankerModel))
 	}
 	if r.CollectionsDatabaseURL != "" {
 		opts = append(opts, config.WithCollectionsDatabaseURL(r.CollectionsDatabaseURL))
@@ -803,20 +992,23 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 		cancelRun(nil)
 		return fmt.Errorf("--addons-migrate-host-settings requires --addons-role=owner")
 	}
+	addonCfg.FirstInstall = firstOwnerStart
 	addonCfg.MigrateHostSettings = r.AddonsMigrateHostSettings
 	addonCfg.Frontend = r.AddonsRole == addonRoleFrontend
 	if addonCfg.Enabled && r.AddonsRole == addonRoleFrontend && !authEnabled {
 		xlog.Warn("This add-on frontend has no account database, so its add-on pins are kept in this process only and differ between frontends")
 	}
 	if addonCfg.Enabled {
+		addonCfg.RequireVerifiedManualFiles = r.RequireVerifiedManualFiles
 		addonCfg.OfficialLibrary = r.AddonsOfficialLibrary
 		addonCfg.OfficialBackendLibrary = r.AddonsBackendLibrary
 		addonCfg.BackendMaxBytes = r.AddonsBackendMaxBytes
 		addonCfg.WSLDistro = r.AddonsWSLDistro
 		opts = append(opts, config.WithAddons(addonCfg))
-	} else if addonCfg.Frontend {
-		// Add-ons are off, but the role still forbids owner state.
-		opts = append(opts, config.WithAddons(config.AddonConfig{Frontend: true}))
+	} else if addonCfg.Frontend || addonCfg.Unwritable {
+		// Add-ons are off, but the role still forbids owner state, and the
+		// application must know why they are off.
+		opts = append(opts, config.WithAddons(config.AddonConfig{Frontend: addonCfg.Frontend, Unwritable: addonCfg.Unwritable}))
 	}
 	if authEnabled {
 		opts = append(opts, config.WithAuthEnabled(true))
@@ -830,6 +1022,9 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 		if r.GitHubClientID != "" {
 			opts = append(opts, config.WithAuthGitHubClientID(r.GitHubClientID))
 			opts = append(opts, config.WithAuthGitHubClientSecret(r.GitHubClientSecret))
+			if len(r.GitHubAllowedOrgs) > 0 {
+				opts = append(opts, config.WithAuthGitHubAllowedOrgs(r.GitHubAllowedOrgs))
+			}
 		}
 		if r.OIDCClientID != "" {
 			opts = append(opts, config.WithAuthOIDCIssuer(r.OIDCIssuer))
@@ -839,11 +1034,17 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 		if r.AuthAdminEmail != "" {
 			opts = append(opts, config.WithAuthAdminEmail(r.AuthAdminEmail))
 		}
+		if r.AuthLegacyOwnerEmail != "" {
+			opts = append(opts, config.WithAuthLegacyOwnerEmail(r.AuthLegacyOwnerEmail))
+		}
 		if r.AuthRegistrationMode != "" {
 			opts = append(opts, config.WithAuthRegistrationMode(r.AuthRegistrationMode))
 		}
 		if r.DisableLocalAuth {
 			opts = append(opts, config.WithAuthDisableLocalAuth(true))
+		}
+		if r.LinkVerifiedEmail {
+			opts = append(opts, config.WithAuthLinkVerifiedEmail(true))
 		}
 		if r.AuthAPIKeyHMACSecret != "" {
 			opts = append(opts, config.WithAuthAPIKeyHMACSecret(r.AuthAPIKeyHMACSecret))
@@ -855,9 +1056,34 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 
 	// Applied unconditionally: the external base URL governs all self-referential
 	// links (not just OAuth callbacks), so it must take effect even when auth is off.
+	if r.DefaultLanguage != "" {
+		opts = append(opts, config.WithDefaultLanguage(r.DefaultLanguage))
+	}
 	if r.ExternalBaseURL != "" {
 		opts = append(opts, config.WithExternalBaseURL(r.ExternalBaseURL))
 	}
+	if r.SMTPHost != "" {
+		opts = append(opts, config.WithSMTPHost(r.SMTPHost))
+	}
+	if r.SMTPPort > 0 {
+		opts = append(opts, config.WithSMTPPort(r.SMTPPort))
+	}
+	if r.SMTPUser != "" {
+		opts = append(opts, config.WithSMTPUser(r.SMTPUser))
+	}
+	if r.SMTPPassword != "" {
+		opts = append(opts, config.WithSMTPPassword(r.SMTPPassword))
+	}
+	if r.SMTPFrom != "" {
+		opts = append(opts, config.WithSMTPFrom(r.SMTPFrom))
+	}
+	if r.SMTPTLS != "" {
+		opts = append(opts, config.WithSMTPTLS(r.SMTPTLS))
+	}
+	if r.VoiceProfilesPerUser < 0 || r.VoiceProfileBytesPerUser < 0 {
+		return fmt.Errorf("--voice-profiles-per-user and --voice-profile-bytes-per-user must be 0 (no limit) or more")
+	}
+	opts = append(opts, config.WithVoiceProfileUserLimits(r.VoiceProfilesPerUser, r.VoiceProfileBytesPerUser))
 
 	if idleWatchDog || busyWatchDog {
 		opts = append(opts, config.EnableWatchDog)
@@ -914,6 +1140,12 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 	if r.LRUEvictionMaxRetries > 0 {
 		opts = append(opts, config.WithLRUEvictionMaxRetries(r.LRUEvictionMaxRetries))
 	}
+	if !r.ModelSwap {
+		opts = append(opts, config.DisableModelSwap)
+	}
+	if r.DistributedMemoryEviction {
+		opts = append(opts, config.WithDistributedMemoryEviction(true))
+	}
 	if r.LRUEvictionRetryInterval != "" {
 		dur, err := time.ParseDuration(r.LRUEvictionRetryInterval)
 		if err != nil {
@@ -928,6 +1160,17 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 		}
 		opts = append(opts, config.WithModelLoadFailureCooldown(dur))
 	}
+
+	reclaimCfg := config.ReclaimConfig{
+		Interval: r.ReclaimInterval,
+		Models:   reclaim.Settings{Enabled: r.ReclaimModelsEnabled, MaxSize: r.ReclaimModelsMaxSize, MinFree: r.ReclaimModelsMinFree, TTL: r.ReclaimModelsTTL, Policy: r.ReclaimModelsPolicy},
+		Outputs:  reclaim.Settings{Enabled: r.ReclaimOutputsEnabled, MaxSize: r.ReclaimOutputsMaxSize, MinFree: r.ReclaimOutputsMinFree, TTL: r.ReclaimOutputsTTL, Policy: r.ReclaimOutputsPolicy},
+		Staging:  reclaim.Settings{Enabled: r.ReclaimStagingEnabled, MaxSize: r.ReclaimStagingMaxSize, MinFree: r.ReclaimStagingMinFree, TTL: r.ReclaimStagingTTL, Policy: r.ReclaimStagingPolicy},
+	}
+	if err := reclaimCfg.Validate(); err != nil {
+		return fmt.Errorf("invalid storage reclaim setting: %w", err)
+	}
+	opts = append(opts, config.WithReclaim(reclaimCfg))
 
 	// Handle Open Responses store TTL
 	if r.OpenResponsesStoreTTL != "" && r.OpenResponsesStoreTTL != "0" {
@@ -954,6 +1197,8 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 	}
 
 	opts = append(opts, config.WithOfficialLibraries(r.OfficialLibraries))
+	opts = append(opts, config.WithKeepPreviousVersions(r.KeepPreviousVersions))
+	opts = append(opts, config.WithPluginMarketplaces(r.PluginMarketplaces))
 
 	if r.AutoUpgradeBackends {
 		opts = append(opts, config.WithAutoUpgradeBackends(r.AutoUpgradeBackends))
@@ -1078,6 +1323,11 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 	if err := app.StartChatWorker(); err != nil {
 		return err
 	}
+	// A process that runs chats takes the host operations that a dedicated
+	// add-on owner hands over (agent runs, conversations, model calls).
+	if err := app.ServeAddonHostOps(); err != nil {
+		return err
+	}
 
 	serve := httpServe(appHTTP, listenAddress, tlsMaterial, activatedListener)
 	if activatedListener != nil {
@@ -1089,6 +1339,7 @@ func (r *RunCMD) Run(ctx *cliContext.Context) (result error) {
 	// streams included) finish. The hooks below run once the drain ends.
 	signals.SetDrainTimeout(r.ShutdownTimeout)
 	signals.RegisterDrainHandler(func(ctx context.Context) {
+		app.ModelLoader().NoteShutdown()
 		drainHTTPServer(ctx, appHTTP, app.BeginDrain)
 	})
 	signals.RegisterGracefulTerminationHandler(func() {

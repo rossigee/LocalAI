@@ -7,8 +7,9 @@ the target accelerator, the Strata Python files the backend uses, and a Python r
 [Strata backend](../../../docs/content/models/engines/strata.md) for the build targets and pins).
 
 Status: experimental. The unit tests run against a stub engine that speaks the same line protocol,
-including `LP` lines and `GENI`. The backend has not yet been run against a real engine and model;
-that check is still open. The Hy4-Flash family has the same status: its unit tests use the stub engine, and its tokenizer and
+including `LP` lines and `GENI`. The Qwen path has been run against a real engine and model; the
+tests still use the stub, and they do not cover the gallery entries. The Hy4-Flash family has not
+been run against a real engine: its unit tests use the stub engine, and its tokenizer and
 chat-template path was checked against the real Section 0 of an SQ-64 build file, but no Hy4 engine has loaded a model through this backend.
 
 `make test-extra-backend-strata` runs the shared gRPC suite (`tests/e2e-backends`) against the built backend with a stub engine
@@ -35,7 +36,7 @@ renders the prompt with the model's own chat template.
 |---|---|---|
 | `engine_path` | no. Set by the image (env `STRATA_ENGINE_PATH`) | Path to the engine executable. |
 | `strata_root` | no. Set by the image (env `STRATA_ROOT`) | Strata source checkout. Must contain `tools/strata_tokenizer.py` and `serve/frontend.py`. |
-| `family` | no | `qwen` (default) or `hy4` (Tencent Hy4-Flash, see "Hy4-Flash"). `deepseek41` is refused at load: Strata v0.2.15 removed DeepSeek V4.1. |
+| `family` | no | `qwen` (default), `hy4` (Tencent Hy4-Flash, see "Hy4-Flash"), `inkling` (see "Inkling 2 Mini") or `glimmer` (Meta Muse-Glimmer, see "Muse-Glimmer 1.5 30B"). `deepseek41` is refused at load: this backend does not drive Strata's `strata-dsv41` engine. |
 | `python` | no | Python executable. Default `python3`. |
 | `pack` | no | Pack directory, when it is not the model directory itself or its `pack/` subdirectory. |
 | `native`, `native_dense_gguf`, `ple_gguf`, `embd_gguf`, `expert_profile`, `mtp` | no | Files the engine reads next to the pack. Each becomes the engine flag of the same name (`--native`, `--native-dense-gguf`, `--ple-gguf`, `--embd-gguf`, `--expert-profile`, `--mtp`). A relative path is looked up in the pack directory, the models directory and the pack's parent. |
@@ -45,11 +46,11 @@ renders the prompt with the model's own chat template.
 | `ple_io`, `mmap_experts` | no | `--ple-io <mode>` and `--mmap-experts` (`true`). |
 | `engine_args` | no | Extra engine arguments, split on spaces. Placed last, so they can override the options above. |
 | `env` | no | `KEY=VALUE` for the engine process. Repeat the option for more. LocalAI's `environment` map is passed too. |
-| `mmproj`, `vision_exe` | no | Image support: the mmproj file and the `strata-vision` program. `vision_exe` defaults to `strata-vision` next to the engine, or env `STRATA_VISION_PATH`. Images also need `native`, because the encoder reads the text model's vocabulary. `vision: off` disables it. |
+| `mmproj`, `vision_exe` | no | Image support: the mmproj file and the `strata-vision` program. `vision_exe` defaults to env `STRATA_VISION_PATH`, which the image's `run.sh` sets to the `strata-vision` of the engine package that fits the machine, or to `strata-vision` next to the engine. A package without the program gives no image support; `vision: on` then fails at load. Images also need `native`, because the encoder reads the text model's vocabulary. `vision: off` disables it. |
 | `vision_gpu`, `vision_threads`, `vision_max_tokens` | no | Encoder settings: run on the GPU (`true`), CPU threads (default: the model's `threads`), and the most image tokens per image. |
 | `media_marker` | no | The placeholder LocalAI puts in message text for each image. Default `<__media__>`. |
 | `ready_timeout` | no | Go duration. How long to wait for `READY`. Default `15m`. |
-| `stop_timeout` | no | Go duration. How long to wait for the engine to end a request after `STOP` before it is killed. Default `30s`. |
+| `stop_timeout` | no | Go duration. How long to wait for the engine to end a request after `STOP` before it is killed. Default `2m`. |
 | `eos_ids` | no | Comma-separated end-of-turn token ids. Default: the ids of `<|endoftext|>` and `<|im_end|>` in the tokenizer. |
 
 Model options LocalAI sends and what they do: `context_size` becomes `--max-context`; `main_gpu` becomes
@@ -123,6 +124,39 @@ Strata's explicit answer opener and the helper uses Strata's `InklingOutputParse
 tool calls. The model has no thinking mode, so a reasoning effort in a request changes nothing. `logprobs` are refused: the engine
 has none. The Qwen options (`pack`, `pack_gguf`, `mmproj`, `vision_exe`, ...) do not apply to this family.
 
+## Muse-Glimmer 1.5 30B
+
+Meta Muse-Glimmer 1.5 30B (text and image input, tool calls, four reasoning levels) runs on a fourth engine program,
+`strata-glimmer`, with the same `--serve` line protocol (`GEN`, `T`, `DONE`, `STOP`, `QUIT`). Set `family:glimmer`. The image
+carries its packages in `engines-glimmer/`; the `strata-engine` launcher uses them when `STRATA_ENGINE_FAMILY=glimmer`, which
+the backend sets for this family. Since Strata v0.2.42 upstream publishes a Linux Intel (SYCL) package for it too, so every target has `STRATA_GLIMMER_*` pins.
+A build whose `engines-glimmer/` is empty makes the launcher stop with a message that says so.
+
+A Glimmer model is one GGUF (an ISTA-DASLab GSQ-RCO, Unsloth or Meta build) plus two optional files next to it: Meta's DFlash-2
+drafter (`dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf`, or the `-INT4-Q4_K` one for Meta's own build) and the vision projector
+(`mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf`, `-BF16` or `-INT4`). There is no pack. On the first load the backend runs
+`<engine_path> --export-tokenizer <model> <dir>`, which writes `vocab.json`, `merges.txt`, `token_type.json`, `tokenizer.json`
+and `chat_template.jinja` from the GGUF's own metadata without touching the GPU, and keeps the result next to the model
+(`<model>.tokenizer/`, made again if the file changes). The engine is started as
+`<engine_path> --model <gguf> --ctx N [--draft <file>] [--mmproj <file>] [--kv T] [--vision-mode M] [engine_args] --serve`.
+The engine does not need `--info`: a drafter or a projector file that exists is passed, and the engine reports what it loaded.
+`main_gpu` is not used (the engine has `--gpus 1|2`; put it in `engine_args`).
+
+| Option (family `glimmer`) | Required | Meaning |
+|---|---|---|
+| `native` | yes | The model GGUF. |
+| `drafter` | no | `auto` or `dflash` (default: the default drafter file next to the model, if there is one), `off`, or a file name. |
+| `vision` | no | The projector, `on` (default file, must exist), `off`, or a file name. With no option, the default file is used when it exists. |
+| `kv` | no | `--kv`: `auto`, `fp16`, `q8_0`, `q5_0`, `q4_0`, `q4_1` or `nvfp4`. |
+| `vision_mode` | no | `--vision-mode`: `auto`, `cpu` or `gpu` (where the projector runs). Used only when a projector is loaded. |
+
+`context_size` defaults to 32768. Pictures are files, as for Hy4-Flash: one `image=<path>` key per picture on the `GEN` line and one
+`<|image|>` placeholder per picture in the prompt. The engine reads PNG, JPEG, BMP and WebP; the backend turns a GIF into a PNG.
+The model writes its reasoning in a `to=self` channel and a tool call to the tool's own name; the helper uses Strata's
+`MuseOutputParser` (`serve/muse_dialect.py`), and `reasoning_effort` takes `low`, `medium`, `high` or `xhigh` (the template has no
+off switch). A forced tool call is written in the same spelling. The reply ends at `<|eot|>` or `<|end_of_text|>`. `logprobs` and
+`logit_bias` are refused: the engine has neither. The Qwen options (`pack`, `pack_gguf`, `mmproj`, `vision_exe`, ...) do not apply to this family.
+
 ## Model files
 
 A Strata model is not one file. The directory LocalAI points at holds, or the options name:
@@ -150,6 +184,8 @@ one model directory must not run at the same time. The tool needs numpy, and ggu
 `--compat-bf16`). The image carries both, under `strata-src/third_party/llama.cpp/gguf-py`.
 
 The gallery entries for the GGUF models set `pack_gguf`, so they download only the GGUF files.
+
+Deleting a model that sets `pack_gguf` also removes its `pack/` and `pack.partial/` directories, so the disk space comes back. A directory that another model uses, or that the `pack` option names, is kept.
 
 Example:
 
@@ -202,7 +238,11 @@ The EXIF orientation of a JPEG is not applied. Video and audio are refused.
 
 ## Not supported
 
-- Embeddings, grammar, `logit_bias`, mirostat, typical-p, tail-free sampling, video and audio input.
+- Embeddings, grammar, mirostat, typical-p, tail-free sampling, video and audio input.
+- `logit_bias` is sent to the engine of a pack model (`--pack`). The Hy4-Flash, Inkling and Muse-Glimmer engines, and
+  the Qwen engine of a model that runs without a pack (`pack_tool: tokenizer`), have no such key, so
+  a request with `logit_bias` fails there instead of being answered without it. The same Qwen engine
+  has no `logprobs` either, and a request that asks for them fails.
 - A forced tool call together with thinking (see `tool_choice`).
 - A tool call cut off by the token limit is delivered as far as it was written, with incomplete arguments.
 - One engine and one request at a time. `--batch` and `--slots` are not used.
@@ -239,9 +279,14 @@ Stop strings are matched in Go, then the engine is sent `STOP`.
 - On Linux the engine gets `PDEATHSIG=SIGKILL`, tied to a pinned OS thread so it fires when the
   backend process dies, not when some Go thread exits. Closing stdin also ends the serve loop.
 - `Free` sends `QUIT`, closes stdin, and kills the engine after 10 s.
-- A cancelled gRPC stream sends `STOP`. If the engine does not finish within `stop_timeout`, it is
-  killed and the next request fails with an "engine exited" error until the model is reloaded.
-  `Status` reports `ERROR` when the engine is dead.
+- A cancelled gRPC stream sends `STOP`, and sends it again every 1.5 s until the engine ends the
+  request, because the engine can lose a `STOP` that arrives right after the request. If the engine
+  does not finish within `stop_timeout`, it is killed.
+- A request that finds the engine dead (it crashed, or it was killed) starts it again from the
+  load configuration, up to two attempts, and runs on the new engine. The request in which the
+  engine died still fails, and the new engine starts with an empty conversation cache. If the
+  restart fails, the request fails with that error and the next request tries again. `Status`
+  reports `ERROR` while the engine is dead.
 
 ## Tokenizer, template and parser
 
@@ -298,4 +343,4 @@ mapping and the load checks. `TestHelperTokenizer` runs the real Python helper, 
 Strata parser, and is skipped unless `STRATA_ROOT` and `STRATA_TEST_PACK` (a directory with `tokenizer/`)
 are set.
 
-The spec in `deepseek_helper_test.go` runs the real helper (needs `STRATA_ROOT` and `STRATA_TEST_PYTHON`) and checks that it refuses `family:deepseek41`: Strata v0.2.15 removed its DeepSeek code.
+The spec in `deepseek_helper_test.go` runs the real helper (needs `STRATA_ROOT` and `STRATA_TEST_PYTHON`) and checks that it refuses `family:deepseek41`: this backend does not drive Strata's DeepSeek engine.

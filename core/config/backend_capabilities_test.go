@@ -286,8 +286,6 @@ var _ = Describe("VoiceCloningForModel", func() {
 		},
 		Entry("cuda12-vibevoice-cpp 0.5B stays unsupported", ModelConfig{Name: "vibevoice-cpp-0.5b", Backend: "cuda12-vibevoice-cpp"}, false),
 		Entry("cuda12-vibevoice-cpp 1.5B stays supported", ModelConfig{Name: "vibevoice-1.5b", Backend: "cuda12-vibevoice-cpp"}, true),
-		Entry("metal-coqui tacotron2 stays unsupported", ModelConfig{Name: "tacotron2-en", Backend: "metal-coqui"}, false),
-		Entry("metal-coqui xtts stays supported", ModelConfig{Name: "xtts-v2", Backend: "metal-coqui"}, true),
 		Entry("cuda12-crispasr ASR stays unsupported", ModelConfig{Name: "parakeet-asr", Backend: "cuda12-crispasr"}, false),
 		Entry("cuda12-crispasr F5 stays supported", ModelConfig{Name: "f5-tts-crispasr", Backend: "cuda12-crispasr"}, true),
 		Entry("cpu-qwen3-tts-cpp CustomVoice stays unsupported", ModelConfig{Name: "qwen3-tts-flash", Backend: "cpu-qwen3-tts-cpp"}, false),
@@ -435,6 +433,24 @@ var _ = Describe("IsLlamaCppBackend", func() {
 		Entry("mlx", "mlx", false),
 		Entry("whisper", "whisper", false),
 		Entry("bark-cpp", "bark-cpp", false),
+	)
+})
+
+var _ = Describe("UsesLlamaCppServingOptions", func() {
+	DescribeTable("accepts the same llama.cpp family as IsLlamaCppBackend",
+		func(backend string, expected bool) {
+			Expect(UsesLlamaCppServingOptions(backend)).To(Equal(expected))
+			Expect(UsesLlamaCppServingOptions(backend)).To(Equal(IsLlamaCppBackend(backend)))
+		},
+		Entry("meta name", "llama-cpp", true),
+		Entry("auto-detect (empty)", "", true),
+		Entry("cuda 12 variant", "cuda12-llama-cpp", true),
+		Entry("metal variant", "metal-llama-cpp", true),
+		Entry("development channel", "llama-cpp-development", true),
+		Entry("ik-llama-cpp", "ik-llama-cpp", false),
+		Entry("cpu ik-llama-cpp", "cpu-ik-llama-cpp", false),
+		Entry("vllm", "vllm", false),
+		Entry("longcat-video", "longcat-video", false),
 	)
 })
 

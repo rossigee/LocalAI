@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/mudler/LocalAI/core/schema"
+	"github.com/mudler/LocalAI/core/services/addons/gateway"
 	studiosvc "github.com/mudler/LocalAI/core/services/studio"
 	"github.com/mudler/LocalAI/core/services/studio/connectors"
 	"github.com/mudler/LocalAI/core/services/studio/projects"
@@ -68,6 +69,7 @@ var _ = Describe("the studio endpoint helpers", func() {
 			{"an agent whose project is not available", failFor, fmt.Errorf("opening: %w", studiosvc.ErrProjectUnavailable), 409, "project_unavailable", studiosvc.ProjectUnavailableText},
 			{"a refusal keeps its text less the package prefix", failFor, fmt.Errorf("%w", studiosvc.ErrNothingToRegenerate), 400, "invalid_request_error", "the chat has no message to answer again"},
 			{"an attachment over the limit", failFor, workspace.ErrTooLarge, 413, "invalid_request_error", "an attachment is too large"},
+			{"an access check that cannot answer", failFor, fmt.Errorf("studio: check the access to an add-on: %w: store down", gateway.ErrUnavailable), 503, "server_error", "this cannot be checked now; try again later"},
 			{"an unknown error hides its text", failFor, errors.New("secret detail"), 500, "server_error", "the request failed"},
 			{"a missing file is a missing path", failFile, workspace.ErrReadOnly, 404, "not_found", "not found"},
 			{"a file over the limit", failFile, workspace.ErrTooLarge, 413, "invalid_request_error", "the file is too large"},
@@ -78,6 +80,7 @@ var _ = Describe("the studio endpoint helpers", func() {
 			{"a server that does not share agents", failFor, fmt.Errorf("%w: no policy", studiosvc.ErrAgentSharingOff), 409, "sharing_disabled", "agents cannot be shared on this server"},
 			{"a project that changed during its rewrite", failProject, fmt.Errorf("saving: %w", projects.ErrConflict), 409, "conflict", "the project changed while it was saved; try again"},
 			{"a missing trigger", failTrigger, triggers.ErrNotFound, 404, "not_found", "trigger not found"},
+			{"a reminder another writer changed", failTrigger, triggers.ErrConflict, 409, "conflict", "the reminder changed meanwhile; try again"},
 			{"a bad trigger says why", failTrigger, fmt.Errorf("%w: the schedule is empty", studiosvc.ErrBadTrigger), 400, "invalid_request_error", "the schedule is empty"},
 			{"triggers off", failTrigger, studiosvc.ErrTriggersOff, 409, "triggers_off", studiosvc.ErrTriggersOff.Error()},
 			{"a trigger error falls to the chat table", failTrigger, session.ErrNotFound, 404, "not_found", "conversation not found"},

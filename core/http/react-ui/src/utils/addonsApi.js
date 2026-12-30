@@ -124,7 +124,10 @@ export function createAddonsApi({ fetch: fetchImpl, base = p => p } = {}) {
       // last list keeps it in its own memory.
       async read(signal) {
         const out = await call('/api/addons/apps', { signal })
-        return { apps: Array.isArray(out?.apps) ? out.apps : [] }
+        // `setup` is the setup page, which only administrators are told of.
+        // `blockedShares` is what was shared with this person in add-ons they
+        // may not use.
+        return { apps: Array.isArray(out?.apps) ? out.apps : [], ...(out?.setup ? { setup: out.setup } : {}), ...(Array.isArray(out?.blockedShares) && out.blockedShares.length > 0 ? { blockedShares: out.blockedShares } : {}) }
       },
       async start(id, { operationId, generation }, signal) {
         const out = await call(`/api/addons/apps/${encodeURIComponent(id)}/start`, { method: 'POST', body: { operationId, generation }, signal })
@@ -150,8 +153,19 @@ export function createAddonsApi({ fetch: fetchImpl, base = p => p } = {}) {
     // action: the operation ID is also the confirmation header, which only a
     // same-origin fetch of the host's own page can set.
     recovery: {
+      portable(action, body, signal) {
+        return call(`/api/addons/recovery/portable/${action}`, {
+          method: 'POST', body, signal, classify: classifyRecovery,
+          headers: { 'X-LocalAI-Confirm': body.operationId },
+        })
+      },
       status(id, signal) {
         return call(`/api/addons/${encodeURIComponent(id)}/recovery`, { signal, classify: classifyRecovery })
+      },
+      // The add-ons that are not installed and still have data here.
+      async retained(signal) {
+        const out = await call('/api/addons/recovery/retained', { signal, classify: classifyRecovery })
+        return Array.isArray(out?.addons) ? out.addons : []
       },
       mutate(id, route, body, signal) {
         return call(`/api/addons/${encodeURIComponent(id)}/${route}`, {
@@ -263,7 +277,10 @@ export function createAddonsApi({ fetch: fetchImpl, base = p => p } = {}) {
     },
     async installed(signal) {
       const payload = await dispatch({ operationId: newOperationId(), action: 'addons-installed' }, signal)
-      return Array.isArray(payload?.addons) ? payload.addons : []
+      // Absence in a complete list means uninstall. An incomplete answer
+      // must never be mistaken for an empty installation.
+      if (!Array.isArray(payload?.addons) || payload.addons.some(rec => !rec?.id)) throw new AddonsError({ kind: 'unavailable' })
+      return payload.addons
     },
   }
   return api
@@ -309,29 +326,30 @@ export function createAddonsCatalogAdapter(api, { pageSize = 24 } = {}) {
     // The built-in skills the add-on replaces (xlsx, say), for the same warning.
     skillShadows: Array.isArray(release.skillShadows) ? release.skillShadows : [],
   })
+  async function search(kind, query, signal) {
+    const offset = ((Number(query?.page) || 1) - 1) * pageSize
+    const payload = await api.dispatch({
+      operationId: newOperationId(),
+      action: 'catalog-search',
+      args: { text: query?.text || '', kind, sourceId: query?.sourceId || '', offset, limit: pageSize },
+    }, signal)
+    const releases = (Array.isArray(payload?.releases) ? payload.releases : []).filter(r =>
+      (r.kind || 'addon') === kind && (kind !== 'backend' || !query?.sourceId || r.sourceId === query.sourceId))
+    // The libraries the owner could not read. The entries of the others are
+    // in the page; each failed one says why, and when it last loaded.
+    const failed = (Array.isArray(payload?.failed) ? payload.failed : []).map(f => ({
+      sourceId: String(f?.sourceId || ''),
+      name: String(f?.name || f?.sourceId || ''),
+      error: String(f?.error || ''),
+      lastSuccess: f?.lastSuccess || '',
+    }))
+    return { entries: releases.map(toEntry), total: Number(payload?.total) || 0, offset, failed }
+  }
   return {
     kind: 'addons',
     pageSize,
-    async search(query, signal) {
-      const offset = ((Number(query?.page) || 1) - 1) * pageSize
-      const payload = await api.dispatch({
-        operationId: newOperationId(),
-        action: 'catalog-search',
-        args: { text: query?.text || '', kind: 'addon', sourceId: query?.sourceId || '', offset, limit: pageSize },
-      }, signal)
-      // Backends belong to the Backends page. The request asks for add-ons
-      // only; an entry that still says it is a backend is dropped here too.
-      const releases = (Array.isArray(payload?.releases) ? payload.releases : []).filter(r => !r.kind || r.kind === 'addon')
-      // The libraries the owner could not read. The entries of the others are
-      // in the page; each failed one says why, and when it last loaded.
-      const failed = (Array.isArray(payload?.failed) ? payload.failed : []).map(f => ({
-        sourceId: String(f?.sourceId || ''),
-        name: String(f?.name || f?.sourceId || ''),
-        error: String(f?.error || ''),
-        lastSuccess: f?.lastSuccess || '',
-      }))
-      return { entries: releases.map(toEntry), total: Number(payload?.total) || 0, offset, failed }
-    },
+    search: (query, signal) => search('addon', query, signal),
+    searchBackends: (query, signal) => search('backend', query, signal),
     async details(key, signal) {
       const [sourceId, addonId, version] = String(key).split('/')
       const payload = await api.dispatch({

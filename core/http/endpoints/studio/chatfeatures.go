@@ -1,7 +1,9 @@
 package studio
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -99,7 +101,7 @@ func (h *Handlers) Regenerate(c echo.Context) error {
 	if err != nil {
 		return failFor(c, err)
 	}
-	return c.JSON(http.StatusOK, schema.ChatsSendResponse{Started: res.Started, PendingID: res.PendingID})
+	return c.JSON(http.StatusOK, schema.ChatsSendResponse{Started: res.Started, PendingID: res.PendingID, Waiting: res.Waiting})
 }
 
 // Resume goes on with the turn that failed.
@@ -114,7 +116,7 @@ func (h *Handlers) Resume(c echo.Context) error {
 	if err != nil {
 		return failFor(c, err)
 	}
-	return c.JSON(http.StatusOK, schema.ChatsSendResponse{Started: res.Started, PendingID: res.PendingID})
+	return c.JSON(http.StatusOK, schema.ChatsSendResponse{Started: res.Started, PendingID: res.PendingID, Waiting: res.Waiting})
 }
 
 // EditMessage edits a sent message and runs it again.
@@ -139,7 +141,7 @@ func (h *Handlers) EditMessage(c echo.Context) error {
 	if err != nil {
 		return failFor(c, err)
 	}
-	return c.JSON(http.StatusOK, schema.ChatsSendResponse{Started: res.Started, PendingID: res.PendingID})
+	return c.JSON(http.StatusOK, schema.ChatsSendResponse{Started: res.Started, PendingID: res.PendingID, Waiting: res.Waiting})
 }
 
 // Fork copies a chat.
@@ -175,7 +177,7 @@ func (h *Handlers) Fork(c echo.Context) error {
 // searchRoles and searchOrigins are what the search filters accept.
 var (
 	searchRoles   = []string{session.RoleUser, session.RoleAssistant}
-	searchOrigins = []string{chatsearch.OriginPerson, chatsearch.OriginAutomated, session.OriginTrigger, session.OriginConnector, session.OriginJob, session.OriginPage}
+	searchOrigins = []string{chatsearch.OriginPerson, chatsearch.OriginAutomated, session.OriginTrigger, session.OriginConnector, session.OriginJob, session.OriginPage, session.OriginWorkflow, session.OriginAddon}
 )
 
 // searchTime reads a date (YYYY-MM-DD, UTC) or a time (RFC 3339). A date given
@@ -197,7 +199,7 @@ func searchTime(v string, endOfDay bool) (time.Time, error) {
 // @Param q query string true "text to find: words that must all be in the message"
 // @Param limit query int false "most hits to return (default 50, at most 200)"
 // @Param agent query string false "only chats of this saved agent"
-// @Param origin query string false "only chats of one origin: person, automated, trigger, connector, job or page"
+// @Param origin query string false "only chats of one origin: person, automated, trigger, connector, job, page or addon"
 // @Param role query string false "only lines written by user or assistant"
 // @Param since query string false "only lines at or after this date (YYYY-MM-DD) or time (RFC 3339)"
 // @Param until query string false "only lines before this time, or on or before this date (YYYY-MM-DD)"
@@ -216,7 +218,7 @@ func (h *Handlers) Search(c echo.Context) error {
 		return fail(c, http.StatusBadRequest, "invalid_request_error", "role must be user or assistant")
 	}
 	if o.Origin != "" && !slices.Contains(searchOrigins, o.Origin) {
-		return fail(c, http.StatusBadRequest, "invalid_request_error", "origin must be person, automated, trigger, connector, job or page")
+		return fail(c, http.StatusBadRequest, "invalid_request_error", "origin must be person, automated, trigger, connector, job, page or addon")
 	}
 	switch c.QueryParam("group") {
 	case "", "chat":
@@ -311,6 +313,50 @@ func (h *Handlers) Export(c echo.Context) error {
 	}
 	c.Response().Header().Set(echo.HeaderContentDisposition, `attachment; filename="chat-`+stamp+`.md"`)
 	return c.Blob(http.StatusOK, "text/markdown; charset=utf-8", []byte(exp.Markdown()))
+}
+
+// Trace returns what the turns of a chat sent to the model.
+// @Summary Export the trace of a chat.
+// @Description Returns, for each recorded turn, the tool schemas and the messages sent to the model (tool calls with their arguments, tool results) and the replies. Only turns that ran while the setting chat_trace_capture was on are recorded; incognito chats have none. A sub-agent is a chat of its own, with its own id and trace. Only the owner of the chat can read it. The system messages are left out when the chat runs with a saved agent of which the caller is neither the owner nor a viewer, or one that is gone.
+// @Tags chats
+// @Param id path string true "conversation id"
+// @Produce json
+// @Success 200 {object} studiosvc.ChatTrace "The trace; captured is false and turns is empty when nothing was recorded"
+// @Failure 404 {object} schema.ErrorResponse "No such chat of this user"
+// @Router /api/chats/{id}/trace [get]
+func (h *Handlers) Trace(c echo.Context) error {
+	// Prompts and tool results must not stay in a browser or a proxy.
+	c.Response().Header().Set("Cache-Control", "no-store")
+	head, turns, err := h.svc.Trace(c.Request().Context(), userID(c), c.Param("id"))
+	if err != nil {
+		return failFor(c, err)
+	}
+	raw, err := json.Marshal(head)
+	if err != nil {
+		return failFor(c, err)
+	}
+	res := c.Response()
+	res.Header().Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	res.WriteHeader(http.StatusOK)
+	// The turns are written as they are read, so the answer is put together
+	// here. An error from now on leaves the JSON unfinished, which a reader
+	// cannot take for a whole trace.
+	if _, err := res.Write(append(raw[:len(raw)-1], `,"turns":[`...)); err != nil {
+		return err
+	}
+	enc, sep := json.NewEncoder(res), ""
+	err = turns(func(t session.TurnTrace) error {
+		if _, err := io.WriteString(res, sep); err != nil {
+			return err
+		}
+		sep = ","
+		return enc.Encode(t)
+	})
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(res, "]}")
+	return err
 }
 
 // Import stores an exported chat.

@@ -299,6 +299,24 @@ In translate mode, an Anthropic response with `stop_reason: "refusal"` is return
 
 For OpenAI-compatible upstreams, translate mode rewrites nullable type unions in tool schemas (`"type": ["null", "array"]`) to the plain type (`"type": "array"`) before sending. LocalAI's built-in tools mark every list and pointer parameter as nullable, and some providers validate tool schemas against a narrower dialect: Mistral, for example, rejects the whole request with `Invalid tool schema: None is not of type 'array'` (code 3260). Optional parameters stay optional through `required`. Unions with more than one non-null type keep those types. A `required` or `enum` that is `null` (an empty Go list, as on the built-in `list_files` tool) is left out for the same reason.
 
+With `provider: openai`, the response content may be a string (OpenAI) or an
+array of typed parts, as sent by Mistral's reasoning models and other
+OpenAI-compatible APIs. Text parts become the answer and `thinking` parts
+become the reasoning (the `reasoning` field of the chat response), in
+both non-streaming and streaming responses. Parts of other types are ignored.
+
+```yaml
+name: mistral-large
+backend: cloud-proxy
+
+proxy:
+  mode: translate
+  provider: openai
+  upstream_url: https://api.mistral.ai/v1/chat/completions
+  api_key_env: MISTRAL_API_KEY
+  upstream_model: mistral-large-latest
+```
+
 #### Anthropic prompt caching
 
 `proxy.cache_prompt: true` makes the translator add Anthropic
@@ -350,6 +368,31 @@ it sends a load of the model. The key is bound to the address of the remote:
 if `upstream_url` is not below that address, the model fails to load and gets
 no key. You cannot combine it with `api_key`, `api_key_env` or
 `api_key_file`: LocalAI refuses a config that sets both.
+
+## Context window
+
+LocalAI does not know the context window of a model that runs on another
+server. This applies to `cloud-proxy` and `localai-proxy` models. Set
+`context_size` to the window of the upstream model:
+
+```yaml
+name: claude-proxy
+backend: cloud-proxy
+context_size: 200000
+```
+
+When `context_size` is set, chats and clients use it as the window. When it is
+not set, the window is unknown:
+
+- Chats do not check the minimum window or the share of the window that tool
+  definitions take, and the context meter shows no limit. The upstream server
+  rejects a request that is too large.
+- `/v1/models/capabilities` reports no `context_size`.
+- [Context compression]({{% relref "/features/chats-and-agents/context-compression" %}})
+  does not run.
+
+The `--context-size` flag (`LOCALAI_CONTEXT_SIZE`) also sets `context_size`
+for proxy models that have none.
 
 ## Combining with the intelligent router
 

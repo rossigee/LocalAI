@@ -37,6 +37,13 @@ test('chat failure: a model in cooldown says when to retry', () => {
   assert.equal(view.hint, 'Try again in 8 seconds.')
 })
 
+test('chat failure: a model that is still loading says so and asks to try again later', () => {
+  const view = failureView(en, { code: 'model_loading', model: 'test' })
+  assert.equal(view.reason, 'The model "test" is still loading.')
+  assert.match(view.hint, /few minutes/)
+  assert.equal(failureView(en, { code: 'model_loading' }).reason, 'The model is still loading.')
+})
+
 test('chat failure: a model the server did not name gets the wording without a name', () => {
   assert.equal(failureView(en, { code: 'model_not_found', model: '' }).reason, 'The model was not found.')
 })
@@ -67,7 +74,7 @@ test('chat failure: every locale has every reason and hint the codes use', () =>
     .concat(Object.keys(load('en').error.hint).map(k => `hint.${k}`))
     .concat(['title', 'kept', 'retry', 'detail', 'openBackends', 'updateBackend', 'updateBackendBusy', 'updateBackendStarted', 'updateBackendFailed', 'openUpdates'])
   const langs = readdirSync(locales).filter(l => l !== 'en')
-  assert.equal(langs.length, 9)
+  assert.equal(langs.length, 10)
   for (const lng of langs) {
     const error = load(lng).error
     for (const key of want) {
@@ -121,7 +128,7 @@ test('chat failure: a backend that is too old says so and names the backend for 
   const failure = { code: 'model_backend_outdated', model: 'qwen', backend: 'llama-cpp' }
   const admin = failureView(en, failure, { isAdmin: true })
   assert.equal(admin.reason, 'The model "qwen" could not be started: the backend may be too old for it.')
-  assert.match(admin.hint, /Updates page/)
+  assert.match(admin.hint, /Changes page/)
   assert.equal(admin.outdatedBackend, 'llama-cpp')
   assert.match(failureView(en, failure, { isAdmin: false }).hint, /administrator/)
   assert.equal(failureView(en, { code: 'model_load_failed', model: 'x', backend: 'llama-cpp' }).outdatedBackend, '')

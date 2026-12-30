@@ -19,6 +19,7 @@ import (
 	"github.com/mudler/LocalAI/core/schema"
 	"github.com/mudler/LocalAI/core/services/failover"
 	"github.com/mudler/LocalAI/core/services/routing/admission"
+	"github.com/mudler/LocalAI/pkg/distributedhdr"
 	"github.com/mudler/LocalAI/pkg/model"
 	"github.com/mudler/LocalAI/pkg/system"
 	. "github.com/onsi/ginkgo/v2"
@@ -84,6 +85,10 @@ var _ = Describe("failover chains in the request pipeline", func() {
 		write("remote", "name: remote\nbackend: cloud-proxy\nproxy:\n  mode: passthrough\n  upstream_url: http://127.0.0.1:1/v1/chat/completions\n")
 		write("remote-mapped", "name: remote-mapped\nbackend: cloud-proxy\nproxy:\n  mode: translate\n  provider: openai\n  upstream_url: http://127.0.0.1:1/v1/chat/completions\n  upstream_model: big-llm\n")
 		write("chain-remote", "name: chain-remote\nfailover:\n  targets:\n    - model: remote\n    - model: remote-mapped\n")
+		write("tools-a", "name: tools-a\nbackend: fake-a\nmcp:\n  remote: '{\"mcpServers\":{\"own-a\":{\"url\":\"http://a\"}}}'\n")
+		write("tools-b", "name: tools-b\nbackend: fake-b\n")
+		write("chain-tools", "name: chain-tools\nmcp:\n  auto: true\n  remote: '{\"mcpServers\":{\"of-chain\":{\"url\":\"http://c\"}}}'\nfailover:\n  targets:\n    - model: tools-a\n    - model: tools-b\n")
+		write("chain-no-tools", "name: chain-no-tools\nfailover:\n  targets:\n    - model: tools-a\n    - model: tools-b\n")
 		write("group", "name: group\nfailover:\n  policy: round_robin\n  targets:\n    - model: a\n    - model: b\n")
 
 		ss := &system.SystemState{Model: system.Model{ModelsPath: dir}}
@@ -122,6 +127,33 @@ var _ = Describe("failover chains in the request pipeline", func() {
 		app.POST("/v1/audio/transcriptions-default", handler,
 			re.BuildFilteredFirstAvailableDefaultModel(config.NoFilterFn),
 			re.SetModelAndConfig(func() schema.LocalAIRequest { return new(schema.OpenAIRequest) }))
+	})
+
+	It("gives every target the MCP servers of the chain", func() {
+		var servers, keys []string
+		record := func(c echo.Context) error {
+			cfg := c.Get(CONTEXT_LOCALS_KEY_MODEL_CONFIG).(*config.ModelConfig)
+			servers = append(servers, cfg.MCP.Servers)
+			keys = append(keys, cfg.MCPSessionKey())
+			Expect(cfg.MCP.Auto).To(BeTrue())
+			if cfg.Name == "tools-a" {
+				return errors.New("dial tcp: connection refused")
+			}
+			return served(c)
+		}
+		behavior["tools-a"], behavior["tools-b"] = record, record
+		Expect(chat("chain-tools").Code).To(Equal(http.StatusOK))
+		Expect(calls).To(Equal([]string{"tools-a", "tools-b"}))
+		Expect(servers).To(HaveEach(ContainSubstring("of-chain")))
+		Expect(keys).To(HaveEach("chain-tools"))
+	})
+
+	It("offers no server that only some targets of a chain have", func() {
+		behavior["tools-a"] = func(c echo.Context) error {
+			Expect(c.Get(CONTEXT_LOCALS_KEY_MODEL_CONFIG).(*config.ModelConfig).MCP.HasMCPServers()).To(BeFalse())
+			return served(c)
+		}
+		Expect(chat("chain-no-tools").Code).To(Equal(http.StatusOK))
 	})
 
 	It("spreads the requests of a balanced chain and moves a failed one on", func() {
@@ -206,6 +238,26 @@ var _ = Describe("failover chains in the request pipeline", func() {
 		Expect(rec.Header().Get(HeaderServedModel)).To(Equal("a"))
 		Expect(rec.Header().Get(HeaderFailover)).To(BeEmpty())
 	})
+
+	DescribeTable("serving node header after failover", func(worker string) {
+		app.Use(ExposeNodeHeader(&config.ApplicationConfig{ExposeNodeHeader: true}))
+		var previous context.Context
+		behavior["a"] = func(c echo.Context) error {
+			previous = c.Request().Context()
+			distributedhdr.Stamp(previous, "worker-a")
+			return c.String(http.StatusServiceUnavailable, "unavailable")
+		}
+		behavior["b"] = func(c echo.Context) error {
+			distributedhdr.Stamp(c.Request().Context(), worker)
+			// An outstanding operation from A still has its original context.
+			distributedhdr.Stamp(previous, "late-a")
+			return served(c)
+		}
+		rec := chat("chain")
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(calls).To(Equal([]string{"a", "b"}))
+		Expect(rec.Result().Header.Get(NodeHeaderName)).To(Equal(worker))
+	}, Entry("unstamped fallback", ""), Entry("disclosed fallback", "worker-b"))
 
 	It("drops a buffered 5xx response and retries", func() {
 		behavior["a"] = func(c echo.Context) error {

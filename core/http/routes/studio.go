@@ -5,13 +5,13 @@ import (
 	"net/http"
 
 	"github.com/labstack/echo/v4"
-
 	"github.com/mudler/LocalAI/core/application"
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/http/auth"
 	studioendpoint "github.com/mudler/LocalAI/core/http/endpoints/studio"
 	"github.com/mudler/LocalAI/core/schema"
 	studiosvc "github.com/mudler/LocalAI/core/services/studio"
+	"gorm.io/gorm"
 )
 
 // NewStudioModelChecker says whether a user may start a conversation with a
@@ -44,6 +44,22 @@ func NewStudioOAuth(app *application.Application) studioendpoint.HandlerOption {
 	}})
 }
 
+// NewStudioTypedMessages lets the message routes tell what a person typed at
+// the web UI from what a program posted.
+func NewStudioTypedMessages(app *application.Application) studioendpoint.HandlerOption {
+	return studioendpoint.WithTypedMessages(func() bool {
+		return app.AuthDB() != nil || len(app.ApplicationConfig().ApiKeys) > 0
+	})
+}
+
+// NewStudioIncognito gives the chat list the server's incognito setting.
+func NewStudioIncognito(app *application.Application) studioendpoint.HandlerOption {
+	return studioendpoint.WithIncognito(func() schema.ChatsIncognito {
+		cfg := app.ApplicationConfig()
+		return schema.ChatsIncognito{Policy: string(cfg.IncognitoPolicy()), MaxLevel: cfg.IncognitoMaxLevel().String()}
+	})
+}
+
 // NewStudioUserLookup lets the project routes check that the user an
 // administrator names (?user_id=) is a user of this instance. Without an auth
 // database no user is known.
@@ -53,10 +69,20 @@ func NewStudioUserLookup(app *application.Application) studioendpoint.HandlerOpt
 		if db == nil {
 			return false, nil
 		}
-		var n int64
-		err := db.WithContext(ctx).Model(&auth.User{}).Where("id = ?", id).Count(&n).Error
-		return n > 0, err
+		return StudioUserLookup(db)(ctx, id)
 	})
+}
+
+// StudioUserLookup reports whether id names an active user. A disabled user
+// cannot sign in (the session check requires the same status), so an
+// administrator cannot view or act as them either: the project routes answer
+// 404 "user not found", which also ends the View as mode in the web UI.
+func StudioUserLookup(db *gorm.DB) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, id string) (bool, error) {
+		var n int64
+		err := db.WithContext(ctx).Model(&auth.User{}).Where("id = ? AND status = ?", id, auth.StatusActive).Count(&n).Error
+		return n > 0, err
+	}
 }
 
 // checkStudioModelResolves rejects a model with no config and an alias that
@@ -102,6 +128,10 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.GET(base+"/admin/triggers/:id/runs", h.AdminTriggerRuns, adminMw)
 	e.POST(base+"/admin/triggers/:id/disable", h.AdminDisableTrigger, adminMw)
 	e.DELETE(base+"/admin/triggers/:id", h.AdminDeleteTrigger, adminMw)
+	e.GET(base+"/admin/workflows", h.AdminListWorkflows, adminMw)
+	e.GET(base+"/admin/workflows/:id/runs", h.AdminWorkflowRuns, adminMw)
+	e.POST(base+"/admin/workflows/:id/disable", h.AdminDisableWorkflow, adminMw)
+	e.DELETE(base+"/admin/workflows/:id", h.AdminDeleteWorkflow, adminMw)
 	e.GET(base+"/admin/connectors", h.AdminListConnectors, adminMw)
 	e.POST(base+"/admin/web/test", h.AdminTestWebSearch, adminMw)
 	e.POST(base+"/admin/connectors/:id/disable", h.AdminDisableConnector, adminMw)
@@ -124,6 +154,7 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.GET(base+"/admin/egress/events", h.AdminEgressEvents, adminMw)
 	// The sandbox profiles and their images, for the policy page.
 	e.GET(base+"/admin/sandbox-profiles", h.AdminSandboxProfiles, adminMw)
+	e.POST(base+"/admin/sandbox-profiles/:profile/prepare", h.PrepareSandboxProfile, adminMw)
 	e.GET(base+"/admin/shared-folders/:id", h.AdminGetSharedFolder, adminMw)
 	e.PATCH(base+"/admin/shared-folders/:id", h.AdminRenameSharedFolder, adminMw)
 	e.DELETE(base+"/admin/shared-folders/:id", h.AdminDeleteSharedFolder, adminMw)
@@ -174,6 +205,9 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.POST(base+"/files/folders", h.CreateFolder)
 	e.POST(base+"/files/move", h.MoveFile)
 	e.GET(base+"/files/trash", h.Trash)
+	e.GET(base+"/files/trash/count", h.TrashCount)
+	e.GET(base+"/files/trash/entries", h.TrashEntries)
+	e.GET(base+"/files/trash/preview", h.TrashPreview)
 	e.DELETE(base+"/files/trash", h.EmptyTrash)
 	e.DELETE(base+"/files/trash/:rev", h.PurgeTrashEntry)
 	e.POST(base+"/files/extract", h.ExtractFile)
@@ -202,6 +236,7 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.GET(base+"/draft/tools", h.DraftTools)
 	e.GET(base+"/draft/addons", h.DraftAddons)
 	e.GET(base+"/draft/egress", h.DraftEgress)
+	e.GET(base+"/draft/reach", h.DraftReach)
 	e.PUT(base+"/:id/skills", h.SetChatSkills)
 	e.PUT(base+"/:id/project", h.SetChatProject)
 	e.PUT(base+"/:id/projects", h.SetChatPulledProjects)
@@ -213,7 +248,10 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.GET(base+"/:id/sandbox-profile", h.GetSandboxProfile)
 	e.PUT(base+"/:id/sandbox-profile", h.PutSandboxProfile)
 	e.GET(base+"/:id/egress", h.GetEgress)
+	e.GET(base+"/:id/reach", h.GetReach)
 	e.PUT(base+"/:id/egress", h.PutEgress)
+	e.PUT(base+"/:id/egress/destination-denials/:host/:port", h.DenyDestination)
+	e.DELETE(base+"/:id/egress/destination-denials/:host/:port", h.DeleteDestinationDenial)
 	e.DELETE(base+"/:id/egress/rules/:host/:port", h.DeleteEgressRule)
 	e.POST(base+"/:id/egress/consent", h.EgressConsent)
 	e.GET(base+"/files/search", h.SearchFiles)
@@ -269,7 +307,21 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.POST(base+"/changes/:id/undo", h.UndoChange)
 	e.GET(base+"/triggers", h.ListTriggers)
 	e.POST(base+"/triggers", h.CreateTrigger)
+	// Public: the secret of the trigger is the credential (see auth.isEventHookPath).
+	e.POST(base+"/triggers/:id/hook", h.TriggerHook)
 	e.GET(base+"/triggers/preview", h.PreviewTrigger)
+	e.GET(base+"/triggers/destinations", h.TriggerDestinations)
+	e.GET(base+"/triggers/sources", h.WatchSources)
+	e.GET(base+"/automations", h.ListAutomations)
+	e.GET(base+"/automations/catalog", h.AutomationCatalog)
+	e.POST(base+"/automations/import", h.ImportAutomation)
+	e.GET(base+"/triggers/:id/export", h.ExportTrigger)
+	e.GET(base+"/triggers/:id/sample", h.GetTriggerSample)
+	e.POST(base+"/triggers/:id/sample", h.StartTriggerSample)
+	e.DELETE(base+"/triggers/:id/sample", h.StopTriggerSample)
+	e.POST(base+"/automations/catalog/describe", h.DescribeAutomationEvent)
+	registerWorkflowRoutes(e, h, base)
+	e.GET(base+"/triggers/reminders", h.SourceReminders)
 	e.GET(base+"/triggers/proposals", h.ListTriggerProposals)
 	e.GET(base+"/triggers/proposals/:id", h.GetTriggerProposal)
 	e.POST(base+"/triggers/proposals/:id/undo", h.UndoTriggerProposal)
@@ -285,9 +337,13 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.PUT(base+"/triggers/:id", h.UpdateTrigger)
 	e.DELETE(base+"/triggers/:id", h.DeleteTrigger)
 	e.POST(base+"/triggers/:id/run", h.RunTrigger)
+	e.POST(base+"/triggers/:id/secret", h.RotateTriggerSecret)
 	e.POST(base+"/triggers/:id/enable", h.EnableTrigger)
 	e.POST(base+"/triggers/:id/disable", h.DisableTrigger)
 	e.GET(base+"/triggers/:id/runs", h.TriggerRuns)
+	e.GET(base+"/triggers/:id/reminders", h.WatchReminders)
+	e.PATCH(base+"/triggers/:id/reminders/:rid", h.PatchWatchReminder)
+	e.DELETE(base+"/triggers/:id/reminders/:rid", h.DeleteWatchReminder)
 	e.GET(base+"/connectors", h.ListConnectors)
 	e.GET(base+"/connectors/kinds", h.ConnectorKinds)
 	e.POST(base+"/connectors", h.CreateConnector)
@@ -300,9 +356,12 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.POST(base+"/connectors/:id/test", h.TestConnector)
 	e.GET(base+"/connectors/:id/senders", h.ConnectorSenders)
 	e.POST(base+"/connectors/:id/senders/:sender/allow", h.AllowConnectorSender)
+	e.GET(base+"/connectors/:id/notify", h.GetConnectorNotify)
+	e.PUT(base+"/connectors/:id/notify", h.SetConnectorNotify)
 	e.GET(base+"/connectors/:id/access", h.ConnectorAccess)
 	e.POST(base+"/connectors/:id/access/preview", h.ConnectorAccessPreview)
 	e.POST(base+"/connectors/:id/pairing", h.StartConnectorPairing)
+	e.PUT(base+"/connectors/:id/paired/:sender", h.SetConnectorPaired)
 	e.DELETE(base+"/connectors/:id/paired/:sender", h.RemoveConnectorPaired)
 	// The OAuth logins of the connections. "oauth" is not a binding id: the
 	// static segment wins over "/:id", so the one callback of every add-on
@@ -310,6 +369,10 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.POST(base+"/connectors/:id/oauth/start", h.StartConnectorOAuth)
 	e.POST(base+"/connectors/:id/oauth/disconnect", h.DisconnectConnectorOAuth)
 	e.GET(base+"/connectors/oauth/callback", h.ConnectorOAuthCallback)
+	e.GET(studioendpoint.MCPClientPath, studioendpoint.MCPClientDocument)
+	e.POST(base+"/mcp-connectors/:id/oauth/start", h.StartMCPOAuth)
+	e.POST(base+"/mcp-connectors/:id/oauth/disconnect", h.DisconnectMCPOAuth)
+	e.GET(studioendpoint.MCPCallbackPath, h.MCPOAuthCallback)
 	e.GET(base+"/mcp-connectors", h.ListMCPConnectors)
 	e.POST(base+"/mcp-connectors", h.CreateMCPConnector)
 	e.GET(base+"/mcp-connectors/:id", h.GetMCPConnector)
@@ -336,12 +399,15 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.GET(base+"/agents/:id/runs", h.AgentRuns)
 	e.POST(base+"/agents/:id/share", h.ShareAgent)
 	e.GET(base+"/agents/:id/references", h.AgentReferences)
+	e.GET(base+"/agents/:id/automations", h.AgentAutomations)
 	e.GET(base+"/agents/:id/needs", h.AgentNeeds)
 	e.GET(base+"/agents", h.ListAgents)
 	e.POST(base+"/agents", h.CreateAgent)
 	e.GET(base+"/agents/:id", h.GetAgent)
 	e.PUT(base+"/agents/:id/project", h.MoveAgentProject)
 	e.PUT(base+"/agents/:id", h.UpdateAgent)
+	e.POST(base+"/agents/:id/pause", h.PauseAgent)
+	e.POST(base+"/agents/:id/resume", h.ResumeAgent)
 	e.DELETE(base+"/agents/:id", h.DeleteAgent)
 	e.POST(base, h.Create)
 	e.GET(base, h.List)
@@ -354,16 +420,23 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.POST(base+"/:id/messages/:seq/edit", h.EditMessage)
 	e.POST(base+"/:id/fork", h.Fork)
 	e.GET(base+"/:id/export", h.Export)
+	e.GET(base+"/:id/trace", h.Trace)
 	e.GET(base+"/:id/files", h.ChatFiles)
+	e.GET(base+"/:id/output/:file/:name", h.ChatOutput)
 	e.GET(base+"/:id/agents", h.SubAgents)
 	e.GET(base+"/:id/agents/:agent_id/messages", h.SubAgentMessages)
 	e.POST(base+"/:id/agents/:agent_id/stop", h.StopSubAgent)
+	e.POST(base+"/:id/agents/:agent_id/answer", h.AnswerSubAgent)
+	e.POST(base+"/:id/agents/:agent_id/approve", h.ApproveSubAgent)
 	e.DELETE(base+"/:id", h.Delete)
 	e.GET(base+"/:id/messages", h.Messages)
 	e.POST(base+"/:id/messages", h.Send)
 	e.PATCH(base+"/:id/pending/:pid", h.EditPending)
 	e.DELETE(base+"/:id/pending/:pid", h.CancelPending)
+	e.POST(base+"/:id/pending/:pid/hold", h.HoldPending)
+	e.DELETE(base+"/:id/pending/:pid/hold", h.ReleasePending)
 	e.POST(base+"/:id/send-now", h.SendNow)
+	e.POST(base+"/:id/stop-waiting", h.StopWaiting)
 	e.POST(base+"/:id/stop", h.Stop)
 	e.GET(base+"/:id/goal", h.GetGoal)
 	e.PUT(base+"/:id/goal", h.PutGoal)
@@ -379,5 +452,6 @@ func RegisterStudioRoutes(e *echo.Echo, svc *studiosvc.Service, models studioend
 	e.POST(base+"/:id/jobs/:job/kill", h.StopJob)
 	e.POST(base+"/:id/compact", h.Compact)
 	e.POST(base+"/:id/clear", h.Clear)
+	e.POST(base+"/:id/addon-actions", h.AnswerAddonAction)
 	e.GET(base+"/:id/events", h.Events)
 }

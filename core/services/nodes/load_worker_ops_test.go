@@ -145,12 +145,10 @@ var _ = Describe("Load operations on the worker", func() {
 		return job
 	}
 	secondsUntil := func(model, column string) float64 {
-		var secs float64
-		Expect(db.Raw("SELECT EXTRACT(EPOCH FROM ("+column+" - now())) FROM model_load_jobs WHERE tracking_key = ?", model).Scan(&secs).Error).To(Succeed())
-		return secs
+		return testutil.SecondsUntil(db, "model_load_jobs", column, "tracking_key = ?", model)
 	}
 	release := func(model string) {
-		Expect(db.Exec("UPDATE model_load_jobs SET stop_deadline = now() - interval '1 second' WHERE tracking_key = ?", model).Error).To(Succeed())
+		Expect(db.Exec("UPDATE model_load_jobs SET stop_deadline = ? WHERE tracking_key = ?", testutil.DBTime(db, -time.Second), model).Error).To(Succeed())
 	}
 
 	It("starts the load as a bounded operation, renews it, and completes it on success", func() {
@@ -226,7 +224,7 @@ var _ = Describe("Load operations on the worker", func() {
 		var stops []workerctl.ModelStopRequest
 
 		// Not before the deadline.
-		_, claimed, err := registry.ClaimLoadJob(ctx, "ops-hang", "other-frontend")
+		_, claimed, err := registry.ClaimLoadJobOn(ctx, "ops-hang", node.ID, "other-frontend")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(claimed).To(BeFalse())
 

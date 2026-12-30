@@ -14,9 +14,7 @@ changes. This file is the operator's reference. The manifest that drives it is
 | `develop` | Integration branch and default branch. Its image is `ghcr.io/rossigee/localai:develop`. |
 
 Invariant: `develop` = `upstream/master` + each PR branch in manifest order + the
-`develop-ci` overlay. The overlay is applied as one commit. A file listed under
-`overlay_landed` in the manifest keeps upstream's copy, because upstream now
-carries the fork's change.
+`develop-ci` overlay. The overlay is applied as one commit.
 
 There is **no** `develop-next` staging branch in the operator procedure. Do not
 push `develop-next`, do not build `:next-<sha>` tags, and do not leave dated

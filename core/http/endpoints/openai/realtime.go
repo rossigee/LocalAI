@@ -572,6 +572,9 @@ type RealtimeSessionOptions struct {
 	// session is fixed to the model of the handshake (the key's model list was
 	// checked for that name only), and it acts for no saved voice profile.
 	Client *RealtimeClient
+	// ModelCheck refuses a model the user may not switch the session to. Nil
+	// means no restriction.
+	ModelCheck func(model string) *auth.ModelDenied
 }
 
 // RealtimeClient is the paired client behind a realtime session.
@@ -632,6 +635,56 @@ func clientUpdateRefusal(session *Session, update *types.SessionUnion) error {
 	return nil
 }
 
+// realtimeModelCheck binds the model rules of the user of the handshake. It
+// keeps no echo.Context, because a WebRTC session outlives its request.
+func realtimeModelCheck(c echo.Context, application *application.Application) func(string) *auth.ModelDenied {
+	user := auth.GetUser(c)
+	if application == nil || application.AuthDB() == nil || user == nil || auth.ClientKey(c) != nil {
+		return nil
+	}
+	db := application.AuthDB()
+	return func(model string) *auth.ModelDenied { return auth.CheckUserModel(db, user, model) }
+}
+
+// userUpdateRefusal checks every model that a session.update switches to
+// against the rules of the user. The models the session already uses passed.
+func userUpdateRefusal(check func(string) *auth.ModelDenied, session *Session, update *types.SessionUnion) error {
+	if check == nil {
+		return nil
+	}
+	var current, named []string
+	if session.InputAudioTranscription != nil {
+		current = append(current, session.InputAudioTranscription.Model)
+	}
+	if session.ModelConfig != nil {
+		current = append(current, session.ModelConfig.Pipeline.Transcription)
+	}
+	if rt := update.Realtime; rt != nil {
+		if rt.Model != session.Model {
+			named = append(named, rt.Model)
+		}
+		if rt.Audio != nil && rt.Audio.Input != nil && rt.Audio.Input.Transcription != nil {
+			if m := rt.Audio.Input.Transcription.Model; !slices.Contains(current, m) {
+				named = append(named, m)
+			}
+		}
+	}
+	if tr := update.Transcription; tr != nil && tr.Audio != nil && tr.Audio.Input != nil && tr.Audio.Input.Transcription != nil {
+		if m := tr.Audio.Input.Transcription.Model; !slices.Contains(current, m) {
+			named = append(named, m)
+		}
+	}
+	for _, m := range named {
+		if m == "" || m == session.Model {
+			continue
+		}
+		if d := check(m); d != nil {
+			return d
+		}
+	}
+	return nil
+}
+
 // realtimeVoiceViewer is the voice profile viewer of a handshake: the
 // authenticated user, or the administrator when the server has no accounts.
 func realtimeVoiceViewer(c echo.Context) voiceprofile.Viewer {
@@ -649,6 +702,9 @@ func realtimeVoiceViewer(c echo.Context) voiceprofile.Viewer {
 
 func Realtime(application *application.Application) echo.HandlerFunc {
 	return func(c echo.Context) error {
+		if refused, err := refuseZeroRetentionRealtime(c); refused {
+			return err
+		}
 		// The handshake is where a paired client names its model, so the list
 		// of its key is enforced here, before the upgrade, and not only by the
 		// middleware that read the request first.
@@ -660,6 +716,11 @@ func Realtime(application *application.Application) echo.HandlerFunc {
 			if d := auth.CheckClientModel(c, names...); d != nil {
 				return auth.ClientModelDenialResponse(c, d)
 			}
+		}
+		// The session serves the model of the query, whatever else the request
+		// carries.
+		if d := auth.AuthorizeServedModel(c, c.QueryParam("model")); d != nil {
+			return auth.ModelDeniedResponse(c, d)
 		}
 		ws, err := upgrader.Upgrade(c.Response(), c.Request(), nil)
 		if err != nil {
@@ -679,6 +740,7 @@ func Realtime(application *application.Application) echo.HandlerFunc {
 			VoiceViewer:      realtimeVoiceViewer(c),
 			User:             auth.GetUser(c),
 			Client:           realtimeClient(c),
+			ModelCheck:       realtimeModelCheck(c, application),
 		}
 
 		registerRealtime(application, model, opts)(ws)
@@ -873,7 +935,7 @@ func runRealtimeSession(application *application.Application, t Transport, model
 		defer stop()
 	}
 	cl := application.ModelConfigLoader()
-	cfg, err := cl.LoadModelConfigFileByNameDefaultOptions(model, application.ApplicationConfig())
+	cfg, err := loadSessionConfig(cl, application.ApplicationConfig(), application.FailoverManager(), model)
 	if err != nil {
 		xlog.Error("failed to load model config", "error", err)
 		sendError(t, "model_load_error", "Failed to load model config", "", "")
@@ -924,9 +986,10 @@ func runRealtimeSession(application *application.Application, t Transport, model
 			fnCopy := fn
 			assistantTools = append(assistantTools, types.ToolUnion{
 				Function: &types.ToolFunction{
-					Name:        fnCopy.Name,
-					Description: fnCopy.Description,
-					Parameters:  fnCopy.Parameters,
+					Name:           fnCopy.Name,
+					Description:    fnCopy.Description,
+					Parameters:     fnCopy.Parameters,
+					ParameterOrder: fnCopy.ParameterOrder,
 				},
 			})
 		}
@@ -1084,6 +1147,7 @@ func runRealtimeSession(application *application.Application, t Transport, model
 			application.ModelLoader(),
 			application.ApplicationConfig(),
 			application.VoiceRegistry(),
+			stagesOf(m),
 		)
 		if gerr != nil {
 			xlog.Error("failed to initialize voice recognition gate", "error", gerr)
@@ -1112,9 +1176,15 @@ func runRealtimeSession(application *application.Application, t Transport, model
 		// summary_model stays lazy — it only runs off the response path.)
 		var gateErr error
 		if session.voiceGate != nil {
-			_, gateErr = backend.PreloadStages(context.Background(), application.ModelLoader(), application.ApplicationConfig(), []backend.PreloadStage{
+			stages := []backend.PreloadStage{
 				{Role: config.PipelineStageVoiceRecognition, Cfg: session.voiceGate.recCfg},
-			})
+			}
+			// A chain warms through its failover plan.
+			if sr := stagesOf(m); sr != nil {
+				gateErr = sr.warmStages(context.Background(), application.ModelLoader(), application.ApplicationConfig(), stages)
+			} else {
+				_, gateErr = backend.PreloadStages(context.Background(), application.ModelLoader(), application.ApplicationConfig(), stages)
+			}
 		}
 		if err := errors.Join(<-warmErr, gateErr); err != nil {
 			xlog.Error("realtime warmup failed", "model", model, "error", err)
@@ -1136,7 +1206,7 @@ func runRealtimeSession(application *application.Application, t Transport, model
 		summaryModelName := session.SummaryModel
 		sid := sessionID
 		session.summarizerFactory = func() (Model, error) {
-			summaryCfg, lerr := application.ModelConfigLoader().LoadModelConfigFileByNameDefaultOptions(summaryModelName, application.ApplicationConfig())
+			summaryCfg, lerr := loadSessionConfig(application.ModelConfigLoader(), application.ApplicationConfig(), application.FailoverManager(), summaryModelName)
 			if lerr != nil {
 				return nil, fmt.Errorf("load summary model config %q: %w", summaryModelName, lerr)
 			}
@@ -1242,7 +1312,7 @@ func runRealtimeSession(application *application.Application, t Transport, model
 		case types.SessionUpdateEvent:
 			xlog.Debug("recv", "message", string(msg))
 
-			if err := clientUpdateRefusal(session, &e.Session); err != nil {
+			if err := errors.Join(clientUpdateRefusal(session, &e.Session), userUpdateRefusal(opts.ModelCheck, session, &e.Session)); err != nil {
 				sendError(t, "session_update_error", fmt.Sprintf("Failed to update session: %v", err), "", "")
 				continue
 			}
@@ -1602,8 +1672,8 @@ func updateTransSession(session *Session, update *types.SessionUnion, cl *config
 
 	session.TranscriptionOnly = true
 
-	if trUpd != nil && trUpd.Model != "" && trUpd.Model != trCur.Model {
-		cfg, err := cl.LoadModelConfigFileByNameDefaultOptions(trUpd.Model, appConfig)
+	if trUpd != nil && trUpd.Model != "" && (trCur == nil || trUpd.Model != trCur.Model) {
+		cfg, err := loadSessionConfig(cl, appConfig, fm, trUpd.Model)
 		if err != nil {
 			return err
 		}
@@ -1628,8 +1698,19 @@ func updateTransSession(session *Session, update *types.SessionUnion, cl *config
 	}
 
 	if trUpd != nil {
-		trCur.Language = trUpd.Language
-		trCur.Prompt = trUpd.Prompt
+		// A session can start without an input transcription config (a
+		// sound-detection-only pipeline, or an any-to-any one that does not
+		// transcribe its input). Create it only when the update named a model,
+		// which loaded a transcription stage above. Without that stage a
+		// non-nil config sends the next committed turn to a nil model config.
+		if trCur == nil && trUpd.Model != "" {
+			trCur = &types.AudioTranscription{Model: trUpd.Model}
+			session.InputAudioTranscription = trCur
+		}
+		if trCur != nil {
+			trCur.Language = trUpd.Language
+			trCur.Prompt = trUpd.Prompt
+		}
 	}
 
 	if update.Transcription.Audio.Input.TurnDetectionSet {
@@ -1676,7 +1757,11 @@ func updateSession(session *Session, update *types.SessionUnion, cl *config.Mode
 	candidateTranscription := session.InputAudioTranscription
 
 	if rt.Model != "" && session.s2s == nil {
-		cfg, err := cl.LoadModelConfigFileByNameDefaultOptions(rt.Model, appConfig)
+		var fm *failover.Manager
+		if routing != nil {
+			fm = routing.Failover
+		}
+		cfg, err := loadSessionConfig(cl, appConfig, fm, rt.Model)
 		if err != nil {
 			return err
 		}
@@ -2541,6 +2626,15 @@ func commitUtteranceWithTranscript(ctx context.Context, utt []byte, live *liveUt
 			if runResolve {
 				joinResolve()
 			}
+			xlog.Warn("realtime: transcription of a committed turn failed",
+				"item_id", itemID,
+				"audio_s", float64(len(utt))/(localSampleRate*2),
+				"error", err)
+			// The item-level failed event lets a client close this turn's
+			// entry, which it would otherwise wait on for a completed event
+			// that never comes. The generic error event is kept for clients
+			// that only watch those.
+			sendTranscriptionFailed(t, itemID, err)
 			sendError(t, "transcription_failed", err.Error(), "", "event_TODO")
 			return
 		}
@@ -2554,6 +2648,30 @@ func commitUtteranceWithTranscript(ctx context.Context, utt []byte, live *liveUt
 		// any-to-any model path is added here, join the gate before responding.
 		sendNotImplemented(t, "any-to-any models")
 		return
+	}
+
+	// The VAD heard speech in this turn, so an empty transcript means the
+	// words were lost somewhere between the audio buffer and the model, or
+	// the model recognized nothing. Either way the client gets a completed
+	// event with no text and no other sign of trouble, so leave a trace of
+	// it here.
+	if transcript == "" && session.InputAudioTranscription != nil {
+		source := "file"
+		switch {
+		case gated != nil:
+			source = "retranscribe_gate"
+		case live != nil:
+			source = "live_stream"
+		}
+		model := ""
+		if session.ModelConfig != nil {
+			model = session.ModelConfig.Pipeline.Transcription
+		}
+		xlog.Warn("realtime: committed turn produced an empty transcript",
+			"item_id", itemID,
+			"audio_s", float64(len(utt))/(localSampleRate*2),
+			"source", source,
+			"model", model)
 	}
 
 	// EOU language tags (e.g. "<de-DE>") are STT metadata: they stay in the
@@ -2738,6 +2856,22 @@ func writeWindowWAV(pcm []byte, sampleRate int) (string, error) {
 	}
 	_ = f.Sync()
 	return f.Name(), nil
+}
+
+// sendTranscriptionFailed tells the client that the transcription of the
+// committed item failed (conversation.item.input_audio_transcription.failed,
+// as in the OpenAI Realtime API).
+func sendTranscriptionFailed(t Transport, itemID string, err error) {
+	sendEvent(t, types.ConversationItemInputAudioTranscriptionFailedEvent{
+		ServerEventBase: types.ServerEventBase{EventID: "event_TODO"},
+		ItemID:          itemID,
+		ContentIndex:    0,
+		Error: types.Error{
+			Type:    "server_error",
+			Code:    "transcription_failed",
+			Message: err.Error(),
+		},
+	})
 }
 
 // writeUtteranceWAV persists raw 16 kHz mono PCM to a temp WAV for the
@@ -3056,6 +3190,9 @@ func triggerResponseAtTurn(ctx context.Context, session *Session, conv *Conversa
 	conv.Lock.Lock()
 	conversationHistory = withMemory(conversationHistory, conv.Memory)
 	items := trimRealtimeItems(conv.Items, session.MaxHistoryItems)
+	// The function of each call, by call_id: a tool result carries only the
+	// call_id, and the templates name the result after the function.
+	callNames := map[string]string{}
 	for _, item := range items {
 		if item.User != nil {
 			msg := schema.Message{
@@ -3128,6 +3265,7 @@ func triggerResponseAtTurn(ctx context.Context, session *Session, conv *Conversa
 				})
 			}
 		} else if item.FunctionCall != nil {
+			callNames[item.FunctionCall.CallID] = item.FunctionCall.Name
 			conversationHistory = append(conversationHistory, schema.Message{
 				Role: string(types.MessageRoleAssistant),
 				ToolCalls: []schema.ToolCall{
@@ -3144,7 +3282,8 @@ func triggerResponseAtTurn(ctx context.Context, session *Session, conv *Conversa
 		} else if item.FunctionCallOutput != nil {
 			conversationHistory = append(conversationHistory, schema.Message{
 				Role:          "tool",
-				Name:          item.FunctionCallOutput.CallID,
+				Name:          callNames[item.FunctionCallOutput.CallID],
+				ToolCallID:    item.FunctionCallOutput.CallID,
 				Content:       item.FunctionCallOutput.Output,
 				StringContent: item.FunctionCallOutput.Output,
 			})
@@ -3551,6 +3690,10 @@ func emitToolCallItems(ctx context.Context, session *Session, conv *Conversation
 	for i, tc := range toolCalls {
 		toolCallID := generateItemID()
 		callID := "call_" + generateUniqueID() // OpenAI uses call_xyz
+		serverSide := session.AssistantExecutor != nil && session.AssistantExecutor.IsTool(tc.Name)
+		if session.s2s != nil && tc.ID != "" && !serverSide {
+			session.s2s.rememberCallID(callID, tc.ID, nil)
+		}
 
 		// Create FunctionCall Item
 		fcItem := types.MessageItemUnion{
@@ -3579,7 +3722,6 @@ func emitToolCallItems(ctx context.Context, session *Session, conv *Conversation
 			Item:            fcItem,
 		})
 
-		serverSide := session.AssistantExecutor != nil && session.AssistantExecutor.IsTool(tc.Name)
 		if serverSide {
 			output, execErr := session.AssistantExecutor.ExecuteTool(ctx, tc.Name, tc.Arguments)
 			if execErr != nil {
@@ -3593,6 +3735,9 @@ func emitToolCallItems(ctx context.Context, session *Session, conv *Conversation
 					Output: output,
 					Status: types.ItemStatusCompleted,
 				},
+			}
+			if session.s2s != nil && tc.ID != "" {
+				session.s2s.rememberCallID(callID, tc.ID, foItem.FunctionCallOutput)
 			}
 			conv.Lock.Lock()
 			conv.Items = append(conv.Items, &foItem)

@@ -1,0 +1,44 @@
+Author: Ettore Di Giacinto <mudler@localai.io>
+
+CUDA: keep the localai_split_gate switch after #33019 landed upstream.
+
+ggml-org/llama.cpp#33019 (8142a9c76) is in the pin: the fused small-k MMVQ
+kernel reads the gate weights in a loop of its own, always. The kernel hooks
+of this patch are gone. What stays is ggml/src/ggml-cuda/localai-mmvq-split-gate.cuh,
+whose localai_split_gate_enabled() always returns true, so the patch report
+(0090, 0092) and the option localai_split_gate keep working. The switch has no
+effect any more. Drop it, with its option, when the option can be retired.
+See backend/cpp/llama-cpp/PATCHES.md.
+
+diff --git a/ggml/src/ggml-cuda/localai-mmvq-split-gate.cuh b/ggml/src/ggml-cuda/localai-mmvq-split-gate.cuh
+new file mode 100644
+index 000000000..63aff9cfb
+--- /dev/null
++++ b/ggml/src/ggml-cuda/localai-mmvq-split-gate.cuh
+@@ -0,0 +1,14 @@
++#pragma once
++
++// LocalAI: the separate gate weight loop of the small-k quantized mat-vec kernel (MMVQ) is in the pin since
++// ggml-org/llama.cpp#33019 and runs unconditionally. This header stays so that the patch report (0090, 0092) and the
++// option name keep working: the switch no longer changes anything and always reports on.
++
++#include "common.cuh"
++
++static bool localai_split_gate_enabled(const int device, const ggml_tensor * weights = nullptr, bool indexed = false) {
++    GGML_UNUSED(device);
++    GGML_UNUSED(weights);
++    GGML_UNUSED(indexed);
++    return true;
++}
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index 134481872..a2081efec 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -10,6 +10,7 @@
+ #include "fusion.cuh"
+ #include "unary.cuh"
+ #include "vecdotq.cuh"
++#include "localai-mmvq-split-gate.cuh" // LocalAI: separate gate loop for small k (0024)
+ #include "localai-pdl-stage.cuh" // LocalAI: PDL weight staging (0014)
+ 
+ #include <algorithm>

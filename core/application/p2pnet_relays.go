@@ -7,6 +7,7 @@ import (
 	p2papi "github.com/mudler/LocalAI/core/http/endpoints/p2p"
 	"github.com/mudler/LocalAI/core/services/p2pnet"
 	"github.com/mudler/LocalAI/core/services/p2ppair"
+	"github.com/mudler/LocalAI/core/services/p2prelaymgr"
 )
 
 // relayManager is what the P2P layer needs from the relay manager: the list of
@@ -43,6 +44,8 @@ type relayManagerConfig struct {
 	LoadRelays func() []config.P2PRelay
 	// SaveRelays stores the relays in the p2p_relays setting.
 	SaveRelays func([]config.P2PRelay) error
+	// Credentials gives the enrolment token of a relay; nil holds none.
+	Credentials p2prelaymgr.CredentialSource
 	// PairedPeers lists the peer IDs of the active devices.
 	PairedPeers func() []string
 	// NodePeers lists the peer IDs of the split hosts of the backend nodes
@@ -56,6 +59,14 @@ type relayManagerConfig struct {
 // are named without a pass.
 func (rt *p2pRuntime) Relays(context.Context) []p2ppair.Relay {
 	var out []p2ppair.Relay
+	for _, ai := range rt.openCarriers {
+		// The v1 link carries one transport per relay. A host with fixed
+		// relay settings uses all of its own transports for this peer ID.
+		addr, err := p2pnet.ParseMultiaddr(ai.Addrs[0].String() + "/p2p/" + ai.ID.String())
+		if err == nil {
+			out = append(out, p2ppair.Relay{ID: ai.ID.String(), Addr: addr, Open: true})
+		}
+	}
 	for _, r := range rt.relayList() {
 		if rt.relays != nil && r.Mode != "gated" && r.Mode != "open" {
 			continue
@@ -64,7 +75,7 @@ func (rt *p2pRuntime) Relays(context.Context) []p2ppair.Relay {
 		if err != nil {
 			continue
 		}
-		out = append(out, p2ppair.Relay{ID: r.ID, Label: r.Label, Addr: addr, Open: r.Mode == "open"})
+		out = append(out, p2ppair.Relay{ID: r.ID, Label: r.Label, Addr: addr, Open: r.Mode != "gated"})
 	}
 	return out
 }

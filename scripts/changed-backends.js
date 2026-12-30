@@ -4,6 +4,8 @@ import { Octokit } from "@octokit/core";
 
 import {
   getAllBackendPaths,
+  loadBackendIndex,
+  BACKEND_INDEX_FILE,
   filterMatrix,
   BACKEND_MATRIX_FILE,
   BACKEND_PROTO_FILE,
@@ -21,7 +23,11 @@ const includesWindows = matrixYml.includeWindows || [];
 const eventPath = process.env.GITHUB_EVENT_PATH;
 const event = JSON.parse(fs.readFileSync(eventPath, "utf8"));
 
-const allBackendPaths = getAllBackendPaths(includes, includesDarwin, includesWindows);
+// The backend index lists every backend the CI builds and the source tree that
+// retriggers it; matrix entries whose backend is missing from it fail loudly in
+// filterMatrix instead of being silently skipped.
+const backendIndex = loadBackendIndex(BACKEND_INDEX_FILE);
+const allBackendPaths = getAllBackendPaths(backendIndex);
 
 const token = process.env.GITHUB_TOKEN;
 const octokit = new Octokit({ auth: token });
@@ -284,13 +290,14 @@ function emitFullMatrix() {
 function emitFilteredMatrix(changedFiles, previousMatrix, protoRevisions) {
   console.log("Changed files:", changedFiles);
 
-  const { filtered, filteredDarwin, filteredWindows, changedBackends } = filterMatrix({
+  const { filtered, filteredDarwin, filteredWindows, changedBackends, testLlamaCppGrpc } = filterMatrix({
     includes,
     includesDarwin,
     includesWindows,
     changedFiles,
     previousMatrix,
     protoRevisions,
+    index: backendIndex,
   });
 
   console.log("Filtered files:", filtered);
@@ -319,6 +326,8 @@ function emitFilteredMatrix(changedFiles, previousMatrix, protoRevisions) {
   fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix-windows=${JSON.stringify({ include: filteredWindows })}\n`);
   fs.appendFileSync(process.env.GITHUB_OUTPUT, `merge-matrix-multiarch=${JSON.stringify(mergeMatrixMultiarch)}\n`);
   emitSinglearchShards(singlearch);
+
+  fs.appendFileSync(process.env.GITHUB_OUTPUT, `test-llama-cpp-grpc=${testLlamaCppGrpc}\n`);
 
   // Per-backend boolean outputs
   for (const backend of allBackendPaths.keys()) {

@@ -16,6 +16,7 @@ import (
 	"github.com/mudler/LocalAI/core/gallery"
 	"github.com/mudler/LocalAI/pkg/downloader"
 	hfapi "github.com/mudler/LocalAI/pkg/huggingface-api"
+	"github.com/mudler/LocalAI/pkg/model"
 	"github.com/mudler/LocalAI/pkg/oci"
 )
 
@@ -114,8 +115,6 @@ var defaultImporters = []Importer{
 	// ASR (Batch 1)
 	&WhisperImporter{},
 	&MoonshineImporter{},
-	&NemoImporter{},
-	&FasterWhisperImporter{},
 	&QwenASRImporter{},
 	&FunASRImporter{},
 	// ParakeetCppImporter matches only parakeet GGUFs (<arch>-<size>-<quant>.gguf);
@@ -126,22 +125,17 @@ var defaultImporters = []Importer{
 	// (moss-transcribe[-<quant>].gguf); like parakeet-cpp it stays ahead of
 	// LlamaCPPImporter so its .gguf bundles aren't claimed by the generic GGUF importer.
 	&MossTranscribeCppImporter{},
+	// TinyASRImporter matches only .tzf packs, a format of its own.
+	&TinyASRImporter{},
 	// TTS (Batch 2)
 	&PiperImporter{},
 	&BarkImporter{},
 	&FishSpeechImporter{},
-	&OutettsImporter{},
 	&VoxCPMImporter{},
 	&KokoroImporter{},
 	&KittenTTSImporter{},
-	&NeuTTSImporter{},
 	&ChatterboxImporter{},
-	// VibeVoiceCppImporter must precede VibeVoiceImporter — the older
-	// Python-backend importer matches any repo name containing "vibevoice"
-	// and would otherwise swallow the C++ port's GGUF bundles.
 	&VibeVoiceCppImporter{},
-	&VibeVoiceImporter{},
-	&CoquiImporter{},
 	// Image/Video (Batch 3)
 	&StableDiffusionGGMLImporter{},
 	// Trellis2CppImporter (TRELLIS.2 image-to-3D, native C++/ggml port) must
@@ -151,7 +145,6 @@ var defaultImporters = []Importer{
 	&Trellis2CppImporter{},
 	&GemXCppImporter{},
 	&KimodoCppImporter{},
-	&ACEStepImporter{},
 	// LongCat repositories carry generic Diffusers metadata, so this exact
 	// owner/repo matcher must run before DiffuserImporter.
 	&LongCatVideoImporter{},
@@ -230,7 +223,7 @@ type Importer interface {
 
 // KnownBackendEntry describes one backend advertised by an importer.
 // Importers that host drop-in replacements (e.g. llama-cpp hosting
-// ik-llama-cpp and turboquant) return additional entries via
+// ik-llama-cpp and vllm-cpp) return additional entries via
 // AdditionalBackendsProvider so the endpoint can surface them without
 // registering separate importers.
 type KnownBackendEntry struct {
@@ -254,10 +247,38 @@ func Registry() []Importer {
 }
 
 func hasYAMLExtension(uri string) bool {
+	// A URL can carry a query string or fragment after the file name, as in
+	// the ".../resolve/main/model.yaml?download=true" links Hugging Face
+	// hands out, so only the path counts for a URL.
+	if downloader.URI(uri).LooksLikeURL() {
+		if i := strings.IndexAny(uri, "?#"); i >= 0 {
+			uri = uri[:i]
+		}
+	}
 	return strings.HasSuffix(uri, ".yaml") || strings.HasSuffix(uri, ".yml")
 }
 
+// resolvePreferredBackend rewrites a brand name in the "backend" preference,
+// which the importers compare with backend ids.
+func resolvePreferredBackend(preferences json.RawMessage) json.RawMessage {
+	var m map[string]any
+	if json.Unmarshal(preferences, &m) != nil {
+		return preferences
+	}
+	backend, ok := m["backend"].(string)
+	if !ok || model.ResolveModelBackend(backend) == backend {
+		return preferences
+	}
+	m["backend"] = model.ResolveModelBackend(backend)
+	out, err := json.Marshal(m)
+	if err != nil {
+		return preferences
+	}
+	return out
+}
+
 func DiscoverModelConfig(uri string, preferences json.RawMessage) (gallery.ModelConfig, error) {
+	preferences = resolvePreferredBackend(preferences)
 	var err error
 	var modelConfig gallery.ModelConfig
 

@@ -56,12 +56,18 @@ func NewServer(client LocalAIClient, opts Options) *mcp.Server {
 	registerAliasTools(srv, client, opts)
 	registerBackendTools(srv, client, opts)
 	registerModelUpdateTools(srv, client, opts)
+	registerPreviousVersionTools(srv, client, opts)
+	registerUpgradeRunTools(srv, client, opts)
 	registerConfigTools(srv, client, opts)
 	registerSystemTools(srv, client, opts)
 	registerSchedulingTools(srv, client, opts)
 	registerStateTools(srv, client, opts)
 	registerBrandingTools(srv, client, opts)
+	registerPromptCacheTools(srv, client, opts)
+	registerStorageTools(srv, client, opts)
+	registerNodeStorageTools(srv, client, opts)
 	registerSharedFolderTools(srv, client, opts)
+	registerUserAddonTools(srv, client, opts)
 	registerChatToolTools(srv, client, opts)
 	registerChatEgressTools(srv, client, opts)
 	registerUsageTools(srv, client, opts)
@@ -71,6 +77,7 @@ func NewServer(client LocalAIClient, opts Options) *mcp.Server {
 	registerCarrierWeightTools(srv, client, opts)
 	registerP2PTools(srv, client, opts)
 	registerFederationTools(srv, client, opts)
+	registerPluginTools(srv, client, opts)
 
 	// The second group: inference for any user. Kept apart so a caller can
 	// register or filter the two groups separately.

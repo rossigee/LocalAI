@@ -291,6 +291,7 @@ grants that operation. The tool that runs commands does not have to shadow
 
 | Field | Meaning |
 |---|---|
+| `exactDestinations` | Optional boolean, default false. The proxy supports exact destination grants. The apps list exposes this as `network.exactDestinations`; declaring it grants nothing. The operator must grant the authenticated add-on ID each DNS host and TCP port in `chats_egress_allowed_destinations`. |
 | `kind` | Required. `egress-check`: the add-on's proxy calls the host operation `egress.check` for each connection, and the add-on blocks what the host refuses. The manifest must list `egress.check` in `hostOperations`. |
 | `title` | Optional, at most 40 characters of plain text. The host names the network by it in the text the model reads ("The server's setting for the Runbox network") and in the `network` object of the API. Without it, the host uses the title of the commands tool, then the add-on's own title. |
 | `presets` | Optional, at most three entries of `id` (`off`, `registries` or `all`, no repeats) and `title` (at most 40 characters). The chat Tools menu and the network cards show these titles for the host's presets (here "Closed" for `off` and "Open web" for `all`). A preset you leave out keeps the host's title. |
@@ -346,6 +347,7 @@ The generic binary selects no policy automatically.
 | Web | None | `workspace.admin` |
 | Home Assistant | None | `workspace.admin` |
 | PiKVM | None | `workspace.admin` |
+| Mail, Gmail | None | `events.emit` (the host polls their new messages under this grant) |
 | Face, Slack, SSH, Studio, Tables, Talk, Telegram, Voice | None; omit `hostOperations` | None |
 
 Fine-tuning and Quantization include operation names passed through mutation and undo wrappers.
@@ -399,6 +401,10 @@ own record of the grants.
 - `agentScoped: true` (feature level 2) lets a saved agent name the resources it may
   use. It needs a `list`, because the host builds the choices from it. See
   [Resource listing for agents]({{% relref "/addons/contract-reference/owner-forwarding#resource-listing-for-agents" %}}).
+- `agentDefault: "all"` (feature level 33) says that a saved agent that lists no
+  resource may use every resource of the add-on. Without it, no list means no
+  resource. It needs `agentScoped`. See
+  [Resources of an agent]({{% relref "/addons/contract-reference/owner-forwarding#resources-of-an-agent-feature-level-33" %}}).
 - The manifest `api` range must reach 2. A manifest that declares a listing with
   `api.max` 1 is refused.
 - The tool is a read tool that takes exactly `{}`. The result lists at most 100
@@ -471,7 +477,7 @@ a call may reach. The model never sees or sets either.
   this version does not have. Tools of such an add-on name no `resourceId`.
 - A tool with `uiOnly: true` (see the `uiOnly` field of a tool definition) gets no credential and no resource, even in an add-on that declares a slot. It is for the add-on's own page, which has no chat to name a connection, so it works with no connection or with several. The Home Assistant add-on keeps the limits for all its connections this way.
 
-- The secret is an opaque string of at most 4096 bytes, and the host never reads
+- The secret is an opaque string of at most 16384 bytes (16 KiB), and the host never reads
   it. An add-on whose service needs more than a token (servers, a login and a
   password) can seal a small versioned JSON record as the secret and keep only
   the resource name in the list, as the Mail add-on does (see
@@ -638,7 +644,7 @@ characters (such as bidirectional overrides) from the account name, folds white
 space and keeps at most 128 characters, so "Connected as" cannot show another
 account than the one linked. The outcome is one of `ok`, `denied`,
 `invalid_state`, `provider_error`, `exchange_failed`, `scopes_missing`,
-`token_too_large` (the access token is larger than the 4096 bytes a request
+`token_too_large` (the access token is larger than the 16384 bytes a request
 carries) and `unavailable`; nothing the service wrote is copied into it.
 
 Every credentialed call reads the grant:
@@ -663,7 +669,7 @@ Every credentialed call reads the grant:
 | Network error, timeout or 5xx | the call fails as an outage and may be repeated | unchanged |
 | 429 | `rate_limited` with the `Retry-After` of the service | unchanged |
 | `invalid_grant`, `invalid_client`, another refusal | `reconnect_needed` | secrets wiped, state `reconnect_needed` |
-| an access token over 4096 bytes | `reconnect_needed`, reason `token_too_large` | secrets wiped |
+| an access token over 16384 bytes | `reconnect_needed`, reason `token_too_large` | secrets wiped |
 | a `scope` without a required scope | `reconnect_needed`, reason `scopes_missing` | secrets wiped |
 | a `scope` with other scopes | the token is used | the granted scopes become those of the login that the service still grants; a scope the login never had is not added |
 | (descriptor changed, not approved yet) | `reconnect_needed` to the call; the connection shows `needs_approval`, and no token is used or sent | secrets kept, state `needs_approval` |
@@ -682,7 +688,7 @@ same step.
 
 The token client follows no redirect, reaches public addresses only, waits at
 most 30 s and reads at most 64 KiB. It accepts bearer tokens only, an access
-token must fit in 4096 bytes, and `expires_in` is clamped to one minute through
+token must fit in 16384 bytes, and `expires_in` is clamped to one minute through
 one day. A granted `scope` must be RFC 6749 scope tokens of at most 128 bytes,
 the rule `Request.GrantedScopes` is checked with, so an answer with any other
 scope fails the login or the refresh instead of every later call. Its errors
@@ -828,3 +834,48 @@ service of its own: when the owner cannot be reached, the person's routes
 answer `503` and the callback ends with the class `unavailable`. An owner
 that predates the calls answers `503` with the reason that it must be
 upgraded.
+
+### Preparing a provider resource (feature level 13)
+
+A provider can mark a page-only action tool with `"preparation": {"kind": "search-index", "keys": ["products", "articles"]}`. The tool name is the provider's choice. Its schema takes one required string, `key`. A provider may declare multiple resource kinds, but only one action per kind. Keys are bounded identifiers, not paths or URLs. Neither an execution provider nor a progress tool is required. See `tests/addons/fixtures/contracts/search-preparation.json` for a complete manifest.
+
+The host feature that accepts a selection checks its own policy before dispatching that action as the actor. On launch an owner may instead pass a `preparation` hint for a declared kind, naming a default key and eligible keys for cache refresh. No hint means no startup preparation. A declaration by itself does not authorize an action or a background download. An older host cannot serve a package requiring level 13; an older provider without a declaration remains usable without preparation.
+
+For non-execution resources the administrator opts in through `POST /api/addons/dispatch`. First read `host-settings-read` to obtain the current revision. Send `host-settings-update` with a fresh operation ID and these arguments (replace `7` with that revision):
+
+```json
+{"expectedRevision":7,"patch":{"preparation_defaults":[{"addon":"catalog-search","kind":"search-index","key":"products"}]}}
+```
+
+This replaces the whole list; `[]` clears it. Each entry authorizes exactly one key per add-on and kind. On the next provider launch the owner supplies that default only if the installed manifest still declares the key. To prepare it immediately without restarting, send the following request to the same endpoint, using the current installed generation and a fresh operation ID:
+
+```json
+{"action":"host-prepare-resource","addonId":"catalog-search","generation":1,"operationId":"warm-products","arguments":{"kind":"search-index","key":"products"}}
+```
+
+The owner checks administrator authority, the persisted choice, and the live declaration before delivering `{"tool":"build-index","key":"products"}` to the add-on. The action does not change policy. `execution-image` is reserved for the sandbox profile policy and cannot be opted in through this list.
+
+A feature-level 13 provider can report progress for a running tool by declaring
+`contract.ProgressDefinition()` (`"progress": true` on the UI-only `tool-progress`
+read). The name alone does not opt in. The read receives the provider's invocation
+ID and returns `{"progress":{"message":"Indexing documents","percent":40}}`;
+omit `percent` when unknown and return `{"progress":null}` to clear. The SDK's
+`progress.Store` scopes these snapshots to the authenticated actor and invocation.
+
+### Reminder sources (feature level 30)
+
+An entry of `capabilities.events` can name the people to remind of the time of a
+thing, with `recipients`, `detail` and `overdue`. A manifest that uses one of
+these fields, or a `{a.dot.path}` placeholder in `link`, declares
+`featureLevel: 30`. The rules are in
+[Reminders]({{% relref "/addons/contract-reference/reminders#manifest-fields" %}}).
+
+An add-on with such an event may declare `delegation.notifyPurposes` without the
+`connector.notify` host operation: the person chooses where the messages go, and
+the add-on gets no way to write one.
+
+### Home widgets (feature level 31)
+
+`capabilities.ui.widgets` declares tiles a person may add to Home. A manifest that
+has the field declares `featureLevel: 31`. The rules are in
+[Home widgets]({{% relref "/addons/contract-reference/apps-and-pages#home-widgets-feature-level-31" %}}).

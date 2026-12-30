@@ -97,13 +97,14 @@ var _ = Describe("Route auth coverage", func() {
 		// importing the production registry, so drift in either direction fails.
 		expectedPublicRoutes := map[routePattern]struct{}{
 			// Discovery used before clients have credentials.
-			{method: http.MethodGet, path: "/.well-known/localai.json"}: {},
-			{method: http.MethodGet, path: "/api/instructions"}:         {},
-			{method: http.MethodGet, path: "/api/instructions/:name"}:   {},
-			{method: http.MethodGet, path: "/swagger"}:                  {},
-			{method: http.MethodGet, path: "/swagger/"}:                 {},
-			{method: http.MethodGet, path: "/swagger/index.html"}:       {},
-			{method: http.MethodGet, path: "/swagger/*"}:                {},
+			{method: http.MethodGet, path: "/.well-known/localai.json"}:            {},
+			{method: http.MethodGet, path: "/.well-known/localai-mcp-client.json"}: {},
+			{method: http.MethodGet, path: "/api/instructions"}:                    {},
+			{method: http.MethodGet, path: "/api/instructions/:name"}:              {},
+			{method: http.MethodGet, path: "/swagger"}:                             {},
+			{method: http.MethodGet, path: "/swagger/"}:                            {},
+			{method: http.MethodGet, path: "/swagger/index.html"}:                  {},
+			{method: http.MethodGet, path: "/swagger/*"}:                           {},
 
 			// Orchestrator health probes.
 			{method: http.MethodGet, path: "/healthz"}: {},
@@ -120,10 +121,21 @@ var _ = Describe("Route auth coverage", func() {
 			{method: http.MethodGet, path: "/api/auth/oidc/login"}:      {},
 			{method: http.MethodGet, path: "/api/auth/oidc/callback"}:   {},
 
+			// Password reset is for a user who cannot sign in. The request
+			// answers the same way for every email, and the reset itself needs
+			// the single-use token from the email.
+			{method: http.MethodPost, path: "/api/auth/forgot-password"}: {},
+			{method: http.MethodPost, path: "/api/auth/reset-password"}:  {},
+
 			// A paired client redeems its one-time pairing code here. It has no
 			// credential yet. The handler limits tries by address, and answers
 			// every wrong code the same way.
 			{method: http.MethodPost, path: "/api/client/pair"}: {},
+
+			// The hook of an event trigger. The caller is a service with no
+			// session; the handler checks the secret of the trigger and
+			// answers every failure with the same 404.
+			{method: http.MethodPost, path: "/api/chats/triggers/:id/hook"}: {},
 
 			// The scripts that join a worker answer only for a valid join token in
 			// the query (the token is the credential, and serving does not spend

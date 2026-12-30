@@ -184,7 +184,8 @@ through a proxy that asks LocalAI about each connection (see [Network
 access]({{% relref "/addons/catalogue/work/sandbox-settings#network-access" %}})). Each chat has a
 **Network** row in its Tools menu with three choices:
 
-- **Off**: commands reach nothing.
+- **Off**: choosing Off blocks the next connection in this chat, even to a
+  previously approved host. No approval card appears.
 - **Custom**: commands reach the package registries (PyPI, npm, Go modules,
   crates.io, RubyGems, Maven Central and GitHub releases), so `pip install`,
   `npm install`, `go get` and `cargo build` work, and also the domains an
@@ -200,13 +201,12 @@ the row is a line saying they use its network; network limits need the Sandbox
 add-on.
 
 A choice above the limit an administrator set (`chats_egress_ceiling`) is
-greyed out with *Limited by your administrator*. When the limit is `off` (the
-default), the row says *Off: the administrator has not allowed network access*
+greyed out with *Limited by your administrator*. When the limit is `off`, the row says *Off: the administrator has not allowed network access*
 and gives an administrator a link to the **Settings** tab of the add-on that runs
 the commands, named by its title;
 anyone else is told to ask one. The model is told the same, so it reports that
 the server's setting blocks the network instead of waiting for an approval. A new chat starts with the
-administrator's default. A fork keeps the choice and the allow rules of the
+administrator's default (**All public sites** on a fresh official Sandbox installation). Changing one chat does not change this default or another chat. A fork keeps the choice and the allow rules of the
 chat it copies. The choice and the rules live with the chat on the server,
 never in your files, so the code that runs in the Sandbox cannot change them.
 **Rules and requests** under the row lists the hosts this chat allowed or
@@ -215,15 +215,17 @@ administrator's extra registries (`chats_egress_extra_registries`) and
 always-allowed hosts (`chats_egress_allowed_hosts`), as written. A leading
 `*.` matches every descendant of a domain, and a bare `*` means every public
 destination on the allowed ports; both stay inside the limit and never reach
-private or metadata addresses. They are reachable whenever the network of the
-chat is on (Custom or All public sites), without a card; with the network off
-they wait until you turn it on. An administrator sees an **Edit domains** link
+private or metadata addresses. They are reachable without a card in every
+chat, also when the chat has no choice of its own (a new chat, an agent run); they stop only when you switch
+the network of the chat to Off or the limit is off. An administrator sees an **Edit domains** link
 that opens the network section of the Sandbox settings; anyone else is told
 that an administrator manages the list.
 
 The model knows that `curl`, `pip`, `npm` and `git` work in the Sandbox within this setting. It prefers `web_fetch` and `web_search` to read or search web pages when the chat has them, and uses `curl` for APIs, downloads and installs.
 
-When a command asks for a host the chat does not allow but the limit would,
+Unless you have chosen Off for the chat, an Off default still permits
+per-host approvals within the administrator’s limit. When a command asks for a
+host the chat does not allow but the limit would,
 the chat shows a card: *A command in this chat wants to reach* `host:port`,
 with **Allow once** (for the rest of that command), **Allow for this chat**
 and **Deny**. The command waits up to 60 seconds for your answer and goes on
@@ -285,6 +287,10 @@ cannot be picked.
 The model has one tool for this in the **Run commands** group, `sandbox_profile`:
 the action `list` gives the profiles, their programs and whether you may use
 each one, and the action `use` switches. It follows the rules of the row.
+Profiles that an administrator added with their own images are listed after the
+shipped ones and follow the same rules (see [Custom profiles]({{% relref
+"/addons/catalogue/work/sandbox-settings#custom-profiles" %}})).
+
 A saved agent has a `sandbox_profile` field, for its unattended runs and as the
 starting profile of its chats.
 

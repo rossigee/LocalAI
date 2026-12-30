@@ -11,12 +11,6 @@ upstream:
 
 overlay: develop-ci
 
-# Overlay files whose fork change upstream now carries. The rebuild keeps
-# upstream's copy of them: develop-ci is never rewritten, so its history still
-# holds the change.
-overlay_landed:
-  - .github/workflows/secscan.yaml  # SARIF upload permission
-
 # Each entry: name = local branch to merge (or origin/<name> if no local branch).
 # The -r2 branches are one stack: each contains the ones listed above it.
 # Rebase them together (git rebase --update-refs from the last one).

@@ -8,6 +8,7 @@ import { filterLocalModels, sortLocalModels } from '../../utils/localHost'
 import ConfirmDialog from '../ConfirmDialog'
 import LoadingSpinner from '../LoadingSpinner'
 import LocalModelTable from './LocalModelTable'
+import { modelLogsPath } from '../../utils/entityLinks'
 import Icon from '../Icon'
 
 // Running models on this machine: search, sort, logs and stop. Takes the
@@ -17,7 +18,7 @@ import Icon from '../Icon'
 //
 // `limit` turns it into a preview (the Status page): the heaviest models
 // first, no search, and a link to the full view.
-export default function LocalRunningModels({ machine, addToast, limit, moreHref }) {
+export default function LocalRunningModels({ machine, addToast, limit, moreHref, untimed = false }) {
   const { t } = useTranslation('operate')
   const navigate = useNavigate()
   const { rows, state, error, refresh } = machine
@@ -108,10 +109,11 @@ export default function LocalRunningModels({ machine, addToast, limit, moreHref 
           )}
           <LocalModelTable
             models={visible}
+            untimed={untimed}
             sort={sort}
             onSortChange={setSort}
             stoppingName={stoppingName}
-            onViewLogs={model => navigate(`/app/backend-logs/${encodeURIComponent(model.model_name)}`)}
+            onViewLogs={model => navigate(modelLogsPath(model.model_name))}
             onStop={promptStop}
           />
           {moreHref && (

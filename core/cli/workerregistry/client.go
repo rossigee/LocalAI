@@ -6,6 +6,7 @@ package workerregistry
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -37,8 +38,8 @@ type RegistrationClient struct {
 	JoinToken string
 	// Credential keeps the own credential of the node between runs, so that a
 	// restart needs no join token. Nil keeps it in memory only.
-	Credential CredentialStore
-	HTTPTimeout       time.Duration // used for registration calls; defaults to 10s
+	Credential  CredentialStore
+	HTTPTimeout time.Duration // used for registration calls; defaults to 10s
 	// HTTPClient, when set, carries every call instead of a client built from
 	// HTTPTimeout: a worker that joined over P2P reaches the frontend through
 	// the P2P layer, whatever host FrontendURL names.
@@ -50,6 +51,9 @@ type RegistrationClient struct {
 	credLoaded  bool
 	nodeToken   string
 	workerToken string
+	// workerTokenHeld is set while the frontend holds the data plane token
+	// back, which it does for a node that waits for approval.
+	workerTokenHeld bool
 }
 
 // CredentialStore keeps the own credential of a node.
@@ -88,10 +92,64 @@ func (c *RegistrationClient) WorkerToken() string {
 	return c.workerToken
 }
 
+// WorkerTokenHeld reports that the last registration was told that the
+// frontend holds the data plane token until the node is approved.
+func (c *RegistrationClient) WorkerTokenHeld() bool {
+	c.credMu.Lock()
+	defer c.credMu.Unlock()
+	return c.workerTokenHeld
+}
+
+// WorkerTokenWait sets how often AwaitWorkerToken registers again. The zero
+// value registers after 2 seconds, then doubles the wait up to 15 seconds.
+type WorkerTokenWait struct {
+	First time.Duration
+	Max   time.Duration
+}
+
+// AwaitWorkerToken returns the token of the data plane of the worker: the one
+// that the frontend gave, else derived, the one that the worker derives from
+// its registration token.
+//
+// While the frontend holds the token, because the node waits for approval, it
+// registers again with register until the frontend gives it, and it returns
+// the error of ctx when the worker is told to stop first. It never returns
+// derived in that case: the frontend said that its token comes, and the
+// frontends will present that one. The caller must start no server, and no
+// backend, before it returns.
+func (c *RegistrationClient) AwaitWorkerToken(ctx context.Context, register RegisterFunc, derived string, wait WorkerTokenWait) (string, error) {
+	backoff := cmp.Or(wait.First, 2*time.Second)
+	limit := cmp.Or(wait.Max, 15*time.Second)
+	said := false
+	for {
+		if !c.WorkerTokenHeld() {
+			return cmp.Or(c.WorkerToken(), derived), nil
+		}
+		if !said {
+			said = true
+			xlog.Info("This node waits for approval: an admin approves it on the Nodes page of the frontend. The worker starts when it is approved")
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, limit)
+		if _, err := register(ctx); err != nil {
+			xlog.Warn("Registration failed while the node waits for approval, retrying", "next_retry", backoff, "error", err)
+		}
+	}
+}
+
 func (c *RegistrationClient) adopt(res *RegisterResponse) {
 	c.credMu.Lock()
 	defer c.credMu.Unlock()
-	if res.WorkerToken != "" {
+	// The value of a held answer is not the token: a frontend sends it for
+	// workers that do not know worker_token_held.
+	c.workerTokenHeld = res.WorkerTokenHeld
+	if res.WorkerTokenHeld {
+		c.workerToken = ""
+	} else if res.WorkerToken != "" {
 		c.workerToken = res.WorkerToken
 	}
 	if res.NodeToken == "" {
@@ -172,6 +230,10 @@ type RegisterResponse struct {
 	// WorkerToken is the bearer token between the frontends and this worker for
 	// the data plane. Empty when the deployment has none.
 	WorkerToken string `json:"worker_token,omitempty"`
+	// WorkerTokenHeld says that WorkerToken is not the token: the node waits
+	// for approval, and the frontend gives the token to a registration after
+	// it. See RegistrationClient.AwaitWorkerToken.
+	WorkerTokenHeld bool `json:"worker_token_held,omitempty"`
 	// TunnelToken is the own credential of the node for the tunnel. It is sent
 	// once, and only to a registration that asks for the tunnel.
 	TunnelToken string `json:"tunnel_token,omitempty"`
@@ -219,7 +281,7 @@ func (c *RegistrationClient) RegisterFull(ctx context.Context, body map[string]a
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("registration failed with status %d", resp.StatusCode)
+		return nil, newRegistrationRefused(resp)
 	}
 
 	var result RegisterResponse
@@ -328,10 +390,26 @@ func (c *RegistrationClient) HeartbeatLoop(ctx context.Context, nodeID string, i
 
 // Drain sets the node to draining status via POST /api/node/:id/drain.
 func (c *RegistrationClient) Drain(ctx context.Context, nodeID string) error {
-	url := c.baseURL() + "/api/node/" + nodeID + "/drain"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+	return c.postDrain(ctx, nodeID, nil)
+}
+
+// postDrain sends POST /api/node/:id/drain, with body as JSON when it is not
+// nil.
+func (c *RegistrationClient) postDrain(ctx context.Context, nodeID string, body any) error {
+	var payload io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("encoding drain request: %w", err)
+		}
+		payload = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL()+"/api/node/"+nodeID+"/drain", payload)
 	if err != nil {
 		return fmt.Errorf("creating drain request: %w", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	c.setAuth(req)
 
@@ -339,7 +417,7 @@ func (c *RegistrationClient) Drain(ctx context.Context, nodeID string) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("drain failed with status %d", resp.StatusCode)
 	}
@@ -418,20 +496,51 @@ func (c *RegistrationClient) Deregister(ctx context.Context, nodeID string) erro
 	return nil
 }
 
-// GracefulDeregister performs drain -> wait -> deregister in sequence.
-// This is the standard shutdown sequence for backend workers.
+// Defaults of the graceful shutdown of a worker.
+const (
+	// DefaultShutdownRequestWait is how long a worker that shuts down waits
+	// for the requests in flight on its replicas.
+	DefaultShutdownRequestWait = 30 * time.Second
+	// DefaultShutdownTimeout bounds drain, wait and deregistration together.
+	DefaultShutdownTimeout = 60 * time.Second
+)
+
+// ShutdownOptions controls GracefulShutdown.
+type ShutdownOptions struct {
+	// LoadsEnded tells the frontend that the worker stopped every load it
+	// ran and their processes exited, so it releases their jobs at once.
+	LoadsEnded bool
+	// RequestWait bounds the wait for the requests in flight. Zero means
+	// DefaultShutdownRequestWait.
+	RequestWait time.Duration
+	// Timeout bounds the whole sequence. Zero means DefaultShutdownTimeout.
+	Timeout time.Duration
+}
+
+// GracefulDeregister performs drain -> wait -> deregister in sequence with
+// the default windows. This is the standard shutdown sequence for workers.
 func (c *RegistrationClient) GracefulDeregister(nodeID string) {
+	c.GracefulShutdown(nodeID, ShutdownOptions{})
+}
+
+// GracefulShutdown drains the node, waits for the requests in flight on its
+// replicas (up to RequestWait), and deregisters it. The drain keeps the
+// replicas routable while the frontend places replacements; the
+// deregistration removes them.
+func (c *RegistrationClient) GracefulShutdown(nodeID string, opts ShutdownOptions) {
 	if c.FrontendURL == "" || nodeID == "" {
 		return
 	}
+	wait := cmp.Or(opts.RequestWait, DefaultShutdownRequestWait)
+	total := cmp.Or(opts.Timeout, DefaultShutdownTimeout)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), total)
 	defer cancel()
 
-	if err := c.Drain(ctx, nodeID); err != nil {
+	if err := c.drainForShutdown(ctx, nodeID, opts.LoadsEnded); err != nil {
 		xlog.Warn("Failed to set drain status", "error", err)
 	} else {
-		c.WaitForDrain(ctx, nodeID, 30*time.Second)
+		c.WaitForDrain(ctx, nodeID, wait)
 	}
 
 	if err := c.Deregister(ctx, nodeID); err != nil {
@@ -439,6 +548,40 @@ func (c *RegistrationClient) GracefulDeregister(nodeID string) {
 	} else {
 		xlog.Info("Deregistered from frontend")
 	}
+}
+
+// drainForShutdown drains the node and says that the worker shuts down.
+func (c *RegistrationClient) drainForShutdown(ctx context.Context, nodeID string, loadsEnded bool) error {
+	return c.postDrain(ctx, nodeID, map[string]bool{"shutdown": true, "loads_ended": loadsEnded})
+}
+
+// StagedModels asks the frontend about the models staged to this node
+// (POST /api/node/{id}/staged-models). An error means no answer, and the
+// storage reclaim of the node then deletes nothing.
+func (c *RegistrationClient) StagedModels(ctx context.Context, nodeID string, q workerctl.StagedModelsQuery) (*workerctl.StagedModelsAnswer, error) {
+	body, err := json.Marshal(q)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL()+"/api/node/"+nodeID+"/staged-models", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("creating staged models query: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	c.setAuth(req)
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("staged models query refused with status %d", resp.StatusCode)
+	}
+	var out workerctl.StagedModelsAnswer
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("reading the staged models answer: %w", err)
+	}
+	return &out, nil
 }
 
 // SplitSync sends the split report of a node and returns the model-split

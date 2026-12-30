@@ -14,8 +14,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
+	"github.com/mudler/LocalAI/core/services/buildtrace"
 	"github.com/mudler/LocalAI/core/services/studio/workspace/workfiles"
 )
 
@@ -118,8 +120,10 @@ const (
 	maxNoteLen = 400
 	// maxPromptLen is how much of a Prompt the model gets. The full admin
 	// prompt of an assistant that has no compact one carries every recipe
-	// inline and is over 32 KiB, so the limit leaves room above it.
-	maxPromptLen = 48 << 10
+	// inline and is over 32 KiB, so the limit leaves room above it. It was
+	// 48 KiB until the recipe install_image_lora took the inline prompt to
+	// about 50 KiB with the lines every chat adds.
+	maxPromptLen = 56 << 10
 	// noteChatToolsFailed is the note when the product's hook failed.
 	noteChatToolsFailed = "connector tools are unavailable this turn."
 )
@@ -300,14 +304,27 @@ func (c *Chat) applyChatTools(ctx context.Context, message string) (note string,
 	c.accMu.RLock()
 	x := c.acc
 	c.accMu.RUnlock()
-	tt, err := callChatTools(context.WithValue(ctx, turnMessageKey{}, message), f, x, c.m.log)
+	began := time.Now()
+	traced, trace := buildtrace.With(context.WithValue(ctx, turnMessageKey{}, message))
+	tt, err := callChatTools(traced, f, x, c.m.log)
+	c.logSlow("session: built the tools of a turn", began, trace)
 	if ctx.Err() != nil {
 		// The turn was stopped while the hook ran. Its result is partial: keep
 		// the state of the last turn, so that the next turn does not see a change.
 		return "", false, nil
 	}
 	note = oneLine(tt.Note)
+	var tools []Tool
 	if err == nil {
+		tools = acceptHostTools(tt.Tools, c.m.log, c.id, c.m.o.Sandbox != nil)
+		if check := c.m.o.CheckTools; check != nil {
+			c.mu.Lock()
+			model, size := c.rec.Model, c.rec.Settings.ContextSize
+			c.mu.Unlock()
+			if err := check(model, size, tools); err != nil {
+				return "", false, err
+			}
+		}
 		c.hostMu.Lock()
 		c.turnBlock = capContext(tt.Context)
 		if tt.Files != c.filesSeen {
@@ -320,7 +337,6 @@ func (c *Chat) applyChatTools(ctx context.Context, message string) (note string,
 		}
 		c.hostMu.Unlock()
 	}
-	var tools []Tool
 	prompt := ""
 	if err != nil {
 		if mandatoryChatToolsError(err) {
@@ -329,7 +345,6 @@ func (c *Chat) applyChatTools(ctx context.Context, message string) (note string,
 		c.m.log.Warn("session: ChatTools failed; the turn runs with the sandbox tools", "chat", c.id, "error", err)
 		note = noteChatToolsFailed
 	} else {
-		tools = acceptHostTools(tt.Tools, c.m.log, c.id, c.m.o.Sandbox != nil)
 		var workNote string
 		prompt, workNote = c.turnPrompt(ctx, tt, true)
 		if workNote != "" {

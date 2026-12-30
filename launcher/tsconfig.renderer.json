@@ -6,6 +6,7 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "strict": true,
+    "resolveJsonModule": true,
     "allowJs": true,
     "checkJs": false,
     "noEmit": true,
@@ -13,5 +14,5 @@
     "resolveJsonModule": true,
     "types": ["vite/client"]
   },
-  "include": ["src/renderer/**/*", "src/shared/**/*.ts"]
+  "include": ["src/renderer/**/*", "src/core/**/*.ts", "src/shared/**/*.ts"]
 }

@@ -245,6 +245,8 @@ var _ = Describe("triggers proposed from a connector chat", func() {
 			Expect(p.Route.Code).To(MatchRegexp(`^[A-Z2-9]{4}$`))
 			Expect(p.Route.Expires.Sub(p.Route.ProposedAt)).To(Equal(24 * time.Hour))
 			Expect(p.AgentID).To(Equal(r.agent.ID))
+			Expect(p.ByOther).To(BeTrue(), "its runs are for the sender who asked")
+			Expect(p.ByName).To(Equal("Cy"))
 			texts := fake.texts(chatID, thread)
 			Expect(texts[0]).To(ContainSubstring("Proposal " + p.Route.Code))
 			Expect(texts[0]).To(ContainSubstring(`confirm ` + p.Route.Code))
@@ -254,6 +256,18 @@ var _ = Describe("triggers proposed from a connector chat", func() {
 			Expect(res).To(HaveLen(1))
 			Expect(res[0].Out).To(ContainSubstring("not active"))
 			Expect(res[0].Out).NotTo(ContainSubstring(p.Route.Code), "the model does not repeat the code")
+		})
+
+		It("is refused for an event trigger, with a message that sends the person to Studio", func() {
+			setup()
+			gate.set(studio.CapTriggersPropose, true)
+			args = `{"name":"Hook","prompt":"RUN p","kind":"event","source":"github"}`
+			say("propose")
+			answered(1)
+			res := r.h.ResultsFor("propose_trigger")
+			Expect(res).To(HaveLen(1))
+			Expect(res[0].Err).To(MatchError(ContainSubstring("create the event trigger in Studio")))
+			Expect(proposals()).To(BeEmpty())
 		})
 
 		It("defaults to the Inbox", func() {
@@ -635,6 +649,45 @@ var _ = Describe("triggers proposed from a connector chat", func() {
 			got := fake.texts("Q", "")
 			Expect(got[20:]).To(Equal([]string{"mU", "mV", "mW", "mX", "mY"}))
 			Expect(r.conns.Queued(b.ID)).To(Equal(0))
+		})
+
+		It("calls Delivered for a message sent at once and for one that waited, never for one that was dropped", func() {
+			setup()
+			var mu sync.Mutex
+			var ids []string
+			var done, failed int
+			post := func(text string) {
+				_, err := r.conns.Post(ctx, studio.Post{Binding: b.ID, Chat: "Q", Text: text,
+					Delivered: func(id string) { mu.Lock(); ids = append(ids, id); mu.Unlock() },
+					OnFail:    func(error) { mu.Lock(); failed++; mu.Unlock() },
+					Done:      func() { mu.Lock(); done++; mu.Unlock() }})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			count := func() int { mu.Lock(); defer mu.Unlock(); return len(ids) }
+			for i := 0; i < 21; i++ {
+				post("m")
+			}
+			Expect(count()).To(Equal(20), "the 21st message waits for the limit")
+			Expect(r.conns.Queued(b.ID)).To(Equal(1))
+			r.sh.clock.Advance(61 * time.Second)
+			waitFor("the queued message", func() bool { return count() == 21 })
+			mu.Lock()
+			Expect(ids).To(HaveEach("out"), "the ID of the platform is passed on")
+			Expect(failed).To(BeZero())
+			mu.Unlock()
+
+			// A binding that is off drops the message: Done fires, Delivered does not.
+			_, err := r.conns.SetConnectorEnabled(ctx, alice, b.ID, false)
+			Expect(err).NotTo(HaveOccurred())
+			mu.Lock()
+			before := done
+			mu.Unlock()
+			_, err = r.conns.Post(ctx, studio.Post{Binding: b.ID, Chat: "Q", Text: "x",
+				Delivered: func(string) { Fail("Delivered ran for a dropped message") }, Done: func() { mu.Lock(); done++; mu.Unlock() }})
+			Expect(err).To(MatchError(studio.ErrBindingOff))
+			mu.Lock()
+			Expect(done).To(Equal(before + 1))
+			mu.Unlock()
 		})
 
 		It("refuses a binding that is off", func() {

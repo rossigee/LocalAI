@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mudler/LocalAI/core/config"
@@ -13,6 +15,7 @@ import (
 	"github.com/mudler/LocalAI/pkg/oci/cosignverify"
 	"github.com/mudler/LocalAI/pkg/oci/ociindex"
 	"github.com/mudler/xlog"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -59,6 +62,24 @@ func (e *galleryVerificationError) Unwrap() error { return e.err }
 //
 // A var so specs can drive expiry without sleeping.
 var ociGalleryCacheTTL = time.Hour
+
+// ociGalleryLocks holds one *sync.Mutex for each OCI gallery URL.
+var ociGalleryLocks sync.Map
+
+// lockOCIGallery keeps one load at a time for a gallery that is an OCI
+// artifact. A fetch replaces the unpacked copy by removing it and renaming the
+// new one into place, and relative entry urls are resolved against that copy
+// after the fetch returns. A load that runs beside another one could find the
+// copy gone and drop those entries, with no source failure to say so.
+func lockOCIGallery(g config.Gallery) (unlock func()) {
+	if !slices.ContainsFunc(galleryCandidates(g), looksLikeOCIGallery) {
+		return func() {}
+	}
+	v, _ := ociGalleryLocks.LoadOrStore(g.URL, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
 
 // verifyGalleryArtifact checks the publisher signature over a digest-pinned
 // artifact reference.
@@ -179,4 +200,34 @@ func galleryArtifactPolicy(g config.Gallery) *config.GalleryVerification {
 		return g.ArtifactVerification
 	}
 	return g.Verification
+}
+
+// CountSignedIndex reads a freshly verified gallery for setup readiness. A name
+// alone is not a backend or a model that the gallery could offer.
+func CountSignedIndex(kind string, body []byte) int {
+	switch kind {
+	case "backend":
+		var rows []GalleryBackend
+		if yaml.Unmarshal(body, &rows) != nil {
+			return 0
+		}
+		for _, r := range rows {
+			if r.Name == "" || (r.URI == "" && len(r.CapabilitiesMap) == 0 && r.Alias == "") {
+				return 0
+			}
+		}
+		return len(rows)
+	case "model":
+		var rows []GalleryModel
+		if yaml.Unmarshal(body, &rows) != nil {
+			return 0
+		}
+		for _, r := range rows {
+			if r.Name == "" || (r.URL == "" && len(r.ConfigFile) == 0 && !r.installsSomething(GalleryModel{}) && len(r.Variants) == 0) {
+				return 0
+			}
+		}
+		return len(rows)
+	}
+	return 0
 }

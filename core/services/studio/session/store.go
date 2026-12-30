@@ -10,6 +10,9 @@ import (
 	"github.com/mudler/LocalAI/core/services/studio/sandbox"
 )
 
+// OutputPageBytes is the byte budget of a read_file page from a chat output.
+const OutputPageBytes = 1536
+
 // Store keeps chat records and transcripts. A chat belongs to one principal.
 // sessiontest.RunStoreSuite checks every implementation.
 type Store interface {
@@ -71,6 +74,9 @@ type ChatRecord struct {
 	// chat that started a sub-agent run. Neither changes after CreateChat.
 	Kind     string
 	ParentID string
+	// ParentTurn is the turn of the parent that started the sub-agent run; 0
+	// when it is not known. It does not change after CreateChat either.
+	ParentTurn int `json:",omitempty"`
 	// Model is the model the chat talks to. It does not change after CreateChat.
 	Model string
 	// Status is the last turn outcome ("", "done", "stopped", "failed",
@@ -90,6 +96,10 @@ type ChatRecord struct {
 	// name of a server of the model, or "connector:<id>" for a connector of the
 	// user. It is kept the way AddonsOff is.
 	McpOff []string
+	// PluginsOff holds the install IDs of the plugins this chat has switched
+	// off. A chat keeps what is off, so a plugin enabled later is on in it.
+	// It is kept the way AddonsOff is.
+	PluginsOff []string
 	// BuiltinsOff holds the groups of built-in tools this chat has switched
 	// off, such as "web". It is kept the way AddonsOff is.
 	BuiltinsOff []string
@@ -138,6 +148,9 @@ type ChatRecord struct {
 	// parent may use then, so the list survives a restart and works on
 	// every frontend. It is empty for any other chat.
 	AllowedTools []string
+	// SetBy says who set up a sub-agent of a messaging chat. It is set by
+	// CreateChat, does not change, and is nil for any other chat.
+	SetBy *SetBy
 	// Settings are the per-chat model settings. SetChatMeta sets them;
 	// UpdateChat leaves them alone, like the switches above.
 	Settings ChatSettings
@@ -236,6 +249,15 @@ const (
 	// tool that acts at once and cannot create triggers: its first message was
 	// written by a page, not typed by the person.
 	OriginPage = "page"
+	// OriginWorkflow marks the chat of an agent step of a workflow run;
+	// OriginID is "<run>/<step>/<item>". Like a trigger run it is unattended:
+	// it acts only within the grants of the workflow and of the agent.
+	OriginWorkflow = "workflow"
+	// OriginAddon marks the chat of a run of a saved agent that an add-on
+	// started for the person who delegated the agent to it (agent.run);
+	// OriginID is the delegation. Its first message is data from the
+	// add-on, and it gets only the tools the person allowed for such runs.
+	OriginAddon = "addon"
 )
 
 // Chat kinds.
@@ -283,11 +305,18 @@ type Entry struct {
 	// the person asked for with a slash command. The interface shows it as a
 	// chip; the instructions it gave the model are not stored.
 	Invoked *Invocation `json:",omitempty"`
+	// WebOnly marks the lines of a turn of a messaging chat that answers on
+	// the web page alone (see Destination.WebOnly). The messaging app never
+	// gets their text, and a turn that does that work again, such as a
+	// resume, stays on the web page too.
+	WebOnly bool `json:",omitempty"`
 	// Sender says who wrote a user message that a messaging connection
 	// delivered. It is nil for every other line and for lines stored before
 	// it existed. It is for display: the model never reads it.
 	Sender *Sender `json:",omitempty"`
-	At     time.Time
+	// Addon is set on a RoleAddon entry.
+	Addon *AddonMessage `json:",omitempty"`
+	At    time.Time
 }
 
 // Sender is the person behind a user message that came from a messaging
@@ -301,6 +330,42 @@ type Sender struct {
 	Username string `json:"username,omitempty"`
 	// Standing is one of the Standing* constants.
 	Standing string `json:"standing,omitempty"`
+	// To is where the answer to the message goes. It stays with a message that
+	// waits, so that no turn carries messages of two destinations. It is not
+	// part of the transcript (see Shown).
+	To *Destination `json:"to,omitempty"`
+}
+
+// Destination is where a turn's answer goes: a place in a messaging app, or
+// the web page alone.
+type Destination struct {
+	// WebOnly says that nothing of the turn goes to the messaging app, neither
+	// the answer nor a preview or a file of it: the turn does work that the
+	// owner typed at the web UI. Chat and Thread are then empty.
+	WebOnly bool   `json:"web_only,omitempty"`
+	Chat    string `json:"chat"`
+	Thread  string `json:"thread,omitempty"`
+	Direct  bool   `json:"direct,omitempty"`
+	// Sender is who asked, for the language of the host's sentences.
+	Sender string `json:"sender,omitempty"`
+}
+
+// SamePlace reports whether a and b are the same chat and thread.
+func (d Destination) SamePlace(o Destination) bool {
+	return d.WebOnly == o.WebOnly && d.Chat == o.Chat && d.Thread == o.Thread
+}
+
+// IsWebOnly reports whether d keeps a turn on the web page. A nil d does not.
+func (d *Destination) IsWebOnly() bool { return d != nil && d.WebOnly }
+
+// Shown is the sender as a transcript keeps it.
+func (s *Sender) Shown() *Sender {
+	if s == nil || s.To == nil {
+		return s
+	}
+	out := *s
+	out.To = nil
+	return &out
 }
 
 // How the host saw the sender of a connector message. The values are stable:
@@ -326,13 +391,27 @@ type LoopMark struct {
 	Run int    `json:"run"`
 	// SelfPaced is true when the model decides when the loop runs again.
 	SelfPaced bool `json:"self_paced,omitempty"`
+	// Wait is set on the message that ends a wait. A line stored before it
+	// existed has none. It is for display: the model never reads it.
+	Wait *WaitMark `json:"wait,omitempty"`
+}
+
+// WaitMark says how the wait ended that sent a user message.
+type WaitMark struct {
+	// End is how it ended: one of the End constants of package loops.
+	End string `json:"end"`
+	// Checks is how many checks the wait made.
+	Checks int `json:"checks"`
+	// Reason is the line the model gave for the wait.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Invocation is the command a user message carried.
 type Invocation struct {
-	// Kind is InvokeSkill or InvokeAgent.
+	// Kind is InvokeSkill, InvokeCommand or InvokeAgent.
 	Kind string `json:"kind"`
-	// Name is the skill's name, or the saved agent's name.
+	// Name is the skill's name, the plugin command's name
+	// ("<plugin>:<command>"), or the saved agent's name.
 	Name string `json:"name"`
 	// ID is the saved agent's id; empty for a skill.
 	ID string `json:"id,omitempty"`
@@ -341,7 +420,9 @@ type Invocation struct {
 // Invocation kinds.
 const (
 	InvokeSkill = "skill"
-	InvokeAgent = "agent"
+	// InvokeCommand is a command of a plugin.
+	InvokeCommand = "command"
+	InvokeAgent   = "agent"
 )
 
 // Entry roles.
@@ -408,10 +489,14 @@ const (
 	// The life of a write of an add-on that waits for a paired sender to
 	// confirm it in the chat.
 	HostNoteHoldWaiting   = "hold_waiting"
+	NoteHeldOutput        = "confirmed_addon_output"
 	HostNoteHoldConfirmed = "hold_confirmed"
 	HostNoteHoldCancelled = "hold_cancelled"
 	HostNoteHoldExpired   = "hold_expired"
 	HostNoteHoldFailed    = "hold_failed"
+	// HostNoteHandover is the end of a handover job, written in the chat that
+	// started it.
+	HostNoteHandover = "handover"
 )
 
 // MaxReasoningBytes is the size limit of a stored reasoning entry, including

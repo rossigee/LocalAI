@@ -103,7 +103,9 @@
       "model-split": "model-split"
     },
     "reason": "Needs attention for",
-    "anyReason": "Any reason"
+    "anyReason": "Any reason",
+    "more": "More actions",
+    "join": "Join another instance"
   },
   "pill": {
     "frontends_one": "{{count}} frontend",
@@ -116,6 +118,9 @@
     "models": "Models loaded",
     "onWorkers_one": "on {{count}} worker",
     "onWorkers_other": "on {{count}} workers",
+    "machinesOnline": "Machines online",
+    "onMachines_one": "on {{count}} machine",
+    "onMachines_other": "on {{count}} machines",
     "inFlight": "In flight",
     "requests_one": "request",
     "requests_other": "requests",
@@ -126,14 +131,11 @@
   },
   "roster": {
     "worker": "Worker",
-    "state": "State",
-    "connections": "Connections",
-    "load": "Load",
-    "seen": "Seen",
     "splitMark": "Model-split",
     "splitGroup": "Model-split workers",
-    "attachedTo": "attached to {{node}}",
-    "lends": "lends {{memory}}"
+    "status": "Status",
+    "throughput": "Throughput · 1 h",
+    "lendsTo": "lends memory to"
   },
   "conn": {
     "label": "Connections",
@@ -165,8 +167,6 @@
     "limitedHint": "The relay limits the data or the time of this connection. Model files do not go through it."
   },
   "inspector": {
-    "kicker": "Worker",
-    "splitKicker": "Model-split worker",
     "connections": "Connections",
     "noConnections": "This worker has not reported a connection yet.",
     "weight": "Weight {{weight}}",
@@ -318,6 +318,245 @@
       "stuckInvite": "Nothing yet? Check that the machine runs the command with the invite link, and that the link has not expired.",
       "another": "Add another worker",
       "done": "Done"
+    },
+    "pool": {
+      "supporting": "Add a machine that runs models for this instance.",
+      "attach": "This worker connects to this instance over one WebSocket and needs no open port.",
+      "loopback": "This command reaches this instance at {{url}}, so it works on this machine only. For another machine, replace that address with one the machine can reach, or set the external base URL of this server."
+    },
+    "refused": {
+      "title": "The server refused this request from your browser.",
+      "onHost": "Run this on the machine that runs LocalAI:"
     }
+  },
+  "live": {
+    "total": "Total output",
+    "perStream": "Per stream",
+    "generating": "Generating now",
+    "streams": "Streams",
+    "prefill": "Prefill",
+    "window": "Last 10 s",
+    "age": "{{n}} s ago",
+    "minute": "Last minute",
+    "unavailable": "Live rate unavailable",
+    "waiting": "Waiting for output",
+    "completed": "Completed requests",
+    "history": "Output while generating",
+    "partial": "Partial · {{reporting}}/{{total}}",
+    "help": "How to read these rates",
+    "explanation": "Total output includes idle seconds. For the per-stream rate, divide the output by the total time all streams spent generating. Prefill measures prompt processing for requests that finished in the last 10 seconds. Gaps mean missing data. Use the arrow keys to inspect each second."
+  },
+  "telemetry": {
+    "label": "Live readings",
+    "throughput": "Throughput",
+    "power": "GPU power",
+    "ownReading": "Worker's own reading",
+    "ownReadingHost": "This machine's own reading",
+    "wattsPerTps": "{{value}} W per tok/s",
+    "lastHourTps": "Generated tokens per second",
+    "generatedWindow": "generated, last 10 s",
+    "perRequest": "{{value}} tok/s per request",
+    "hot": "Hot",
+    "nearlyFull": "Nearly full",
+    "lastHourTpsOf": "Generated tokens per second of {{name}}, last hour",
+    "fromMachines": "from {{reporting}} of {{total}} machines",
+    "median": "median, last 5 min",
+    "p95": "p95 {{value}} s · last 5 min"
+  },
+  "age": {
+    "underMinute": "<1 min ago",
+    "minutes": "{{n}} min ago",
+    "hours": "{{n}} h ago",
+    "now": "now"
+  },
+  "reading": {
+    "offline": "offline",
+    "quiet": "none in 1 h",
+    "unreported": "not reported",
+    "idle": "idle, last measured {{age}}",
+    "idleWord": "idle",
+    "noneInFive": "none in 5 min",
+    "noneNow": "nothing generating",
+    "working": "working",
+    "rateWhenDone": "rate when it ends",
+    "used": "used {{age}}"
+  },
+  "status": {
+    "seen": "seen {{age}}",
+    "pending": "Pending",
+    "needsApproval": "needs approval",
+    "replicasLeft_one": "{{count}} replica left",
+    "replicasLeft_other": "{{count}} replicas left",
+    "degraded": "Degraded",
+    "retrying": "{{connection}} retrying",
+    "down": "{{connection}} down",
+    "split": {
+      "online": "Healthy",
+      "offline": "Offline",
+      "slow": "Slow",
+      "notUsed": "Not used",
+      "refused": "Refused",
+      "throughRelay": "through a relay",
+      "publicRelay": "public relay",
+      "nodeOffline": "node offline"
+    }
+  },
+  "hardware": {
+    "vram": "{{vendor}} · {{size}} VRAM",
+    "ram": "{{vendor}} · {{size}} RAM",
+    "cores_one": "{{count}} core",
+    "cores_other": "{{count}} cores"
+  },
+  "tag": {
+    "keeps": "keeps",
+    "unloads": "unloads",
+    "split": "split"
+  },
+  "chart": {
+    "hourAgo": "60 min ago",
+    "noReading": "no reading",
+    "alt": "{{name}}, last hour, from {{min}} to {{max}}",
+    "altEmpty": "{{name}}, no readings in the last hour",
+    "vram": "VRAM",
+    "ram": "RAM",
+    "ago": {
+      "6h": "6 h ago",
+      "24h": "24 h ago",
+      "7d": "7 days ago"
+    },
+    "altIn": "{{name}}, {{window}}, from {{min}} to {{max}}",
+    "altEmptyIn": "{{name}}, {{window}}, no readings"
+  },
+  "figure": {
+    "firstToken": "First token",
+    "prompt": "Prompt",
+    "energy": "Energy per 1k tokens",
+    "of": "of {{total}}",
+    "loaded": "Loaded models"
+  },
+  "window": {
+    "label": "Time window",
+    "hourOnly": "This server keeps the last hour only.",
+    "6h": "last 6 hours",
+    "24h": "last 24 hours",
+    "7d": "last 7 days",
+    "short": {
+      "1h": "1h",
+      "6h": "6h",
+      "24h": "24h",
+      "7d": "7d"
+    }
+  },
+  "stat": {
+    "average": "Average",
+    "peak": "Peak",
+    "beaten": "95% of requests above",
+    "tokens": "Tokens",
+    "firstToken": "First token, median",
+    "energy": "Energy"
+  },
+  "history": {
+    "tab": "History",
+    "now": "Now",
+    "tabs": "Views of this machine",
+    "range": "Days shown",
+    "days_one": "{{count}} day",
+    "days_other": "{{count}} days",
+    "week": "Last 7 days",
+    "tokens": "Tokens generated",
+    "speed": "Average speed while generating",
+    "firstToken": "First token, median",
+    "energy": "GPU energy",
+    "tokensPerDay": "Tokens per day",
+    "clusterTokens": "Cluster tokens per day",
+    "charts": "Daily history",
+    "day": "Day",
+    "table": "Show as a table",
+    "perWorker": "Per worker",
+    "removed": "removed",
+    "daysWithData_one": "{{count}} day with data",
+    "daysWithData_other": "{{count}} days with data",
+    "noData": "no data",
+    "partial": "part of the day",
+    "noPrevious": "Nothing to compare with in the 7 days before",
+    "change": "{{change}} on the 7 days before ({{before}})",
+    "coverage": "Days with data: {{last}} of the last 7, {{previous}} of the 7 before. Days are UTC days.",
+    "empty": "Nothing is recorded yet. Counting starts when this server first runs with history.",
+    "legend": "A lighter bar is a part of a day. A day without data has no bar.",
+    "loadFailed": "Could not load the history.",
+    "notStored": "This server keeps no history beyond the last hour.",
+    "alt": "{{name}}, one bar for each day, {{n}} of {{total}} days with data",
+    "altEmpty": "{{name}}, no data in this range",
+    "speedShort": "Average speed"
+  },
+  "shareLink": {
+    "title": "Share link",
+    "note": "Paste this link on the Join another instance page of the other LocalAI instance. It is good for 10 minutes and one machine.",
+    "address": "Address the other instance uses",
+    "loopback": "This address works only when both instances run on this machine. Give an address that the other machine can reach."
+  },
+  "join": {
+    "title": "Join another instance",
+    "supporting": "This instance lends the compute of its backends to another LocalAI instance. Its chats, agents, files and accounts stay here.",
+    "back": "Back to workers",
+    "loadFailed": "Could not read the join status.",
+    "failed": "The request failed.",
+    "link": {
+      "label": "Share link",
+      "hint": "Make the link on the other instance, on its Add worker page. The link is a secret: it is not saved."
+    },
+    "check": "Check link",
+    "offerTitle": "What this machine will offer",
+    "submit": "Join",
+    "joined": "Joining the other instance",
+    "saved": "Offer saved",
+    "left": "Left the other instance",
+    "host": {
+      "name": "Other instance",
+      "url": "Address",
+      "expires": "Link expires",
+      "loopback": "This link points to an address on the machine of the other instance. It works only when both instances run on the same machine."
+    },
+    "machine": {
+      "gpu": "GPU",
+      "vram": "GPU memory",
+      "ram": "Memory",
+      "unified": "Memory type",
+      "unifiedYes": "Shared by CPU and GPU",
+      "nodeName": "Name of this machine"
+    },
+    "offer": {
+      "enabled": "Offer this machine's backends",
+      "maxLoads": "Models of the other instance loaded at once",
+      "maxLoadsHint": "0 means no limit. Up to {{max}}.",
+      "memory": "Share of GPU memory the other instance may use (%)",
+      "memoryHint": "0 means no limit. Up to {{max}}."
+    },
+    "since": "Since",
+    "save": "Save",
+    "leave": "Leave",
+    "leaveTitle": "Leave the other instance?",
+    "leaveMessage": "This machine stops lending its backends. Models of the other instance that run here are unloaded. To join again, you need a new link.",
+    "state": {
+      "none": "Not joined",
+      "connecting": "Connecting",
+      "waiting_approval": "Waiting for approval",
+      "connected": "Connected",
+      "reconnecting": "Reconnecting",
+      "paused": "Paused",
+      "stopping": "Stopping",
+      "ended": "Ended",
+      "left": "Left"
+    },
+    "stateNote": {
+      "connecting": "Opening the connection.",
+      "waiting_approval": "An admin of the other instance must approve this machine.",
+      "reconnecting": "The connection dropped. Trying again.",
+      "stopping": "Closing the connection."
+    }
+  },
+  "controller": {
+    "link": "This controller",
+    "sub": "Memory, disk and CPU of the server that schedules the workers"
   }
 }

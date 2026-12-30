@@ -66,13 +66,8 @@ rm -f "$PRS_FILE"
 #    commits are not replayed one by one: develop-ci has merged pull requests,
 #    and a linear replay loses their conflict resolutions.
 OVERLAY_BASE=$(git merge-base "$OVERLAY" "$UP")
-set -- .
-for f in $(manifest_get "' '.join(d.get('overlay_landed') or [])"); do
-    echo "skip  $f (fork change already in upstream)"
-    set -- "$@" ":(exclude)$f"
-done
 echo "apply $OVERLAY ($(git rev-parse --short=9 "$OVERLAY"))"
-if ! git diff --binary "$OVERLAY_BASE" "$OVERLAY" -- "$@" | git apply --3way --index; then
+if ! git diff --binary "$OVERLAY_BASE" "$OVERLAY" | git apply --3way --index; then
     echo "CONFLICT applying $OVERLAY:" >&2
     git diff --name-only --diff-filter=U >&2
     exit 1

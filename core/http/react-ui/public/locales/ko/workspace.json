@@ -45,7 +45,8 @@
     },
     "ui": {
       "title": "모양",
-      "lede": "LocalAI가 표시되는 방식입니다. 변경 사항은 바로 반영되며, 저장하면 유지됩니다."
+      "lede": "LocalAI가 표시되는 방식입니다. 변경 사항은 바로 반영되며, 저장하면 유지됩니다.",
+      "browserLede": "이 브라우저에서 LocalAI가 보이는 모습입니다. 변경 사항은 바로 적용되고 여기에 저장됩니다."
     },
     "shortcuts": {
       "title": "단축 프롬프트",
@@ -75,7 +76,8 @@
         "list": "목록",
         "metric": "지표",
         "chats": "최근 채팅",
-        "page": "페이지"
+        "page": "페이지",
+        "addon": "애드온"
       },
       "left": "{{count}} 남음",
       "fromChats": "채팅에서",
@@ -197,6 +199,20 @@
         "nothingToRevert": "되돌릴 이전 버전이 없습니다.",
         "revertFailed": "되돌리지 못했습니다.",
         "removeFailed": "홈에서 페이지를 제거하지 못했습니다."
+      },
+      "addon": {
+        "from": "애드온에서",
+        "add": "추가",
+        "addNamed": "{{name}} 추가",
+        "loading": "위젯을 불러오는 중",
+        "failed": "이 위젯을 불러오지 못했습니다",
+        "retry": "다시 시도",
+        "off": "{{name}}이(가) 꺼져 있습니다.",
+        "stopped": "{{name}}이(가) 실행 중이 아닙니다.",
+        "removed": "{{name}}이(가) 설치되지 않았거나 사용할 수 없습니다.",
+        "denied": "애드온을 사용할 수 없습니다.",
+        "gone": "{{name}}은(는) 더 이상 이 위젯을 제공하지 않습니다.",
+        "remove": "위젯 제거"
       }
     },
     "fields": {
@@ -241,8 +257,25 @@
         }
       },
       "ui": {
-        "theme": {
+        "palette": {
           "label": "테마",
+          "help": "인터페이스의 색상입니다. 각 테마에는 어두운 모드와 밝은 모드가 있습니다.",
+          "options": {
+            "localai": "LocalAI",
+            "graphite": "그래파이트",
+            "paper": "종이",
+            "black": "블랙",
+            "high-contrast": "고대비",
+            "terminal": "터미널",
+            "dusk": "황혼",
+            "neon": "네온",
+            "nord": "Nord",
+            "dracula": "Dracula",
+            "solarized": "Solarized"
+          }
+        },
+        "theme": {
+          "label": "모드",
           "help": "시스템은 기기 설정을 따릅니다.",
           "options": {
             "dark": "다크",
@@ -274,6 +307,10 @@
           "label": "채팅 배경",
           "help": "채팅 뒤에 색, 그라데이션 또는 내 파일의 이미지를 표시합니다. 다른 페이지는 그대로입니다."
         },
+        "pageBackground": {
+          "label": "기타 페이지",
+          "help": "홈과 채팅을 제외한 모든 페이지에 적용됩니다."
+        },
         "look": {
           "label": "모양",
           "help": "글꼴, 모서리, 메시지, 코드를 정해진 목록에서 고릅니다."
@@ -296,7 +333,12 @@
     "details": "세부 정보",
     "bg": {
       "kind": "배경 종류",
+      "shape": "모양",
+      "linear": "선형",
+      "radial": "방사형",
+      "grain": "입자감 {{n}}%",
       "kinds": {
+        "theme": "테마",
         "none": "없음",
         "color": "색",
         "gradient": "그라데이션",
@@ -327,7 +369,84 @@
       "pickFailed": "폴더를 읽을 수 없습니다.",
       "pickEmpty": "이미지나 폴더가 없습니다.",
       "pickEmptyVideo": "여기에는 동영상이나 폴더가 없습니다.",
-      "pickClose": "닫기"
+      "pickClose": "닫기",
+      "sheet": {
+        "title": "배경 선택",
+        "previewLabel": "배경 미리보기",
+        "hello": "좋은 아침입니다",
+        "intensity": "강도",
+        "blur": "흐림",
+        "veil": "글자용 덮개",
+        "grain": "입자",
+        "fitCover": "채우기",
+        "fitContain": "전체 보기",
+        "search": "이름으로 검색",
+        "filters": "필터",
+        "filter": {
+          "all": "전체",
+          "image": "이미지",
+          "video": "동영상",
+          "mine": "내 파일"
+        },
+        "sort": "정렬",
+        "sorts": {
+          "recent": "최신순",
+          "name": "이름"
+        },
+        "shown": "{{total}}개 중 {{shown}}개 표시",
+        "loading": "파일을 불러오는 중…",
+        "drop": "놓으면 업로드됩니다",
+        "loadMore": "더 불러오기",
+        "emptyTitle": "내 파일에 이미지나 동영상이 없습니다",
+        "emptyHint": "파일을 여기로 끌어다 놓거나 업로드를 사용하세요. 이미지(png, jpg, webp, gif, avif)와 동영상(mp4, webm, mov)을 쓸 수 있으며, 종류는 파일에서 자동으로 인식합니다.",
+        "uploadOne": "파일 업로드",
+        "noMatch": "“{{q}}” 검색 결과가 없습니다",
+        "noneHere": "아직 이런 파일이 없습니다.",
+        "listFailed": "파일을 읽을 수 없습니다.",
+        "retry": "다시 시도",
+        "gridLabel": "사용 가능한 배경",
+        "keyMove": "이동",
+        "keyEnter": "Enter",
+        "keyChoose": "선택",
+        "keySearch": "검색",
+        "apply": "적용",
+        "cancel": "취소",
+        "notApplied": "미리보기, 아직 적용 안 됨",
+        "uploading": "{{total}}개 중 {{done}}번째 업로드 중…",
+        "videoBadge": "동영상",
+        "kind": {
+          "image": "이미지",
+          "video": "동영상"
+        },
+        "change": "변경",
+        "remove": "제거",
+        "special": {
+          "upload": {
+            "name": "업로드",
+            "sub": "또는 여기에 끌어다 놓기"
+          },
+          "theme": {
+            "name": "기본",
+            "sub": "테마를 따름"
+          },
+          "none": {
+            "name": "없음",
+            "sub": "단순한 페이지"
+          },
+          "color": {
+            "name": "색상",
+            "sub": "단색"
+          },
+          "gradient": {
+            "name": "그라데이션",
+            "sub": "두 가지 색"
+          }
+        },
+        "uploadFailed_one": "파일 {{count}}개를 업로드하지 못했습니다.",
+        "uploadFailed_other": "파일 {{count}}개를 업로드하지 못했습니다.",
+        "ignored_one": "파일 {{count}}개를 건너뛰었습니다: 이미지나 동영상을 사용하세요.",
+        "ignored_other": "파일 {{count}}개를 건너뛰었습니다: 이미지나 동영상을 사용하세요."
+      }
     },
     "nav": {
       "title": "탐색",
@@ -358,7 +477,8 @@
         "group": "그룹",
         "page": "페이지",
         "chat": "채팅",
-        "url": "링크"
+        "url": "링크",
+        "addon": "애드온"
       },
       "add": {
         "page": "페이지",
@@ -562,7 +682,7 @@
   },
   "discovery": {
     "ex": {
-      "title": "LocalAI를 나에게 맞게 만들기",
+      "title": "{{appName}}를 나에게 맞게 만들기",
       "lede": "채팅에서 말해 보세요. 어시스턴트가 저장하고, 나중에 바꾸거나 되돌릴 수 있어요.",
       "hide": "숨기기",
       "hiddenToast": "예시를 숨겼어요.",
@@ -664,8 +784,8 @@
       "new": "새 기능 알림",
       "newHint": "무언가 처음 나타나면 사이드바에 짧은 “새 기능” 라벨이 표시돼요.",
       "examples": "홈의 예시",
-      "examplesShown": "시도해 볼 것이 남아 있는 동안 홈에 “LocalAI를 나에게 맞게 만들기” 카드가 표시돼요.",
-      "examplesHidden": "“LocalAI를 나에게 맞게 만들기” 카드를 숨겼어요.",
+      "examplesShown": "시도해 볼 것이 남아 있는 동안 홈에 “{{appName}}를 나에게 맞게 만들기” 카드가 표시돼요.",
+      "examplesHidden": "“{{appName}}를 나에게 맞게 만들기” 카드를 숨겼어요.",
       "showExamples": "예시 다시 표시",
       "examplesBack": "예시가 홈에 다시 표시돼요.",
       "dismissed": "어시스턴트가 배운 내용",
@@ -680,10 +800,17 @@
   "tabs": {
     "shared": "공유",
     "trashCount_one": "휴지통에 항목 {{count}}개",
-    "trashCount_other": "휴지통에 항목 {{count}}개"
+    "trashCount_other": "휴지통에 항목 {{count}}개",
+    "label": "보기",
+    "files": "파일",
+    "trash": "휴지통",
+    "history": "기록"
   },
   "trash": {
-    "empty": "휴지통이 비어 있습니다.",
+    "loadMore": "더 보기",
+    "previewFailed": "삭제 미리보기를 불러올 수 없습니다.",
+    "empty": "복원할 항목이 없습니다.",
+    "nothingToPurge": "영구적으로 삭제할 항목이 없습니다.",
     "restore": "복원",
     "emptyAll": "휴지통 비우기",
     "purge": "영구 삭제",
@@ -702,7 +829,8 @@
     "confirmOne": {
       "title": "영구 삭제하시겠습니까?",
       "message": "{{path}}: {{what}}이(가) 이전 버전과 함께 영구 삭제됩니다. 되돌릴 수 없습니다."
-    }
+    },
+    "restoring": "복원하는 중…"
   },
   "shared": {
     "adminTitle": "공유 폴더",
@@ -783,8 +911,6 @@
     "noText": "이 파일에는 표시할 텍스트가 없습니다.",
     "slide": "슬라이드 {{n}}",
     "notes": "발표자 노트",
-    "pdfTitle": "PDF {{name}}",
-    "pdfFallback": "PDF가 여기 표시되지 않으면 다운로드하세요.",
     "htmlTitle": "{{name}} 미리보기",
     "imageFailed": "이미지를 표시할 수 없습니다.",
     "zoomIn": "원래 크기로 보기",
@@ -797,7 +923,8 @@
     "officeTooLarge": "이 파일은 {{size}}를 넘어 그리기에는 너무 커서 텍스트를 대신 표시합니다.",
     "slideOf": "슬라이드 {{n}} / {{total}}",
     "prevSlide": "이전 슬라이드",
-    "nextSlide": "다음 슬라이드"
+    "nextSlide": "다음 슬라이드",
+    "expand": "전체 화면"
   },
   "managed": {
     "group": "LocalAI가 관리",
@@ -944,7 +1071,9 @@
     "everywhere": "모든 파일에서 “{{query}}” 검색",
     "everywhereShort": "모든 파일에서 검색",
     "noMatch": "이 폴더에는 “{{query}}”와(과) 일치하는 항목이 없습니다.",
-    "clear": "필터 지우기"
+    "clear": "필터 지우기",
+    "label": "파일 검색",
+    "none": "찾은 항목 없음."
   },
   "emptyHome": {
     "title": "내 파일이 여기에 있습니다"
@@ -1280,5 +1409,21 @@
   },
   "projectMark": {
     "open": "프로젝트 {{name}} 열기"
+  },
+  "extracting": "압축을 푸는 중…",
+  "title": "파일",
+  "home": "홈",
+  "breadcrumb": "폴더 경로",
+  "upload": "업로드",
+  "newFolder": "새 폴더",
+  "folderName": "폴더 이름",
+  "download": "다운로드",
+  "rename": "이름 변경",
+  "delete": "휴지통으로 이동",
+  "dismiss": "닫기",
+  "history": {
+    "empty": "아직 변경 사항 없음.",
+    "undo": "취소",
+    "agent": "채팅"
   }
 }

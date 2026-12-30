@@ -22,7 +22,7 @@ files to that spec.
 |---|---|---|---|
 | Fan-out | `messaging.Broadcaster` | `core/services/messaging` | `carrier.Broadcaster` over the pgbus bus and the NATS client |
 | Control verbs, frontend half | `nodes.NodeCommandSender`, `nodes.FileStager` | `core/services/nodes` | `RemoteUnloaderAdapter` over NATS request/reply and `TunnelControl` over the HTTP control plane of a worker; `S3FileStager` over either (`NewS3NATSFileStager`, `NewS3TunnelFileStager`); `HTTPFileStager` over HTTP |
-| Control verbs, worker half | unexported `controlServer` (`handle`, `handleWithProgress`) | `core/services/worker` | `natsControlServer`, `httpControlServer` |
+| Control verbs, worker half | unexported `controlServer` (`handle`, `handleConcurrent`, `handleWithProgress`) | `core/services/worker` | `natsControlServer`, `httpControlServer` |
 | Agent RPC, frontend half | `AgentControl` (package `mcp`), and `nodes.NodeAgentControl` for a call that names the worker | `core/http/endpoints/mcp`, `core/services/nodes` | `nodes.NATSAgentControl`, `nodes.AgentControlClient` (tunnel) |
 | Agent RPC, worker half | `agentworker.ServeConfig`, which serves every route of the worker: `nodes.NATSAgentRPCServer` on NATS, `agentworker.Handler` on the tunnel | `core/services/agentworker`, `core/services/nodes` | `nodes.NATSAgentRPCServer`, `agentworker.Config` |
 | Chat start, frontend half | `studio.ChatWorkers` | `core/services/studio` | `nodes.ChatStarter`, over the queue request of the peer link (`messaging.ProcessReplies`): the frontend picks the chat worker |
@@ -93,8 +93,8 @@ frontend runs. A new NATS address is read at the next start.
 
 `NodeControl` is the whole control surface a route gives the frontend:
 `NodeCommandSender`, the process lister, the three unload interfaces the model
-loader reads by type assertion, and the install timeout, model file deletion and
-forced install that the managers and the reconciler call. Take it, not a
+loader reads by type assertion, and the install timeout and model file deletion
+that the managers and the reconciler call. Take it, not a
 concrete sender. The `Files` holder implements `RequestFileReleaser` because
 `FileStagingClient` looks for it, and `carrier.FileCarrier` makes every route
 provide it.
@@ -231,6 +231,13 @@ of the sessions that a replica holds, and `Splice`. The connect endpoint is
   derivation: the registration token itself never leaves the frontends. The
   registration answer carries it as `worker_token`. A frontend with no
   registration token has none, and the data plane is open as it always was.
+  It is one value for every worker, so only an approved node gets it
+  (`attachWorkerToken`): a node that waits gets `worker_token_held` and a
+  random value in its place, never an empty one, because a worker of an
+  earlier version starts its servers open with no token. The worker waits in
+  `RegistrationClient.AwaitWorkerToken` before it starts a server or a
+  backend. Do not put this token, or any value that another worker accepts,
+  in an answer to a node that `AwaitsApproval`.
 - The join scripts (`/join.sh`, `/join.ps1`, `/join.yaml`) are public and
   answer only for a token that `Peek` accepts; they never spend it. Anything
   that logs a request must leave out the query string of these paths, and the
@@ -368,6 +375,21 @@ older release, a busy replica and a replica that is not the one named.
 left. A request above the bound is `messaging.ErrPayloadTooLarge`; a reply above
 it is not. A subject that no queue lists answers `ErrNotDelivered` too.
 
+**P2P owner call** (`core/application/p2pnet_route.go`, `p2pnet_forward.go`).
+Frontends that share a P2P identity run one host: the holder of the
+`p2p-identity:<peerID>` lock, recorded in `p2p_identity_owners`. The others send
+each P2P operation to it with `RequestInstance` on
+`messaging.P2POwnerCallSubject(instance)`; every distributed frontend serves its
+subject. The set of operations is closed (`p2pOps`; a spec fails for a method of
+the P2P interfaces with no routing decision), and what exists only on the P2P
+listener is not in it. The trust boundary is the peer link: only a holder of a
+replica peer credential reaches the subject, so the receiving frontend does no
+authentication of its own, and the call carries identity arguments, never
+cookies, keys or headers. The caller sends again only after a failure that proves
+nothing ran, once; after an unknown outcome it answers unavailable. Revoking the
+devices of a disabled user falls back to the shared store. The relay passes and
+attempt limiters are per-owner state, lost on takeover.
+
 A background job is therefore never marked lost because its node did not
 answer: only a node that answers that it does not know the job makes it
 lost. A job whose node left for good stays running in the view, and an ask about
@@ -403,9 +425,11 @@ runs its requests one at a time on every carrier.
 Worker half: each verb is a `controlVerb`, named by the constants of
 `core/services/workerctl` (`workerctl.AllVerbs` lists them). A handler is typed
 with `unary`, `withProgress` or `noReply` and registered with `handle` (one
-request of the verb at a time on NATS, panic not recovered) or
-`handleWithProgress` (a goroutine per request, progress published on the
-install-progress subject). An undecodable body is still answered with the verb's
+request of the verb at a time on NATS, panic not recovered),
+`handleConcurrent` (a goroutine per request on NATS too, for a verb whose
+handler may wait: `model.stop` waits for a process that another stop is
+ending) or `handleWithProgress` (a goroutine per request, progress published
+on the install-progress subject). An undecodable body is still answered with the verb's
 typed refusal on NATS.
 
 `httpControlServer` is the second server of the same handlers. It mounts each
@@ -432,9 +456,20 @@ is `ErrNoRoute`, whether a wait that ran out means that the worker may still be
 installing (`waitExpired`), whether a missing acknowledgement of `backend.stop`
 may be read as an older worker (`acknowledgementMissing`: true only for NATS), and
 how the carrier is named in a log line. An HTTP link never reads silence as a
-stop that was done. A 404 is a worker that does not serve the verb. It becomes
-`ErrNoRoute` only for `backend.upgrade`, which keeps the fallback to the older
-install, and it is a plain error for every other verb.
+stop that was done. A 404 is a worker that does not serve the verb. For
+`backend.upgrade` it becomes `nodes.ErrWorkerTooOld`: the worker is older than
+the verb, and the upgrade fails on it. It is the worker's own answer, never
+`ErrNoRoute`: the node is not marked unhealthy, and its pending upgrade waits
+without counting a failed attempt. There is no fallback to a forced install; an
+old worker must be upgraded with the frontend. A 404 is a plain error for every
+other verb.
+
+`backend.previous` (roll back, forget or release the previous build a worker
+keeps) is sent only to a worker whose `backend.list` answers
+`keeps_previous: true`. An older worker has no route for it, which would read as
+a node that went away, so the frontend names that node as `older_worker` and does
+not ask it. `backend.upgrade` carries `keep_previous`; a worker keeps a build only
+when the frontend asks.
 
 ## Agent RPC
 
@@ -496,6 +531,9 @@ it before it acts: the probe of the reconciler (`ProbeUnknown`), the per-model
 check of the health monitor, the warm path of the router (`probeUnknown`), the
 eviction of a remote model and the check of a cached remote model. None of them
 may reap a row, count a miss or shut a model down on a transport failure.
+An inference call that finds no connection only drops the cached probe of its
+replica (`InFlightTrackingClient.OnUnreachable`), so that the next request
+probes it again.
 
 ## The peer link and the relay
 
@@ -604,8 +642,8 @@ grace, and nothing but `PresenceGone` may be read as absence.
 
 On `ErrNoRoute` the only change to the node's own state is the status-only
 `MarkUnhealthy`, which the next heartbeat reverses. A caller may also route
-around the node (the scheduler skips it, and an upgrade falls back to the older
-install subject). Never delete `node_models` rows on it. Timeouts are not
+around the node (the scheduler skips it). An upgrade has no fallback: it fails
+on that node. Never delete `node_models` rows on it. Timeouts are not
 `ErrNoRoute`.
 
 A pending backend op that fails with `ErrNoRoute` is still recorded as a failed
@@ -689,6 +727,32 @@ no option for this. Ties between equally fit nodes are broken by the carrier
 weights (see the cluster settings above). The holders route each call by the
 same list (see "Holders and the route table").
 
+## Approval of a node
+
+The approval of a node is `BackendNode.ApprovedAt` (`approved_at`), and the
+status is not a record of it: the status says whether the node is reachable.
+See `core/services/nodes/approval.go`.
+
+- A node with no approval has the status `pending`, and no other. Every writer
+  of the status keeps that: `setStatus`, `MarkUnhealthy`, `transitionStatus`,
+  the heartbeat and `DrainNode` change approved nodes only, and `MarkOffline`
+  leaves a waiting node `pending`. A new writer of the status must select on
+  `approved_at IS NOT NULL` too.
+- `Register` and `ApproveNode` are the only writers of the approval.
+- Where a node is given a tunnel, a credential or work, read
+  `BackendNode.AwaitsApproval()`, not `Status == StatusPending`. A node built
+  by hand in a test needs `ApprovedAt` to pass it.
+- The approval goes with the credential. `Register` is for a caller that
+  proved to be the node (own credential, or the pinned P2P peer). Every other
+  registration under an existing name is `RegisterNewHolder`, which does not
+  keep the approval. A change of the node type does not keep it either.
+- A new holder gets the id of the node. State outside the registry that gives
+  rights to a node id must end them in `NodeRegistry.SetNewHolderHook`, as the
+  routes and grants of the prompt cache do.
+- `backfillNodeApprovals` writes the record for rows of an earlier version. Do
+  not add a status to the ones it trusts without a reason that holds for a
+  node that was never approved.
+
 ## Health of a node
 
 `nodes.RouteJudge` says, for each route of a node, if it is live
@@ -715,7 +779,9 @@ same rows. The node list (`GET /api/nodes`, `GET /api/nodes/:id`, option
 `cluster.DefaultReconnectGrace`) acts on that answer at each tick:
 
 - A route that carries work (`nats` or `tunnel`) is live: the node is healthy,
-  and is promoted if it was not. A lost route next to a live one, or a lost
+  and is promoted if it was not. A route that is only `reconnecting` keeps a
+  healthy node healthy and does not promote another one: a worker that was
+  killed looks the same for the length of the grace. A lost route next to a live one, or a lost
   heartbeat next to a held tunnel, is logged once and shown in `route_state`;
   the status does not change.
 - No such route is live and the heartbeat is stale: the stale rules apply as
@@ -731,6 +797,74 @@ replica that runs the checks (the advisory lock gives each tick to one
 replica). A replica that has not seen the node for more than three check
 intervals starts the grace again, so a route that came back meanwhile is not
 missed; this only delays a demotion.
+
+## The worker pool: workers beside a single-machine application
+
+`--accept-workers` builds a `WorkerPool` (`core/application/worker_pool.go`),
+not `DistributedServices`. `Application.Distributed()` stays nil, so every
+feature that asks "is this distributed mode" keeps its single-machine form.
+Code that must serve workers in both forms asks for the piece
+(`Application.WorkerRegistry()`, `WorkerControl()`), never for the mode.
+
+What the pool holds, and what stands in for a distributed piece:
+
+| Distributed mode | Worker pool |
+|---|---|
+| PostgreSQL | `workers.db`, a SQLite file in the data path (`auth.OpenSQLiteFile`) |
+| `cluster.Registry` (instances, tunnel ownership, presence) | `cluster.LocalOwnership`, in memory, behind `tunnel.Ownership` (`tunnel.NewRegistryOn`) |
+| Broadcast buses (PostgreSQL, NATS) | `carrier.LocalBus`, in the process, as the floor of the `Broadcaster` holder |
+| Routes NATS, tunnel, P2P | The tunnel route only, pinned in the route table; the dialer has no relay |
+| Peer link | None: one frontend holds every tunnel |
+| Registration token set by the operator | A secret made at the first start (`worker-pool-secret`), unless the operator set one |
+
+Rules:
+
+- One frontend. `LocalOwnership` and `LocalBus` are per-process on purpose, and
+  the pool refuses `--distributed`. Do not add a second process to a pool: use
+  distributed mode.
+- A registration always needs a secret (`localai.WithRegistrationSecret`), with
+  or without accounts, and the data plane token is never empty.
+- With authentication off, the two routes that admit a worker take
+  `middleware.RequireLocalOperator`: the mint of a join token
+  (`ClusterAdmin.MintGuard`) and the approval of a pending node
+  (`RegisterNodeAdminRoutes`), both when
+  `ApplicationConfig.WorkerAdmissionNeedsLocalOperator()` is true. The check
+  reads the peer address of the connection and only refuses on headers. Do not
+  add a header that can grant it. A new path that turns a pending node into a
+  node that serves (a route, an MCP tool, a setting) must take the same check.
+- The join token routes and the cluster settings routes register apart
+  (`RegisterClusterAdminRoutes`): a pool has the first and answers 503 on the
+  second.
+- The loader gets the same fused router as a distributed frontend
+  (`nodes.NewFusedRouter`), with `local_inference` reporting `auto` unless the
+  operator chose otherwise, so a pool with no worker loads on this machine.
+- `--accept-workers` is `auto` (the default), `true` or `false`. With `auto`
+  nothing is built at start (unless `workers.db` already exists), and
+  `Application.EnsureWorkers()` builds the pool at the first call that needs it,
+  under a mutex, without caching a failure. `Application.Workers()` and
+  `WorkerRegistry()` never build it. The routes are mounted by
+  `registerLazyWorkerRoutes` (`core/http/worker_routes.go`): a gate builds the
+  pool, then serves the request with the routes that `registerNodeRoutes`
+  mounted on a second router, so a route of the pool has one definition. A new
+  route of the node API, the join tokens or the tunnel needs no change there,
+  but a new path prefix does: add it to the gate. A read of the node API with no
+  pool is served from an empty in-memory registry and builds nothing.
+- An instance can join another one as a worker with a share link
+  (`core/services/instancejoin`). The joining instance runs the worker of
+  `local-ai worker` in its own process with `worker.Serve`, which leaves alone
+  what the process owns: no signal handler, no `os.Setenv` (the data plane
+  token goes through `ModelLoader.SetBackendEnv`, and there is no model split,
+  which writes the environment), no process-wide GPU budget, no sweep of the
+  backends directory, and no delete, upgrade or roll back of a backend, because
+  the directory is the server's. Keep it so: a new step of `worker.run` that
+  touches process state must be skipped when `opts.embedded` is set. The join
+  is per instance (state in `<data path>/joined`), not shared, and a
+  distributed instance cannot join. The loop checks use the instance ID in
+  `<data path>/instance-id.txt` and the `node.instance` label
+  (`WithLoopGuard` on the registration).
+- The node registry specs run on SQLite with `make test-registry-sqlite`; the
+  pool with real processes runs with `make test-e2e-worker-pool` (no
+  container), and so does the join of an instance (label `InstanceJoin`).
 
 ## Open items
 

@@ -57,7 +57,7 @@ A person can receive it when their account may use collections.
 | **Can view** (`viewer`) | Search it and read its entries and files. |
 | **Can edit** (`editor`) | Also add and remove entries. |
 
-Sources, reset and sharing stay with the owner. A person with either role cannot
+Sources, reset, delete and sharing stay with the owner. A person with either role cannot
 list the sources either (`GET /{name}/sources` answers `403`): a source URL can
 carry a credential. A shared collection is listed under **Shared with you** with the
 owner's name and the role.
@@ -70,12 +70,20 @@ every path below and in the collections of a saved agent. `GET /api/collections`
 gives the name to use.
 
 Nothing is copied: a shared collection stays in its owner's store, and an entry that
-an editor adds is in the owner's collection. When the owner lowers or removes a
+an editor adds is in the owner's collection. The legacy owner (`LOCALAI_AUTH_LEGACY_OWNER`,
+see [Authentication]({{% relref "/administration/authentication" %}})) shares the collections of
+the root storage area the same way: the share belongs to their account, and the
+people they share with search and edit the root collections. When the owner lowers or removes a
 share, LocalAI cancels the person's running searches and writes on it before it
 answers, and the next call answers `404`, as for a collection that does not exist. A
 download of an entry file (`GET /{name}/entries-raw/{entry}`) runs under the share
 too: a lowering or a revocation stops it, and answers only once no more bytes of the
 file are sent. A call that the role does not allow answers `403`.
+
+When the owner deletes a collection, its share goes with it: every person loses
+access, and a new collection under the same name is not shared with anyone. A
+collection that followed a source can be created again under the same name only
+after a restart, because a fetch that is still running cannot be stopped.
 
 ## Use a collection in an agent
 
@@ -101,6 +109,7 @@ When collections are off, the paths do not exist.
 | `POST /{name}/search` | `{"query": "...", "max_results": 5}` | `{"results": [...], "count": n}` |
 | `DELETE /{name}/entry/delete` | `{"entry": "file.pdf"}` | `{"remaining_entries": [...], "count": n}` |
 | `POST /{name}/reset` | | Deletes every entry and keeps the collection and its sources. `{"status": "ok"}` |
+| `DELETE /{name}` | | Only the owner. Deletes the collection with its entries, their files, its index and its sources, and removes its share. It cannot be undone. `{"status": "ok", "name": "docs"}`. A collection shared with you answers `403`. |
 | `GET /{name}/sources` | | `{"sources": [...], "count": n}` |
 | `POST /{name}/sources` | `{"url": "https://...", "update_interval": 60}` | Follows the URL. `{"status": "ok"}` |
 | `DELETE /{name}/sources` | `{"url": "https://..."}` | Stops following the URL |
@@ -122,6 +131,7 @@ Notes:
 - Names and entries with special characters, such as `:`, must be URL-encoded in the path.
 - A `404` means the collection or the entry does not exist for you.
 - A search for more passages than the collection holds returns all of them. An empty collection returns none.
+- When the collection has a reranker model, a search lets it score the first 4,096 characters of each candidate passage and returns the whole passages. The search waits for the reranker until the caller's deadline, or five minutes when the caller set none.
 - `/readyz` answers `200` only after the collections are ready, so `/api/collections` does not answer `503` once the server is in rotation.
 - An upload can fail with `409` when the embedding model changed and the vectors have a different size. Restart the server to embed the collection again, or reset the collection.
 
@@ -147,6 +157,7 @@ Set these as environment variables or flags. Most can also be set in the
 | `LOCALAI_COLLECTIONS_VECTOR_ENGINE` | `chromem` | The vector engine: `chromem` (files on disk) or `postgres`. |
 | `LOCALAI_COLLECTIONS_DATABASE_URL` | empty | The PostgreSQL URL. Used with the `postgres` engine. |
 | `LOCALAI_COLLECTIONS_EMBEDDING_MODEL` | `granite-embedding-107m-multilingual` | The model that makes the embeddings. |
+| `LOCALAI_COLLECTIONS_RERANKER_MODEL` | empty | A reranker model. A search then takes more candidates from the vector engine and returns the best of them in the order of the reranker. Empty: no reranking. The runtime setting `collections_reranker_model` sets it too; it takes effect after a restart. |
 | `LOCALAI_COLLECTIONS_MAX_CHUNKING_SIZE` | `400` | The largest size of a chunk. |
 | `LOCALAI_COLLECTIONS_CHUNK_OVERLAP` | `0` | How much neighbouring chunks overlap. |
 | `LOCALAI_COLLECTIONS_API_URL` | The LocalAI API of this server | The API that the embedding calls go to. Set it only with a key: the calls then leave the process. |

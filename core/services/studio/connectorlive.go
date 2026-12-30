@@ -187,7 +187,7 @@ func (c *Connectors) livePaceOf(b connectors.Binding) livePace {
 	p := livePace{every: c.o.EditEvery}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	kinds, err := c.o.Transport.Kinds(ctx)
+	kinds, err := c.kinds(ctx)
 	if err != nil {
 		return p
 	}
@@ -335,6 +335,18 @@ func (c *Connectors) flush(b connectors.Binding, token string, m contract.Connec
 		} else {
 			c.holdEdits(b.ID, min(pace.every<<l.fails, maxEditBackoff))
 		}
+	}
+}
+
+// removePreview deletes the preview of l, which shows in the wrong place.
+func (c *Connectors) removePreview(b connectors.Binding, token string, m contract.ConnectorMessage, l *liveReply) {
+	if l.id == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), editTimeout)
+	defer cancel()
+	if err := c.send(ctx, b, contract.ConnectorRequest{Op: contract.ConnectorOpDelete, Token: token, Chat: m.Chat, Thread: m.Thread, MessageID: l.id}); err != nil {
+		c.log.Debug("studio: could not remove a connector preview", "binding", b.ID, "kind", b.Kind, "error", err)
 	}
 }
 

@@ -13,6 +13,7 @@ export default defineConfig({
   // spec, which changes the fixture's grants, from
   // playwright.shared-folders.config.js.
   testIgnore: [
+    '**/trusted-publishers-real.spec.js',
     '**/addons-foundation.spec.js', '**/addons-gallery.spec.js',
     '**/addons-recovery.spec.js', '**/addons-runtime.spec.js', '**/addons-slots.spec.js',
     '**/addons-upgrade.spec.js', '**/tables-acceptance.spec.js', '**/tables-artifacts.spec.js',
@@ -20,7 +21,11 @@ export default defineConfig({
     '**/shared-folders-real.spec.js', '**/page-share-real.spec.js',
   ],
   globalSetup: './e2e/global-setup.js',
-  timeout: 30_000,
+  // A CI runner runs 8 workers on 4 cores with coverage on, and one page load
+  // there can take several seconds: specs that load four or five pages ran out
+  // of 30 s, and first renders missed the 5 s of an expect.
+  timeout: process.env.CI ? 90_000 : 30_000,
+  expect: { timeout: process.env.CI ? 10_000 : 5_000 },
   retries: process.env.CI ? 2 : 0,
   // TEMPORARY: cap parallelism. Playwright's default (cores/2) oversubscribes
   // high-core dev machines and intermittently starves the page-teardown

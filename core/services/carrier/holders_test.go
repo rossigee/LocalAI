@@ -124,15 +124,12 @@ var _ = Describe("Forwarding holders", func() {
 			{"HasRemoteModel", func(h *carrier.Commands) { _, _ = h.HasRemoteModel(ctx, "m") }},
 			{"InstallTimeout", func(h *carrier.Commands) { _ = h.InstallTimeout() }},
 			{"DeleteModelFiles", func(h *carrier.Commands) { _ = h.DeleteModelFiles("m") }},
-			{"InstallBackendForce", func(h *carrier.Commands) {
-				_, _ = h.InstallBackendForce("n", "t", "g", "u", "name", "alias", 1, "op", progress)
-			}},
 		}
 
 		It("covers every method of nodes.NodeControl", func() {
 			// The compile-time assertion proves the holder has each method; this
 			// table proves each one is forwarded to the method of the same name.
-			Expect(cases).To(HaveLen(19))
+			Expect(cases).To(HaveLen(18))
 		})
 
 		// The verbs that name no node (the fan-outs, and the reads of the
@@ -179,6 +176,7 @@ var _ = Describe("Forwarding holders", func() {
 			{"FetchRemote", func(h *carrier.Files) { _ = h.FetchRemote(ctx, "n", "r", "d") }},
 			{"FetchRemoteByKey", func(h *carrier.Files) { _ = h.FetchRemoteByKey(ctx, "n", "k", "d") }},
 			{"AllocRemoteTemp", func(h *carrier.Files) { _, _ = h.AllocRemoteTemp(ctx, "n") }},
+			{"ReleaseRemoteTemp", func(h *carrier.Files) { _ = h.ReleaseRemoteTemp(ctx, "n", "/staging/localai-output-1.tmp") }},
 			{"StageRemoteToStore", func(h *carrier.Files) { _ = h.StageRemoteToStore(ctx, "n", "r", "k") }},
 			{"ReleaseRemote", func(h *carrier.Files) { _ = h.ReleaseRemote(ctx, "n", "k") }},
 			{"ListRemoteDir", func(h *carrier.Files) { _, _ = h.ListRemoteDir(ctx, "n", "p") }},

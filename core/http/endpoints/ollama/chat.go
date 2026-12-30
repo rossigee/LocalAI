@@ -30,6 +30,9 @@ func ChatEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, evaluator
 
 		// Apply Ollama options to config
 		applyOllamaOptions(input.Options, cfg)
+		if err := applyOllamaFormat(input.Format, cfg); err != nil {
+			return ollamaError(c, 400, err.Error())
+		}
 
 		// Convert Ollama messages to OpenAI format
 		openAIMessages := ollamaMessagesToOpenAI(input.Messages)
@@ -93,7 +96,7 @@ func handleOllamaChatNonStream(c echo.Context, input *schema.OllamaChatRequest, 
 			Content: result,
 		},
 		Done:            true,
-		DoneReason:      "stop",
+		DoneReason:      doneReason(tokenUsage.Completion, cfg.Maxtokens),
 		TotalDuration:   totalDuration.Nanoseconds(),
 		PromptEvalCount: tokenUsage.Prompt,
 		EvalCount:       tokenUsage.Completion,
@@ -125,13 +128,9 @@ func handleOllamaChatStream(c echo.Context, input *schema.OllamaChatRequest, cfg
 	_, tokenUsage, _, err := openaiEndpoint.ComputeChoices(openAIReq, predInput, cfg, cl, appConfig, ml, func(s string, choices *[]schema.Choice) {}, tokenCallback)
 	if err != nil {
 		xlog.Error("Ollama chat stream inference failed", "error", err)
-		errChunk := schema.OllamaChatResponse{
-			Model:     input.Model,
-			CreatedAt: time.Now().UTC(),
-			Done:      true,
-			DoneReason: "error",
-		}
-		writeNDJSON(c, errChunk)
+		// Ollama ends a failed stream with an {"error": ...} object, which
+		// clients raise; a bare done chunk would look like an empty reply.
+		writeNDJSON(c, map[string]string{"error": fmt.Sprintf("model inference failed: %v", err)})
 		return nil
 	}
 
@@ -142,7 +141,7 @@ func handleOllamaChatStream(c echo.Context, input *schema.OllamaChatRequest, cfg
 		CreatedAt:       time.Now().UTC(),
 		Message:         schema.OllamaMessage{Role: "assistant", Content: ""},
 		Done:            true,
-		DoneReason:      "stop",
+		DoneReason:      doneReason(tokenUsage.Completion, cfg.Maxtokens),
 		TotalDuration:   totalDuration.Nanoseconds(),
 		PromptEvalCount: tokenUsage.Prompt,
 		EvalCount:       tokenUsage.Completion,
@@ -150,4 +149,15 @@ func handleOllamaChatStream(c echo.Context, input *schema.OllamaChatRequest, cfg
 	writeNDJSON(c, finalChunk)
 
 	return nil
+}
+
+// doneReason reports "length" when generation stopped because it used up the
+// token budget (num_predict or the model's max_tokens), as Ollama does, and
+// "stop" otherwise. It mirrors the "length" finish_reason of
+// /v1/chat/completions and the "max_tokens" stop_reason of /v1/messages.
+func doneReason(completionTokens int, maxTokens *int) string {
+	if maxTokens != nil && *maxTokens > 0 && completionTokens >= *maxTokens {
+		return "length"
+	}
+	return "stop"
 }

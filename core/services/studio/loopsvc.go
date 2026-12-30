@@ -266,6 +266,9 @@ type modelStart struct {
 	// watch makes the loop a wait: wait is then its check interval, and the
 	// first check is due at once.
 	watch *loops.Watch
+	// again is the id of the wait whose wake-up runs now, when watch arms the
+	// same wait again: it goes on as that loop. Empty: a new loop.
+	again string
 	// report is where the loop tells the person how it ended; nil: nowhere.
 	report *loops.Report
 }
@@ -312,8 +315,20 @@ func (h *Loops) begin(ctx context.Context, user, conv string, in LoopInput, by *
 	case by != nil:
 		l.Report = by.report
 		l.Grant = h.svc.armedGrant(ctx, rec)
+		l.To = h.svc.turnTo(p, conv)
+		l.SetBy = h.svc.setByOf(ctx, rec)
+		if by.watch != nil && by.watch.Agent {
+			// The wake-up brings what the sub-agent wrote, so it holds no
+			// more than who set the sub-agent up.
+			if child, cerr := h.svc.getChatRaw(ctx, p, by.watch.Job); cerr == nil {
+				l.SetBy = session.WeakestSetBy(l.SetBy, child.SetBy)
+			} else {
+				l.SetBy = nil
+			}
+		}
 		l.State, l.Next, l.Scheduled, l.Wait = loops.StateActive, now.Add(by.wait), true, loops.Cut(by.reason)
 		if by.watch != nil {
+			by.watch.Armed = now
 			l.Interval, l.Next, l.Watch = by.wait, now, by.watch
 			if l.Wait == "" {
 				l.Wait = loops.Cut("Waiting for " + by.watch.Describe())
@@ -322,13 +337,59 @@ func (h *Loops) begin(ctx context.Context, user, conv string, in LoopInput, by *
 	case ok:
 		l.State, l.Next = loops.StateActive, now
 	}
-	if err := h.o.Store.Add(ctx, l, loops.Limits{PerChat: lim.PerChat, PerUser: lim.PerUser}); err != nil {
-		return loops.Loop{}, err
+	again := false
+	if by != nil && by.again != "" {
+		if again, err = h.rearm(ctx, by.again, &l); err != nil {
+			return loops.Loop{}, err
+		}
+	}
+	if !again {
+		if err := h.o.Store.Add(ctx, l, loops.Limits{PerChat: lim.PerChat, PerUser: lim.PerUser}); err != nil {
+			return loops.Loop{}, err
+		}
 	}
 	h.publish(p, conv)
 	h.Notify()
 	return l, nil
 }
+
+// rearm makes l, a wait that the model arms in the run that the wait id woke,
+// the next round of that wait: one loop, with the history of its checks. The
+// run goes on, and finish decides which round stays. ok is false when the wait
+// is gone or is no longer in its wake-up; l is then unchanged.
+func (h *Loops) rearm(ctx context.Context, id string, l *loops.Loop) (ok bool, err error) {
+	next, err := h.o.Store.Update(ctx, id, func(c *loops.Loop) error {
+		if !answersWake(*c) || !sameTask(c.Watch, l.Watch) {
+			return errLoopSkip
+		}
+		w := l.Watch.Clone()
+		w.Follow(c.Watch)
+		n := *l
+		n.ID, n.Created, n.Watch = c.ID, c.Created, w
+		// Runs starts again: the run limit is for one wait, not for all rounds.
+		n.Running, n.LastRun, n.Failures = c.Running, c.LastRun, c.Failures
+		*c = n
+		return nil
+	})
+	if errors.Is(err, errLoopSkip) || errors.Is(err, loops.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	*l = next
+	return true, nil
+}
+
+// answersWake says whether the run of l that goes on is the wake-up of a wait
+// that was not armed again yet.
+func answersWake(l loops.Loop) bool {
+	return l.Watch != nil && l.Watch.Wake != "" && l.Running && l.State == loops.StateActive
+}
+
+// checksInRun says whether l is a wait that its own wake-up armed again. Its
+// checks go on while that run ends, as those of a new wait do.
+func checksInRun(l loops.Loop) bool { return l.Watch != nil && l.Watch.Prior != nil }
 
 // loopSkill splits a loop prompt that invokes a skill ("/name words") into
 // the name and the words. ok is false for plain text.
@@ -345,12 +406,15 @@ func loopSkill(prompt string) (name, words string, ok bool) {
 // with the skill's text for the model and the skill named in the transcript.
 // Any other slash command is refused.
 func (h *Loops) message(ctx context.Context, rec session.ChatRecord, l loops.Loop) (session.Message, error) {
-	msg := session.Message{Text: l.Prompt}
+	msg := session.Message{Text: l.Prompt, To: l.To, SetBy: l.SetBy.Clone()}
 	if l.ID != "" {
 		msg.Loop = &session.LoopMark{ID: l.ID, Run: l.Runs, SelfPaced: l.SelfPaced()}
 	}
 	if l.Watch != nil && l.Watch.Wake != "" {
 		msg.Text = l.Watch.Wake
+		if msg.Loop != nil {
+			msg.Loop.Wait = &session.WaitMark{End: l.Watch.End, Checks: l.Watch.Checks, Reason: l.Watch.Note}
+		}
 		return msg, nil
 	}
 	name, words, ok := loopSkill(l.Prompt)
@@ -487,6 +551,9 @@ func (h *Loops) Pass(ctx context.Context) error {
 		switch {
 		case l.Running:
 			h.reconcile(ctx, l, lim)
+			if checksInRun(l) && l.Watch.Wake == "" && l.State == loops.StateActive && !l.Next.IsZero() && !now.Before(l.Next) {
+				checks = append(checks, l)
+			}
 		case l.State == loops.StateActive && !l.Next.IsZero() && !now.Before(l.Next):
 			if l.Watch != nil && l.Watch.Wake == "" {
 				checks = append(checks, l) // a check is code, not a run
@@ -519,6 +586,10 @@ func (h *Loops) fire(ctx context.Context, l loops.Loop, now time.Time, lim LoopL
 	// and nothing is told, and the loop runs again when the project is back.
 	if h.projectGone(ctx, l) {
 		h.skipUnavailable(ctx, l, now)
+		return
+	}
+	if h.agentPaused(ctx, l) {
+		h.skipPaused(ctx, l, now)
 		return
 	}
 	if most := h.maxRunsFor(ctx, l.Owner, l.ChatID, lim); l.Runs >= most {
@@ -608,6 +679,14 @@ func (h *Loops) start(ctx context.Context, l loops.Loop, now time.Time) {
 		delete(h.sup, l.ID)
 		h.mu.Unlock()
 		h.wg.Done()
+		if errors.Is(err, ErrAgentPaused) {
+			// Paused between the check in fire and the send.
+			h.unclaim(ctx, l, func(c *loops.Loop) {
+				h.nextAfterBusy(c, now)
+				c.Reason = loopPausedReason
+			})
+			return
+		}
 		if err != nil {
 			h.log.Warn("studio: a loop run could not start", "loop", l.ID, "chat", l.ChatID, "error", err)
 			if errors.Is(err, ErrProjectUnavailable) {
@@ -724,6 +803,42 @@ func (h *Loops) skipUnavailable(ctx context.Context, l loops.Loop, now time.Time
 	}
 	if err == nil {
 		h.publish(l.Owner, l.ChatID)
+	}
+}
+
+// loopPausedReason is what a loop of a paused agent says.
+const loopPausedReason = "Skipped: the agent is paused."
+
+// agentPaused says whether the agent of the loop's chat is paused.
+func (h *Loops) agentPaused(ctx context.Context, l loops.Loop) bool {
+	return errors.Is(h.svc.refusePausedChat(ctx, l.Owner, l.ChatID), ErrAgentPaused)
+}
+
+// skipPaused records that a run was skipped for a paused agent. An interval
+// loop moves to its next slot, so nothing is caught up. A self-paced loop or a
+// wait has no slot: it backs off and tries again.
+func (h *Loops) skipPaused(ctx context.Context, l loops.Loop, now time.Time) {
+	_, err := h.o.Store.Update(ctx, l.ID, func(c *loops.Loop) error {
+		if c.State != loops.StateActive || c.Running || c.Next.IsZero() || now.Before(c.Next) {
+			return errLoopSkip
+		}
+		if !c.SelfPaced() && c.Watch == nil {
+			h.nextAfterBusy(c, now)
+		} else {
+			window := projectBackoffMin
+			if c.Reason == loopPausedReason {
+				window = min(max(2*c.Next.Sub(c.Updated), projectBackoffMin), projectBackoffMax)
+			}
+			c.Next = now.Add(window)
+		}
+		c.Reason, c.Updated = loopPausedReason, now
+		return nil
+	})
+	switch {
+	case err == nil:
+		h.publish(l.Owner, l.ChatID)
+	case !errors.Is(err, errLoopSkip) && !errors.Is(err, loops.ErrNotFound):
+		h.log.Warn("studio: could not skip a loop of a paused agent", "loop", l.ID, "error", err)
 	}
 }
 
@@ -846,6 +961,16 @@ func (h *Loops) finish(id string, failed bool, why string) {
 		} else {
 			c.Failures = 0
 		}
+		rearmed := checksInRun(*c)
+		if rearmed {
+			w := c.Watch.Clone()
+			if failed {
+				// The model did not finish what it was woken for: ask again.
+				w = w.Prior.Clone()
+			}
+			w.Prior = nil
+			c.Watch = w
+		}
 		switch {
 		case c.State == loops.StateEnded:
 			// loop_done during the run
@@ -865,6 +990,8 @@ func (h *Loops) finish(id string, failed bool, why string) {
 		case c.Watch != nil && failed:
 			// The wake-up run failed: ask again, the wake-up text is kept.
 			c.Next = now.Add(lim.MinInterval)
+		case rearmed:
+			// The wait goes on: rearm and its checks set Next.
 		case c.Watch != nil:
 			c.State, c.Next = loops.StateEnded, time.Time{}
 			c.Reason = loops.Cut("Done: the wait ended (" + c.Watch.Why + ") and the model was woken.")

@@ -11,6 +11,7 @@ import (
 	addontools "github.com/mudler/LocalAI/core/services/addons/tools"
 	"github.com/mudler/LocalAI/core/services/studio/session"
 	"github.com/mudler/LocalAI/core/services/studio/workspace"
+	"github.com/mudler/LocalAI/pkg/addons/contract"
 )
 
 // The outcome of a tool call of an add-on is written to the log of the host
@@ -77,9 +78,28 @@ func (s *Service) outcomeRun(rec session.ChatRecord, a workspace.Actor, d AddonT
 		if rec.Origin == session.OriginConnector {
 			ctx = addontools.WithSurface(ctx, addontools.SurfaceMessaging)
 		}
+		if r, ok := s.requesterOf(ctx, rec); ok {
+			ctx = contract.WithRequester(ctx, r)
+		}
+		if l := s.addonLanguage(ctx, rec); l != "" {
+			ctx = contract.WithLanguage(ctx, l)
+		}
 		start := s.now()
 		text, err := run(ctx, args)
-		if h := out.HeldProposal(); h != nil && err == nil && rec.Origin == session.OriginConnector && s.connectors != nil {
+		held := out.HeldProposal()
+		if held != nil && err == nil {
+			// A worker of a handover job reports a held write to the job, not
+			// to the chat: the job posts it and the worker waits for the outcome.
+			if note, taken, herr := s.workerHold(ctx, rec, *held); taken {
+				if herr != nil {
+					text, err = "", herr
+				} else {
+					text = note
+				}
+				held = nil
+			}
+		}
+		if h := held; h != nil && err == nil && rec.Origin == session.OriginConnector && s.connectors != nil {
 			// The write waits. When a paired sender can answer in the chat, the
 			// host asks there and tells the model so; otherwise the text of the
 			// tool stands and the owner answers in the web UI.
@@ -101,6 +121,10 @@ func (s *Service) senderKind(rec session.ChatRecord, chat string) (kind string, 
 		return "trigger", turnGrant{}, false
 	case session.OriginJob:
 		return "job", turnGrant{}, false
+	case session.OriginWorkflow:
+		return "workflow", turnGrant{}, false
+	case session.OriginAddon:
+		return "addon", turnGrant{}, false
 	case session.OriginConnector:
 		g, held = s.access.get(chat)
 		if !held || g.Sender == "" {

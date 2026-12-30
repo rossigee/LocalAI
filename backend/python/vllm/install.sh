@@ -124,7 +124,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
     # can rewrite it. Darwin therefore follows vllm-metal and can lag the Linux
     # vllm pin (requirements-cublas13-after.txt, bumped independently against
     # vllm/vllm) until vllm-metal supports a newer vLLM.
-    VLLM_METAL_VERSION="v0.32.0"
+    VLLM_METAL_VERSION="v0.35.0"
 
     # The coupled vLLM source version is whatever this vllm-metal release builds
     # against. Derive it from the PINNED tag rather than hardcoding a second value
@@ -278,6 +278,27 @@ elif [ "x${BUILD_TYPE}" == "x" ] && [ "x${FROM_SOURCE:-}" == "xtrue" ]; then
         # Respect pre-installed torch version — skip vllm's own requirements-build.txt torch pin.
         VLLM_TARGET_DEVICE=cpu uv pip install ${EXTRA_PIP_INSTALL_FLAGS:-} --no-deps .
     popd
+# VLLM_CUBLAS13_SPEC (CUDA 13 only): install the given pip requirement - a
+# version pin or a wheel URL, e.g. a vLLM main/commit wheel from
+# https://wheels.vllm.ai/<commit>/ - instead of the pinned release in
+# requirements-cublas13-after.txt. The pinned file is hidden for the
+# installRequirements run so the release wheel is not pulled first; torch
+# comes from the cu130 index as for the pinned build.
+elif [ "x${BUILD_PROFILE}" == "xcublas13" ] && [ -n "${VLLM_CUBLAS13_SPEC:-}" ]; then
+    _cu13_after="${backend_dir}/requirements-cublas13-after.txt"
+    _cu13_after_bak=""
+    if [ -f "${_cu13_after}" ]; then
+        _cu13_after_bak="${_cu13_after}.override.bak"
+        mv "${_cu13_after}" "${_cu13_after_bak}"
+    fi
+    installRequirements
+    if [ -n "${_cu13_after_bak}" ]; then
+        mv "${_cu13_after_bak}" "${_cu13_after}"
+    fi
+    echo "vllm: installing VLLM_CUBLAS13_SPEC=${VLLM_CUBLAS13_SPEC}"
+    uv pip install ${EXTRA_PIP_INSTALL_FLAGS:-} \
+        --extra-index-url https://download.pytorch.org/whl/cu130 \
+        "${VLLM_CUBLAS13_SPEC}"
 else
     installRequirements
 fi

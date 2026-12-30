@@ -52,6 +52,11 @@ function newChatsApi(page, initial) {
         }
         return route.fulfill({ json: { ok: true } })
       })
+      await page.route('**/api/chats/c1/pending/*/hold*', route => {
+        const req = route.request()
+        const pid = new URL(req.url()).pathname.split('/').at(-2)
+        return route.fulfill({ json: req.method() === 'DELETE' ? { released: true } : { hold: 'h1', expires_in: 90, message: state.pending.find(p => p.id === pid) } })
+      })
       await page.route('**/api/chats/c1/stop', route => {
         record('POST', route.request().url())
         state.running = false
@@ -83,7 +88,7 @@ test.describe('Chats page with a stubbed API', () => {
     await api.install()
     await page.goto('/app/chats/c1')
 
-    await expect(page.getByTestId('pending-list')).toContainText('2 messages waiting')
+    await expect(page.getByTestId('pending-list')).toContainText('2 queued')
     await expect(page.getByTestId('pending-row')).toHaveText([/use euros/, /add delivery time/])
     await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Send now' })).toBeHidden() // only after a stop
@@ -95,22 +100,44 @@ test.describe('Chats page with a stubbed API', () => {
     await page.goto('/app/chats/c1')
 
     await page.getByTestId('pending-row').nth(1).getByRole('button', { name: 'Edit' }).click()
-    await page.getByRole('textbox', { name: 'Edit' }).fill('add delivery time in days')
+    await page.getByRole('textbox', { name: 'Edit the queued message' }).fill('add delivery time in days')
     await page.getByRole('button', { name: 'Save' }).click()
 
     await expect(page.getByTestId('pending-row').nth(1)).toContainText('add delivery time in days')
-    expect(api.state.calls.find(c => c.method === 'PATCH')).toMatchObject({ body: { text: 'add delivery time in days' } })
+    expect(api.state.calls.find(c => c.method === 'PATCH')).toMatchObject({ body: { text: 'add delivery time in days', hold: 'h1' } })
   })
 
-  test('cancels a waiting message', async ({ page }) => {
+  // Unchanged text shows Resend and still re-runs from that line: skipping the
+  // post made the button look dead on an unanswered last message.
+  test('Resend posts when the message text is unchanged', async ({ page }) => {
+    const api = newChatsApi(page, { pending: [], running: false })
+    await api.install()
+    await page.route('**/api/chats/c1/messages/*/edit', async route => {
+      api.state.calls.push({ method: 'POST', url: new URL(route.request().url()).pathname, body: route.request().postDataJSON() })
+      return route.fulfill({ json: { started: true } })
+    })
+    await page.goto('/app/chats/c1')
+
+    const mine = page.locator('[data-testid="chat-message"][data-role="user"]').first()
+    await mine.hover()
+    await mine.getByRole('button', { name: 'Edit message' }).click()
+    await expect(page.getByRole('button', { name: 'Resend' })).toBeVisible()
+    await page.getByRole('button', { name: 'Resend' }).click()
+
+    await expect.poll(() => api.state.calls.find(c => c.url.endsWith('/messages/1/edit'))).toMatchObject({
+      body: { text: 'compare the quotes' },
+    })
+  })
+
+  test('removes a waiting message', async ({ page }) => {
     const api = newChatsApi(page)
     await api.install()
     await page.goto('/app/chats/c1')
 
-    await page.getByTestId('pending-row').first().getByRole('button', { name: 'Cancel' }).click()
+    await page.getByTestId('pending-row').first().getByRole('button', { name: 'Remove' }).click()
 
     await expect(page.getByTestId('pending-row')).toHaveCount(1)
-    await expect(page.getByTestId('pending-list')).toContainText('1 message waiting')
+    await expect(page.getByTestId('pending-list')).toContainText('Queued · goes in at the next step')
     expect(api.state.calls.some(c => c.method === 'DELETE' && c.url.endsWith('/pending/p1'))).toBe(true)
   })
 
@@ -122,7 +149,7 @@ test.describe('Chats page with a stubbed API', () => {
     await page.getByRole('button', { name: 'Stop' }).click()
 
     await expect(page.getByRole('button', { name: 'Stop' })).toBeHidden()
-    await expect(page.getByTestId('pending-list')).toContainText('You stopped the turn')
+    await expect(page.getByTestId('pending-list')).toContainText('2 on hold: you stopped the turn')
     await expect(page.getByTestId('pending-row')).toHaveCount(2) // nothing started by itself
     expect(api.state.calls.filter(c => c.url.endsWith('/send-now'))).toHaveLength(0)
 
@@ -392,7 +419,7 @@ test.describe('Chats page with a stubbed API', () => {
     await page.goto('/app/chats/c1')
 
     await expect(page.getByTestId('chat-error-reason')).toHaveText('The model "qwen" could not be started: the backend may be too old for it.')
-    await expect(page.getByTestId('chat-error-hint')).toContainText('Updates page')
+    await expect(page.getByTestId('chat-error-hint')).toContainText('Changes page')
     const update = page.getByTestId('chat-error-update-backend')
     await expect(update).toHaveText('Update metal-llama-cpp')
     await update.click()
@@ -485,8 +512,12 @@ test.describe('Chat add-on changes', () => {
     ] } }))
     await page.goto('/app/chats/c1')
 
-    await expect(page.getByText('Changed tables: 2 applied.')).toBeVisible()
-    await expect(page.getByText('This cannot be undone.')).toBeVisible()
+    const card = page.getByTestId('addon-change-card')
+    await expect(card.getByText('Made 1 change')).toBeVisible()
+    await expect(card.getByTestId('addon-change-noundo')).toHaveText('No undo')
+    await card.getByTestId('addon-change-toggle').click()
+    await expect(card.getByText('2 applied')).toBeVisible()
+    await expect(card.getByTestId('addon-change-note')).toHaveText('This change cannot be undone.')
     await expect(page.getByRole('button', { name: 'Confirm' })).toHaveCount(0)
   })
 
@@ -499,7 +530,8 @@ test.describe('Chat add-on changes', () => {
       { seq: 2, turn: 1, role: 'tool', text: `addon__tables__rows-delete: {"table":"t"}\n${applied}`, at: '2026-10-25T10:00:01Z' },
     ] } }))
     await page.goto('/app/chats/c1')
-    await expect(page.getByText('This cannot be undone: the data it changed is too large to keep.')).toBeVisible()
+    await page.getByTestId('addon-change-toggle').click()
+    await expect(page.getByTestId('addon-change-note')).toHaveText('This change cannot be undone: the data it changed is too large to keep.')
     await expect(page.getByTestId('undo-change')).toHaveCount(0)
   })
 
@@ -528,8 +560,8 @@ test.describe('Chat add-on changes', () => {
 
   test('offers Undo for a change that has a change set, and says Undone after it', async ({ page }) => {
     const calls = await withUndoableChange(page, route => route.fulfill({ json: { resourceId: RES, changeId: 't0123abc', operationId: 'x', revision: { schema: 2, data: 3 } } }))
-    await expect(page.getByText('Changed tables: 2 applied.')).toBeVisible()
-    await expect(page.getByText('This cannot be undone.')).toHaveCount(0)
+    await expect(page.getByTestId('addon-change-card').getByText('Made 1 change')).toBeVisible()
+    await expect(page.getByTestId('addon-change-noundo')).toHaveCount(0)
     const button = page.getByTestId('undo-change')
     await expect(button).toHaveText('Undo')
     await expect(button).toHaveAttribute('title', 'Delete the 2 rows added to People')

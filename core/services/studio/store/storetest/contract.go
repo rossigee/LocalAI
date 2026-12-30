@@ -14,17 +14,37 @@ import (
 	"time"
 	"unicode/utf8"
 
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
-	. "github.com/onsi/gomega/gstruct"
-
 	"github.com/mudler/LocalAI/core/services/studio/bgjob"
 	"github.com/mudler/LocalAI/core/services/studio/connsets"
 	"github.com/mudler/LocalAI/core/services/studio/egress"
 	"github.com/mudler/LocalAI/core/services/studio/session"
 	"github.com/mudler/LocalAI/core/services/studio/session/sessiontest"
 	"github.com/mudler/LocalAI/core/services/studio/store"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	. "github.com/onsi/gomega/gstruct"
+	"github.com/sashabaranov/go-openai"
 )
+
+// Traces reads all the trace records of a chat, one turn at a time, as the
+// export does.
+func Traces(ctx context.Context, s store.Store, principal, id string) ([]session.TurnTrace, error) {
+	turns, err := s.TraceTurns(ctx, principal, id)
+	if err != nil {
+		return nil, err
+	}
+	var out []session.TurnTrace
+	for _, n := range turns {
+		t, ok, err := s.TurnTrace(ctx, principal, id, n)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
 
 // New returns an empty store for one spec. Clean up with DeferCleanup.
 type New func() store.Store
@@ -55,6 +75,49 @@ func Run(newStore New) {
 	// The loop's own transcript contract.
 	sessiontest.RunStoreSuite(func() session.Store { return newStore() })
 	runSearch(newStore)
+	It("reads only the requested range of a scoped output", func() {
+		s := newStore()
+		c := ctx()
+		chat(s, "output-chat", "owner")
+		const key = "0123456789abcdef0123456789abcdef-report.txt"
+		data := []byte(strings.Repeat("€", 10000) + "END")
+		Expect(s.PutOutput(c, "owner", "output-chat", key, data, 1<<20)).To(Succeed())
+		for _, off := range []int64{0, 7, 30000, int64(len(data))} {
+			b, size, err := s.ReadOutputPage(c, "owner", "output-chat", key, off)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(size).To(Equal(int64(len(data))))
+			Expect(string(b)).To(Equal(string(data[off:min(size, off+session.OutputPageBytes)])))
+		}
+		_, _, err := s.ReadOutputPage(c, "another", "output-chat", key, 0)
+		Expect(err).To(MatchError(session.ErrNotFound))
+		_, _, err = s.ReadOutputPage(c, "owner", "output-chat", key, int64(len(data)+1))
+		Expect(err).To(MatchError(session.ErrInvalid))
+	})
+	It("serializes output publication with deletion and suppresses duplicate browser receipts", func() {
+		c := ctx()
+		s := newStore()
+		chat(s, "output-chat", "owner")
+		const key = "0123456789abcdef0123456789abcdef-report.txt"
+		done := make(chan error, 8)
+		for range 8 {
+			go func() { done <- s.AppendOutputOnce(c, "owner", "output-chat", "op", "receipt") }()
+		}
+		for range 8 {
+			Expect(<-done).To(Succeed())
+		}
+		entries, err := s.Entries(c, "output-chat", 0, 10)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entries).To(HaveLen(1))
+		go func() { done <- s.PutOutput(c, "owner", "output-chat", key, []byte("ok"), 16) }()
+		Expect(s.DeleteChat(c, "owner", "output-chat")).To(Succeed())
+		if err := <-done; err != nil {
+			Expect(err).To(MatchError(session.ErrNotFound))
+		}
+		Expect(s.PutOutput(c, "owner", "output-chat", key, []byte("late"), 16)).To(MatchError(session.ErrNotFound))
+		chat(s, "output-chat", "owner")
+		_, err = s.ReadOutput(c, "owner", "output-chat", key)
+		Expect(err).To(MatchError(session.ErrNotFound))
+	})
 
 	It("skill switches round-trip, survive a chat update and belong to the owner", func() {
 		s := newStore()
@@ -155,6 +218,25 @@ func Run(newStore New) {
 		Expect(s.SetMcpOff(ctx(), "alice", "c1", nil)).To(Succeed())
 		rec, _ = s.GetChat(ctx(), "alice", "c1")
 		Expect(rec.McpOff).To(BeEmpty(), "after clearing")
+	})
+
+	It("plugin switches round-trip, survive a chat update and belong to the owner", func() {
+		s := newStore()
+		chat(s, "c1", "alice")
+		Expect(s.SetPluginsOff(ctx(), "alice", "c1", []string{"in-1", "in-2"})).To(Succeed())
+		rec, err := s.GetChat(ctx(), "alice", "c1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rec.PluginsOff).To(Equal([]string{"in-1", "in-2"}))
+		stale := rec
+		stale.PluginsOff = nil
+		stale.Title, stale.Updated = "Renamed", t0.Add(time.Minute)
+		Expect(s.UpdateChat(ctx(), stale)).To(Succeed())
+		rec, _ = s.GetChat(ctx(), "alice", "c1")
+		Expect(rec.PluginsOff).To(HaveLen(2), "want the switches kept")
+		Expect(s.SetPluginsOff(ctx(), "bob", "c1", []string{"x"})).To(MatchError(session.ErrNotFound), "another principal's SetPluginsOff")
+		Expect(s.SetPluginsOff(ctx(), "alice", "c1", nil)).To(Succeed())
+		rec, _ = s.GetChat(ctx(), "alice", "c1")
+		Expect(rec.PluginsOff).To(BeEmpty(), "after clearing")
 	})
 
 	It("built-in tool switches round-trip, survive a chat update and belong to the owner", func() {
@@ -532,10 +614,11 @@ func Run(newStore New) {
 		s := newStore()
 		rec := session.ChatRecord{ID: "c1", Principal: "alice", Title: "New", Created: t0, Updated: t0, Kind: session.KindChat, Model: "qwen3",
 			AddonsOff: []string{"office"}, McpOff: []string{"connector:k1"}, BuiltinsOff: []string{"web"},
-			BuiltinsOn: []string{"saved_agents"}, SkillsOff: []string{"builtin:pdf"}}
+			BuiltinsOn: []string{"saved_agents"}, SkillsOff: []string{"builtin:pdf"}, PluginsOff: []string{"in-1"}}
 		Expect(s.CreateChat(ctx(), rec)).To(Succeed())
 		got, err := s.GetChat(ctx(), "alice", "c1")
 		Expect(err).NotTo(HaveOccurred())
+		Expect(got.PluginsOff).To(Equal([]string{"in-1"}))
 		Expect(got.AddonsOff).To(Equal([]string{"office"}))
 		Expect(got.McpOff).To(Equal([]string{"connector:k1"}))
 		Expect(got.BuiltinsOff).To(Equal([]string{"web"}))
@@ -546,14 +629,15 @@ func Run(newStore New) {
 	It("kind, parent, model, status and summary round-trip", func() {
 		s := newStore()
 		chat(s, "parent", "alice")
-		rec := session.ChatRecord{ID: "child", Principal: "alice", Title: "Sub", Created: t0, Updated: t0, Kind: session.KindSubAgent, ParentID: "parent", Model: "qwen3"}
+		rec := session.ChatRecord{ID: "child", Principal: "alice", Title: "Sub", Created: t0, Updated: t0, Kind: session.KindSubAgent, ParentID: "parent", ParentTurn: 3, Model: "qwen3"}
 		Expect(s.CreateChat(ctx(), rec)).To(Succeed())
-		rec.Status, rec.Updated = "done", t0.Add(time.Minute)
+		rec.Status, rec.Updated, rec.ParentTurn = "done", t0.Add(time.Minute), 0
 		Expect(s.UpdateChat(ctx(), rec)).To(Succeed())
 		got, err := s.GetChat(ctx(), "alice", "child")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(got.Kind).To(Equal(session.KindSubAgent), "got %+v", got)
 		Expect(got.ParentID).To(Equal("parent"))
+		Expect(got.ParentTurn).To(Equal(3))
 		Expect(got.Model).To(Equal("qwen3"))
 		Expect(got.Status).To(Equal("done"))
 	})
@@ -754,18 +838,234 @@ func Run(newStore New) {
 		Expect(got[1].Sender).To(BeNil())
 	})
 
+	It("a typed message stays typed until something that did not type it changes it", func() {
+		s := newStore()
+		chat(s, "c1", "alice")
+		for _, text := range []string{"kept", "changed by a program", "changed by its writer"} {
+			Expect(s.AddPendingTyped(ctx(), "alice", "c1", text)).Error().NotTo(HaveOccurred())
+		}
+		plain, err := s.AddPending(ctx(), "alice", "c1", "posted")
+		Expect(err).NotTo(HaveOccurred())
+		waiting, err := s.Pending(ctx(), "alice", "c1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s.EditPending(ctx(), "alice", "c1", waiting[1].ID, "other words", false, "")).To(Succeed())
+		Expect(s.EditPending(ctx(), "alice", "c1", waiting[2].ID, "my words", true, "")).To(Succeed())
+		Expect(s.EditPending(ctx(), "alice", "c1", plain.ID, "my words", true, "")).To(Succeed())
+		typed := func(ps []store.Pending) []bool {
+			var out []bool
+			for _, p := range ps {
+				out = append(out, p.Typed)
+			}
+			return out
+		}
+		got, err := s.TakePending(ctx(), "alice", "c1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(typed(got)).To(Equal([]bool{true, false, true, false}), "an edit never makes a message typed")
+		Expect(s.RestorePending(ctx(), "alice", "c1", []string{got[0].ID})).To(Succeed())
+		again, err := s.TakePending(ctx(), "alice", "c1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(typed(again)).To(Equal([]bool{true}))
+	})
+
+	It("a pending message with no sender keeps its destination until it is taken", func() {
+		s := newStore()
+		chat(s, "c1", "alice")
+		to := &session.Destination{Chat: "G1", Thread: "7", Direct: true, Sender: "U1"}
+		Expect(s.AddPendingTo(ctx(), "alice", "c1", "a report", to)).Error().NotTo(HaveOccurred())
+		got, err := s.TakePending(ctx(), "alice", "c1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(HaveLen(1))
+		Expect(got[0].To).To(Equal(to))
+		Expect(got[0].Sender).To(BeNil())
+	})
+
+	It("keeps who set up the work that a message or a sub-agent comes from, and drops it with an edit", func() {
+		s := newStore()
+		chat(s, "c1", "alice")
+		by := &session.SetBy{Binding: "b1", Senders: []session.SetBySender{{ID: "U1", Username: "ada", Chat: "G1", Thread: "7", Roles: []string{"r1"}}}}
+		to := &session.Destination{Chat: "G1", Thread: "7", Sender: "U1"}
+		for _, text := range []string{"a report", "a changed report"} {
+			Expect(s.AddPendingSetBy(ctx(), "alice", "c1", text, to, by)).Error().NotTo(HaveOccurred())
+		}
+		waiting, err := s.Pending(ctx(), "alice", "c1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s.EditPending(ctx(), "alice", "c1", waiting[1].ID, "other words", false, "")).To(Succeed())
+		got, err := s.TakePending(ctx(), "alice", "c1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(HaveLen(2))
+		Expect(got[0].SetBy).To(Equal(by))
+		Expect(got[0].To).To(Equal(to))
+		Expect(got[1].SetBy).To(BeNil())
+		Expect(s.RestorePending(ctx(), "alice", "c1", []string{got[0].ID})).To(Succeed())
+		again, err := s.TakePending(ctx(), "alice", "c1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(again).To(HaveLen(1))
+		Expect(again[0].SetBy).To(Equal(by))
+
+		Expect(s.CreateChat(ctx(), session.ChatRecord{ID: "sub", Principal: "alice", Kind: session.KindSubAgent, ParentID: "c1",
+			SetBy: &session.SetBy{Typed: true}, Created: time.Now(), Updated: time.Now()})).To(Succeed())
+		rec, err := s.GetChat(ctx(), "alice", "sub")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rec.SetBy).To(Equal(&session.SetBy{Typed: true}))
+		rec.Title = "renamed"
+		Expect(s.UpdateChat(ctx(), rec)).To(Succeed())
+		rec, err = s.GetChat(ctx(), "alice", "sub")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rec.SetBy).To(Equal(&session.SetBy{Typed: true}))
+		plain, err := s.GetChat(ctx(), "alice", "c1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(plain.SetBy).To(BeNil())
+	})
+
+	It("lists the interrupted chats that hold waiting messages", func() {
+		s := newStore()
+		for _, id := range []string{"c1", "c2", "c3"} {
+			chat(s, id, "alice")
+			Expect(s.ClaimTurn(ctx(), "alice", id, "run-"+id)).To(Succeed())
+		}
+		Expect(s.AddPending(ctx(), "alice", "c1", "waits")).Error().NotTo(HaveOccurred())
+		Expect(s.AddPending(ctx(), "alice", "c3", "waits")).Error().NotTo(HaveOccurred())
+		Expect(s.Stranded(ctx(), true)).To(BeEmpty(), "a running turn takes its messages itself")
+		Expect(s.ReleaseTurn(ctx(), "alice", "c1", "run-c1", store.TurnInterrupted)).To(Succeed())
+		Expect(s.ReleaseTurn(ctx(), "alice", "c2", "run-c2", store.TurnInterrupted)).To(Succeed())
+		Expect(s.ReleaseTurn(ctx(), "alice", "c3", "run-c3", store.TurnDone)).To(Succeed())
+		Expect(s.Stranded(ctx(), false)).To(Equal([]store.ReapedTurn{{Principal: "alice", ChatID: "c1"}}))
+		Expect(s.JoinWaitLine(ctx(), "alice", "c1", "a1", 0, time.Hour)).Error().NotTo(HaveOccurred())
+		Expect(s.Stranded(ctx(), false)).To(BeEmpty(), "the line of the agent starts what a chat in it holds")
+		Expect(s.Stranded(ctx(), true)).To(HaveLen(1))
+	})
+
 	It("edit and cancel work until the message is taken", func() {
 		s := newStore()
 		chat(s, "c1", "alice")
 		a, _ := s.AddPending(ctx(), "alice", "c1", "keep")
 		b, _ := s.AddPending(ctx(), "alice", "c1", "drop")
 		c, _ := s.AddPending(ctx(), "alice", "c1", "typo")
-		Expect(s.EditPending(ctx(), "alice", "c1", c.ID, "fixed")).To(Succeed())
+		Expect(s.EditPending(ctx(), "alice", "c1", c.ID, "fixed", false, "")).To(Succeed())
 		Expect(s.CancelPending(ctx(), "alice", "c1", b.ID)).To(Succeed())
 		got, _ := s.TakePending(ctx(), "alice", "c1")
 		Expect(texts(got)).To(Equal([]string{"keep", "fixed"}), "taken")
-		Expect(s.EditPending(ctx(), "alice", "c1", a.ID, "late")).To(MatchError(store.ErrDelivered), "edit after take")
+		Expect(s.EditPending(ctx(), "alice", "c1", a.ID, "late", false, "")).To(MatchError(store.ErrDelivered), "edit after take")
 		Expect(s.CancelPending(ctx(), "alice", "c1", a.ID)).To(MatchError(store.ErrDelivered), "cancel after take")
+	})
+
+	Describe("a message held for an edit", func() {
+		queue := func(s store.Store, words ...string) []store.Pending {
+			chat(s, "c1", "alice")
+			for _, x := range words {
+				Expect(s.AddPending(ctx(), "alice", "c1", x)).Error().NotTo(HaveOccurred())
+			}
+			ps, err := s.Pending(ctx(), "alice", "c1")
+			Expect(err).NotTo(HaveOccurred())
+			return ps
+		}
+		waiting := func(s store.Store) []store.Pending {
+			ps, err := s.Pending(ctx(), "alice", "c1")
+			Expect(err).NotTo(HaveOccurred())
+			return ps
+		}
+		take := func(s store.Store) []string {
+			got, err := s.TakePending(ctx(), "alice", "c1")
+			Expect(err).NotTo(HaveOccurred())
+			for _, p := range got {
+				Expect(p.HeldBy).To(BeEmpty())
+				Expect(p.StartOwed).To(BeFalse())
+			}
+			return texts(got)
+		}
+
+		It("is not taken, and neither is what came after it", func() {
+			s := newStore()
+			ps := queue(s, "one", "two", "three")
+			m, err := s.HoldPending(ctx(), "alice", "c1", ps[1].ID, "h", time.Hour)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(m.Text).To(Equal("two"))
+			Expect(m.Held).To(BeTrue())
+			held := waiting(s)
+			Expect([]bool{held[0].Held, held[1].Held, held[2].Held}).To(Equal([]bool{false, true, false}))
+			Expect(take(s)).To(Equal([]string{"one"}))
+			Expect(take(s)).To(BeEmpty())
+			Expect(s.AddPending(ctx(), "alice", "c1", "four")).Error().NotTo(HaveOccurred())
+			Expect(take(s)).To(BeEmpty(), "a new message does not overtake it")
+
+			Expect(s.EditPending(ctx(), "alice", "c1", ps[1].ID, "TWO", false, "h")).To(Succeed())
+			Expect(take(s)).To(Equal([]string{"TWO", "three", "four"}))
+		})
+
+		It("goes on after a release, by its own hold only", func() {
+			s := newStore()
+			ps := queue(s, "one", "two")
+			Expect(s.HoldPending(ctx(), "alice", "c1", ps[0].ID, "h", time.Hour)).Error().NotTo(HaveOccurred())
+			Expect(s.HoldPending(ctx(), "alice", "c1", ps[0].ID, "other", time.Hour)).Error().To(MatchError(store.ErrHeld))
+			Expect(s.EditPending(ctx(), "alice", "c1", ps[0].ID, "x", false, "other")).To(MatchError(store.ErrHeld))
+			Expect(s.EditPending(ctx(), "alice", "c1", ps[0].ID, "x", false, "")).To(MatchError(store.ErrHeld))
+			Expect(s.ReleasePending(ctx(), "alice", "c1", ps[0].ID, "other")).To(Succeed())
+			Expect(take(s)).To(BeEmpty(), "another hold does not release it")
+			Expect(s.ReleasePending(ctx(), "alice", "c1", ps[0].ID, "h")).To(Succeed())
+			Expect(take(s)).To(Equal([]string{"one", "two"}))
+			Expect(s.ReleasePending(ctx(), "alice", "c1", ps[0].ID, "h")).To(Succeed(), "a late release")
+			Expect(s.ReleasePending(ctx(), "alice", "c1", "nope", "h")).To(Succeed())
+			Expect(s.HoldPending(ctx(), "alice", "c1", ps[0].ID, "h", time.Hour)).Error().To(MatchError(store.ErrDelivered))
+			Expect(s.HoldPending(ctx(), "alice", "c1", "nope", "h", time.Hour)).Error().To(MatchError(session.ErrNotFound))
+		})
+
+		It("can be removed, which frees what came after it", func() {
+			s := newStore()
+			ps := queue(s, "one", "two")
+			Expect(s.HoldPending(ctx(), "alice", "c1", ps[0].ID, "h", time.Hour)).Error().NotTo(HaveOccurred())
+			Expect(s.CancelPending(ctx(), "alice", "c1", ps[0].ID)).To(Succeed())
+			Expect(take(s)).To(Equal([]string{"two"}))
+		})
+
+		It("lapses unless it is renewed, and is listed until that was dealt with", func() {
+			s := newStore()
+			ps := queue(s, "one", "two")
+			hold := func(d time.Duration) {
+				Expect(s.HoldPending(ctx(), "alice", "c1", ps[0].ID, "h", d)).Error().NotTo(HaveOccurred())
+			}
+			hold(time.Hour)
+			Expect(s.HoldsEnded(ctx())).To(BeEmpty())
+			hold(-time.Second) // a renewal replaces the time
+			Expect(waiting(s)[0].Held).To(BeFalse())
+			Expect(s.HoldsEnded(ctx())).To(Equal([]store.ReapedTurn{{Principal: "alice", ChatID: "c1"}}))
+			hold(time.Hour)
+			Expect(s.HoldsEnded(ctx())).To(BeEmpty(), "renewed late, while nobody took the message")
+			Expect(s.DropEndedHolds(ctx(), "alice", "c1")).To(Succeed())
+			Expect(waiting(s)[0].Held).To(BeTrue(), "a live hold stays")
+
+			hold(-time.Second)
+			Expect(s.ClaimTurn(ctx(), "alice", "c1", "r")).To(Succeed())
+			Expect(s.HoldsEnded(ctx())).To(BeEmpty(), "the running turn finds the message itself")
+			Expect(s.ReleaseTurn(ctx(), "alice", "c1", "r", store.TurnDone)).To(Succeed())
+			Expect(s.EditPending(ctx(), "alice", "c1", ps[1].ID, "TWO", false, "")).To(Succeed())
+			Expect(s.HoldPending(ctx(), "alice", "c1", ps[0].ID, "next", -time.Second)).Error().NotTo(HaveOccurred(), "a lapsed hold keeps nobody out")
+			Expect(s.DropEndedHolds(ctx(), "alice", "c1")).To(Succeed())
+			Expect(s.HoldsEnded(ctx())).To(BeEmpty())
+			Expect(take(s)).To(Equal([]string{"one", "TWO"}))
+		})
+
+		It("remembers that a turn is owed, only while something is held", func() {
+			s := newStore()
+			ps := queue(s, "one", "two")
+			Expect(s.OweStart(ctx(), "alice", "c1")).To(BeFalse())
+			Expect(waiting(s)[0].StartOwed).To(BeFalse())
+			Expect(s.HoldPending(ctx(), "alice", "c1", ps[0].ID, "h", time.Hour)).Error().NotTo(HaveOccurred())
+			Expect(s.OweStart(ctx(), "alice", "c1")).To(BeTrue())
+			Expect(s.CancelPending(ctx(), "alice", "c1", ps[0].ID)).To(Succeed())
+			Expect(waiting(s)[0].StartOwed).To(BeTrue(), "the message left knows it too")
+			Expect(s.ForgetStart(ctx(), "alice", "c1")).To(Succeed())
+			Expect(waiting(s)[0].StartOwed).To(BeFalse())
+		})
+
+		It("belongs to the owner of the chat", func() {
+			s := newStore()
+			ps := queue(s, "one")
+			Expect(s.HoldPending(ctx(), "bob", "c1", ps[0].ID, "h", time.Hour)).Error().To(MatchError(session.ErrNotFound))
+			Expect(s.ReleasePending(ctx(), "bob", "c1", ps[0].ID, "h")).To(MatchError(session.ErrNotFound))
+			Expect(s.OweStart(ctx(), "bob", "c1")).Error().To(MatchError(session.ErrNotFound))
+			Expect(s.ForgetStart(ctx(), "bob", "c1")).To(MatchError(session.ErrNotFound))
+			Expect(s.DropEndedHolds(ctx(), "bob", "c1")).To(MatchError(session.ErrNotFound))
+		})
 	})
 
 	It("restore puts taken messages back in their original order", func() {
@@ -784,6 +1084,205 @@ func Run(newStore New) {
 		Expect(texts(got)).To(Equal([]string{"one", "two", "three"}), "after restore")
 	})
 
+	Describe("the traces of the turns", func() {
+		trace := func(turn int, text string) session.TurnTrace {
+			return session.TurnTrace{Turn: turn, Segments: []session.TraceStep{{
+				Messages: []openai.ChatCompletionMessage{{Role: "user", Content: text}},
+			}}}
+		}
+		read := func(s store.Store, id string) []string {
+			ts, err := Traces(ctx(), s, "alice", id)
+			Expect(err).NotTo(HaveOccurred())
+			var out []string
+			for _, t := range ts {
+				out = append(out, fmt.Sprintf("%d %s", t.Turn, t.Segments[0].Messages[0].Content))
+			}
+			return out
+		}
+
+		It("keeps one record per turn, ordered by turn, for the owner only", func() {
+			s := newStore()
+			chat(s, "c1", "alice")
+			chat(s, "c2", "alice")
+			Expect(read(s, "c1")).To(BeEmpty())
+			Expect(s.PutTrace(ctx(), "alice", "c1", trace(10, "ten"))).To(Succeed())
+			Expect(s.PutTrace(ctx(), "alice", "c1", trace(2, "two"))).To(Succeed())
+			Expect(s.PutTrace(ctx(), "alice", "c2", trace(2, "other chat"))).To(Succeed())
+			Expect(read(s, "c1")).To(Equal([]string{"2 two", "10 ten"}))
+			full := trace(2, "two again")
+			full.Truncated = true
+			Expect(s.PutTrace(ctx(), "alice", "c1", full)).To(Succeed())
+			Expect(read(s, "c1")).To(Equal([]string{"2 two again", "10 ten"}))
+			ts, err := Traces(ctx(), s, "alice", "c1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ts[0].Truncated).To(BeTrue())
+
+			Expect(s.PutTrace(ctx(), "bob", "c1", trace(2, "x"))).To(MatchError(session.ErrNotFound))
+			_, err = s.TraceTurns(ctx(), "bob", "c1")
+			Expect(err).To(MatchError(session.ErrNotFound))
+			_, err = s.TraceTurns(ctx(), "alice", "missing")
+			Expect(err).To(MatchError(session.ErrNotFound))
+			Expect(s.PutTrace(ctx(), "alice", "missing", trace(1, "x"))).To(MatchError(session.ErrNotFound))
+			Expect(read(s, "c1")).To(HaveLen(2))
+		})
+
+		It("lists the turns with a record, in order, for the owner only", func() {
+			s := newStore()
+			chat(s, "c1", "alice")
+			chat(s, "c2", "alice")
+			Expect(s.TraceTurns(ctx(), "alice", "c1")).To(BeEmpty())
+			for _, turn := range []int{10, 2, 2} {
+				Expect(s.PutTrace(ctx(), "alice", "c1", trace(turn, "t"))).To(Succeed())
+			}
+			Expect(s.PutTrace(ctx(), "alice", "c2", trace(5, "other chat"))).To(Succeed())
+			Expect(s.TraceTurns(ctx(), "alice", "c1")).To(Equal([]int{2, 10}))
+			_, err := s.TraceTurns(ctx(), "bob", "c1")
+			Expect(err).To(MatchError(session.ErrNotFound))
+			_, err = s.TraceTurns(ctx(), "alice", "missing")
+			Expect(err).To(MatchError(session.ErrNotFound))
+		})
+
+		It("reads the record of one turn, for the owner only", func() {
+			s := newStore()
+			chat(s, "c1", "alice")
+			chat(s, "c2", "alice")
+			Expect(s.PutTrace(ctx(), "alice", "c1", trace(1, "one"))).To(Succeed())
+			Expect(s.PutTrace(ctx(), "alice", "c1", trace(2, "two"))).To(Succeed())
+			got, ok, err := s.TurnTrace(ctx(), "alice", "c1", 2)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ok).To(BeTrue())
+			Expect(got).To(Equal(trace(2, "two")))
+			for _, id := range []string{"c1", "c2"} {
+				_, ok, err = s.TurnTrace(ctx(), "alice", id, 3)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(ok).To(BeFalse())
+			}
+			_, _, err = s.TurnTrace(ctx(), "bob", "c1", 1)
+			Expect(err).To(MatchError(session.ErrNotFound))
+			_, _, err = s.TurnTrace(ctx(), "alice", "missing", 1)
+			Expect(err).To(MatchError(session.ErrNotFound))
+		})
+
+		It("never takes a record of a removed turn again", func() {
+			s := newStore()
+			chat(s, "c1", "alice")
+			chat(s, "c2", "alice")
+			for turn := 1; turn <= 3; turn++ {
+				_, err := s.AppendEntry(ctx(), "c1", session.Entry{Turn: turn, Role: session.RoleUser, Text: "x"})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(s.TruncateEntries(ctx(), "alice", "c1", 1)).To(Succeed())
+			for turn := 1; turn <= 4; turn++ {
+				Expect(s.PutTrace(ctx(), "alice", "c1", trace(turn, "late"))).To(Succeed(), "a refusal is silent")
+			}
+			Expect(read(s, "c1")).To(Equal([]string{"4 late"}))
+			Expect(s.PutTrace(ctx(), "alice", "c2", trace(1, "other chat"))).To(Succeed())
+			Expect(read(s, "c2")).To(HaveLen(1))
+			// A later cut of an earlier turn does not lower the floor.
+			Expect(s.TruncateEntries(ctx(), "alice", "c1", 0)).To(Succeed())
+			Expect(s.PutTrace(ctx(), "alice", "c1", trace(3, "late"))).To(Succeed())
+			Expect(read(s, "c1")).To(BeEmpty())
+		})
+
+		It("does not number a turn as a removed one", func() {
+			// A turn that did not end, or a forked chat, has entries of a turn
+			// past the count of the record. The next turn must not take that
+			// number, or its record would be refused.
+			s := newStore()
+			chat(s, "c1", "alice")
+			_, err := s.AppendEntry(ctx(), "c1", session.Entry{Turn: 2, Role: session.RoleUser, Text: "x"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(s.TruncateEntries(ctx(), "alice", "c1", 0)).To(Succeed())
+			rec, err := s.GetChat(ctx(), "alice", "c1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(rec.Turns).To(Equal(2))
+		})
+
+		It("is dropped for good on request, for the owner only", func() {
+			s := newStore()
+			chat(s, "c1", "alice")
+			chat(s, "c2", "alice")
+			Expect(s.PutTrace(ctx(), "alice", "c1", trace(1, "one"))).To(Succeed())
+			Expect(s.PutTrace(ctx(), "alice", "c2", trace(1, "other chat"))).To(Succeed())
+			Expect(s.DropTraces(ctx(), "bob", "c1")).To(MatchError(session.ErrNotFound))
+			Expect(s.DropTraces(ctx(), "alice", "missing")).To(MatchError(session.ErrNotFound))
+			Expect(read(s, "c1")).To(HaveLen(1))
+			Expect(s.DropTraces(ctx(), "alice", "c1")).To(Succeed())
+			Expect(read(s, "c1")).To(BeEmpty())
+			for _, turn := range []int{1, 2, 1000} {
+				Expect(s.PutTrace(ctx(), "alice", "c1", trace(turn, "late"))).To(Succeed(), "a refusal is silent")
+			}
+			Expect(read(s, "c1")).To(BeEmpty())
+			// A later cut does not lower the floor.
+			Expect(s.TruncateEntries(ctx(), "alice", "c1", 0)).To(Succeed())
+			Expect(s.PutTrace(ctx(), "alice", "c1", trace(1, "late"))).To(Succeed())
+			Expect(read(s, "c1")).To(BeEmpty())
+			Expect(read(s, "c2")).To(HaveLen(1))
+		})
+
+		It("goes with the chat", func() {
+			s := newStore()
+			chat(s, "c1", "alice")
+			Expect(s.PutTrace(ctx(), "alice", "c1", trace(1, "secret"))).To(Succeed())
+			Expect(s.DeleteChat(ctx(), "alice", "c1")).To(Succeed())
+			_, err := s.TraceTurns(ctx(), "alice", "c1")
+			Expect(err).To(MatchError(session.ErrNotFound))
+			chat(s, "c1", "alice")
+			Expect(read(s, "c1")).To(BeEmpty())
+		})
+
+		It("goes with the turns that a truncate removes", func() {
+			s := newStore()
+			chat(s, "c1", "alice")
+			chat(s, "c2", "alice")
+			for turn := 1; turn <= 3; turn++ {
+				for _, role := range []string{session.RoleUser, session.RoleAssistant} {
+					_, err := s.AppendEntry(ctx(), "c1", session.Entry{Turn: turn, Role: role, Text: "x"})
+					Expect(err).NotTo(HaveOccurred())
+				}
+				Expect(s.PutTrace(ctx(), "alice", "c1", trace(turn, "t"))).To(Succeed())
+			}
+			Expect(s.PutTrace(ctx(), "alice", "c2", trace(3, "other chat"))).To(Succeed())
+			Expect(s.TruncateEntries(ctx(), "bob", "c1", 0)).To(MatchError(session.ErrNotFound))
+			Expect(read(s, "c1")).To(HaveLen(3))
+			// The cut is inside turn 2: what it sent is no longer all there.
+			Expect(s.TruncateEntries(ctx(), "alice", "c1", 3)).To(Succeed())
+			Expect(read(s, "c1")).To(Equal([]string{"1 t"}))
+			Expect(s.TruncateEntries(ctx(), "alice", "c1", 0)).To(Succeed())
+			Expect(read(s, "c1")).To(BeEmpty())
+			Expect(read(s, "c2")).To(HaveLen(1))
+		})
+
+		It("goes with a turn that is cut after its thread entry", func() {
+			s := newStore()
+			chat(s, "c1", "alice")
+			for _, e := range []session.Entry{
+				{Turn: 1, Role: session.RoleUser}, {Turn: 1, Role: session.RoleAssistant},
+				{Turn: 2, Role: session.RoleThread}, {Turn: 2, Role: session.RoleUser}, {Turn: 2, Role: session.RoleAssistant},
+			} {
+				e.Text = "x"
+				_, err := s.AppendEntry(ctx(), "c1", e)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(s.PutTrace(ctx(), "alice", "c1", trace(1, "t"))).To(Succeed())
+			Expect(s.PutTrace(ctx(), "alice", "c1", trace(2, "t"))).To(Succeed())
+			Expect(s.TruncateEntries(ctx(), "alice", "c1", 3)).To(Succeed())
+			Expect(read(s, "c1")).To(Equal([]string{"1 t"}))
+		})
+
+		It("stays when a truncate removes no entry of a turn", func() {
+			s := newStore()
+			chat(s, "c1", "alice")
+			for _, turn := range []int{1, 0} {
+				_, err := s.AppendEntry(ctx(), "c1", session.Entry{Turn: turn, Role: session.RoleUser, Text: "x"})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(s.PutTrace(ctx(), "alice", "c1", trace(1, "t"))).To(Succeed())
+			Expect(s.TruncateEntries(ctx(), "alice", "c1", 1)).To(Succeed())
+			Expect(read(s, "c1")).To(Equal([]string{"1 t"}))
+		})
+	})
+
 	It("another principal sees ErrNotFound for every call", func() {
 		s := newStore()
 		chat(s, "c1", "alice")
@@ -791,7 +1290,7 @@ func Run(newStore New) {
 		calls := map[string]error{}
 		_, calls["AddPending"] = s.AddPending(ctx(), "bob", "c1", "x")
 		_, calls["Pending"] = s.Pending(ctx(), "bob", "c1")
-		calls["EditPending"] = s.EditPending(ctx(), "bob", "c1", p.ID, "x")
+		calls["EditPending"] = s.EditPending(ctx(), "bob", "c1", p.ID, "x", false, "")
 		calls["CancelPending"] = s.CancelPending(ctx(), "bob", "c1", p.ID)
 		_, calls["TakePending"] = s.TakePending(ctx(), "bob", "c1")
 		calls["RestorePending"] = s.RestorePending(ctx(), "bob", "c1", []string{p.ID})
@@ -833,6 +1332,112 @@ func Run(newStore New) {
 		Expect(other).To(BeEmpty(), "ClaimTurn failed unexpectedly")
 		Expect(wins).To(BeEquivalentTo(1))
 		Expect(busy).To(BeEquivalentTo(7))
+	})
+
+	Describe("the limits of runs at once of an agent", func() {
+		agentChat := func(s store.Store, id, principal, agent, kind string) {
+			Expect(s.CreateChat(ctx(), session.ChatRecord{ID: id, Principal: principal, Title: "New chat", AgentID: agent, Kind: kind, Created: t0, Updated: t0})).To(Succeed())
+		}
+
+		It("refuses a claim past the limit of the agent, across people, and counts the claims", func() {
+			s := newStore()
+			agentChat(s, "c1", "alice", "ag1", "")
+			agentChat(s, "c2", "bob", "ag1", "")
+			agentChat(s, "c3", "alice", "ag2", "")
+			l := store.RunLimits{Agent: "ag1", AgentAtOnce: 1}
+			Expect(s.ClaimTurnFor(ctx(), "alice", "c1", "r1", l)).To(Succeed())
+			Expect(s.ClaimTurnFor(ctx(), "bob", "c2", "r2", l)).To(MatchError(store.ErrAgentBusy))
+			Expect(s.ClaimTurnFor(ctx(), "alice", "c1", "r9", l)).To(MatchError(store.ErrTurnRunning), "a claimed chat is not busy for the agent")
+			Expect(s.ClaimTurnFor(ctx(), "alice", "c3", "r3", store.RunLimits{Agent: "ag2", AgentAtOnce: 1})).To(Succeed(), "another agent has its own place")
+			n, err := s.RunsOf(ctx(), "ag1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n).To(Equal(store.RunCount{Agent: 1, Server: 2}))
+			Expect(s.ReleaseTurn(ctx(), "alice", "c1", "r1", store.TurnDone)).To(Succeed())
+			Expect(s.ClaimTurnFor(ctx(), "bob", "c2", "r2", l)).To(Succeed(), "the place is free again")
+		})
+
+		It("refuses a claim past the limit of the server and never counts or refuses a sub-agent", func() {
+			s := newStore()
+			agentChat(s, "c1", "alice", "ag1", "")
+			agentChat(s, "c2", "alice", "ag2", "")
+			agentChat(s, "sub", "alice", "ag2", session.KindSubAgent)
+			Expect(s.ClaimTurnFor(ctx(), "alice", "c1", "r1", store.RunLimits{Agent: "ag1", ServerAtOnce: 1})).To(Succeed())
+			Expect(s.ClaimTurnFor(ctx(), "alice", "c2", "r2", store.RunLimits{Agent: "ag2", ServerAtOnce: 1})).To(MatchError(store.ErrAgentBusy))
+			Expect(s.ClaimTurnFor(ctx(), "alice", "sub", "r3", store.RunLimits{Agent: "ag2", AgentAtOnce: 1, ServerAtOnce: 1})).To(Succeed())
+			n, _ := s.RunsOf(ctx(), "ag2")
+			Expect(n).To(Equal(store.RunCount{Agent: 0, Server: 1}))
+		})
+
+		It("lets exactly the free places go when claims race", func() {
+			s := newStore()
+			for i := range 6 {
+				agentChat(s, fmt.Sprintf("c%d", i), "alice", "ag1", "")
+			}
+			var wins int32
+			var wg sync.WaitGroup
+			for i := range 6 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer GinkgoRecover()
+					err := s.ClaimTurnFor(ctx(), "alice", fmt.Sprintf("c%d", i), fmt.Sprintf("r%d", i), store.RunLimits{Agent: "ag1", AgentAtOnce: 2})
+					if err == nil {
+						atomic.AddInt32(&wins, 1)
+					} else {
+						Expect(err).To(MatchError(store.ErrAgentBusy))
+					}
+				}()
+			}
+			wg.Wait()
+			Expect(wins).To(BeEquivalentTo(2))
+		})
+
+		It("lapses a place that is older than the timeout", func() {
+			s := newStore()
+			agentChat(s, "c1", "alice", "ag1", "")
+			agentChat(s, "c2", "alice", "ag1", "")
+			first, err := s.JoinWaitLine(ctx(), "alice", "c1", "ag1", 1, 50*time.Millisecond)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = s.JoinWaitLine(ctx(), "alice", "c2", "ag1", 1, 50*time.Millisecond)
+			Expect(err).To(MatchError(store.ErrWaitLineFull))
+			time.Sleep(120 * time.Millisecond)
+			_, err = s.JoinWaitLine(ctx(), "alice", "c2", "ag1", 1, 50*time.Millisecond)
+			Expect(err).NotTo(HaveOccurred(), "a lapsed place does not count against the cap")
+			again, err := s.JoinWaitLine(ctx(), "alice", "c1", "ag1", 5, 50*time.Millisecond)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(again.Since.After(first.Since)).To(BeTrue(), "a lapsed place starts again at the end")
+		})
+
+		It("keeps a line: oldest first, a place kept, a cap, and a claim leaves it", func() {
+			s := newStore()
+			for _, id := range []string{"c1", "c2", "c3"} {
+				agentChat(s, id, "alice", "ag1", "")
+			}
+			w1, err := s.JoinWaitLine(ctx(), "alice", "c1", "ag1", 2, 0)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = s.JoinWaitLine(ctx(), "alice", "c2", "ag1", 2, 0)
+			Expect(err).NotTo(HaveOccurred())
+			again, err := s.JoinWaitLine(ctx(), "alice", "c1", "ag1", 2, 0)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(again.Since.Equal(w1.Since)).To(BeTrue(), "joining twice keeps the place")
+			_, err = s.JoinWaitLine(ctx(), "alice", "c3", "ag1", 2, 0)
+			Expect(err).To(MatchError(store.ErrWaitLineFull))
+			line, err := s.WaitLine(ctx(), "ag1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect([]string{line[0].ChatID, line[1].ChatID}).To(Equal([]string{"c1", "c2"}))
+			Expect(line).To(HaveLen(2))
+			all, _ := s.WaitLine(ctx(), "")
+			Expect(all).To(HaveLen(2))
+			Expect(s.ClaimTurnFor(ctx(), "alice", "c1", "r1", store.RunLimits{Agent: "ag1", AgentAtOnce: 2})).To(Succeed())
+			line, _ = s.WaitLine(ctx(), "ag1")
+			Expect(line).To(HaveLen(1), "a claim takes the chat out of the line")
+			Expect(s.LeaveWaitLine(ctx(), "alice", "c2")).To(Succeed())
+			Expect(s.LeaveWaitLine(ctx(), "alice", "c2")).To(Succeed(), "leaving twice is fine")
+			line, _ = s.WaitLine(ctx(), "ag1")
+			Expect(line).To(BeEmpty())
+			_, err = s.JoinWaitLine(ctx(), "bob", "c3", "ag1", 2, 0)
+			Expect(err).To(MatchError(session.ErrNotFound))
+		})
 	})
 
 	It("release frees the chat and records the outcome", func() {
@@ -1200,9 +1805,9 @@ func Run(newStore New) {
 // handle on the same storage (a reopened store), which proves persistence.
 func Seed(s store.Store) {
 	Expect(s.CreateChat(ctx(), session.ChatRecord{ID: "seed", Principal: "alice", Title: "Kept", Created: t0, Updated: t0})).To(Succeed())
-	Expect(s.AppendEntry(ctx(), "seed", session.Entry{Role: "user", Text: "hello", Note: "\n\n[Text of a.pdf:\nx]",
+	Expect(s.AppendEntry(ctx(), "seed", session.Entry{Role: "user", Text: "hello", Note: "\n\n[Text of a.pdf:\nx]", WebOnly: true,
 		Attachments: []session.Attachment{{Path: "/Chats/c/a.pdf", Name: "a.pdf", Size: 9, Mime: "application/pdf", Version: 1}}})).Error().NotTo(HaveOccurred())
-	Expect(s.AppendEntry(ctx(), "seed", session.Entry{Role: "user", Text: "check the build", Loop: &session.LoopMark{ID: "l1", Run: 4, SelfPaced: true}})).Error().NotTo(HaveOccurred())
+	Expect(s.AppendEntry(ctx(), "seed", session.Entry{Role: "user", Text: "check the build", Loop: &session.LoopMark{ID: "l1", Run: 4, SelfPaced: true, Wait: &session.WaitMark{End: "condition_met", Checks: 2, Reason: "the build"}}})).Error().NotTo(HaveOccurred())
 	Expect(s.AddPending(ctx(), "alice", "seed", "waiting")).Error().NotTo(HaveOccurred())
 	Expect(s.ClaimTurn(ctx(), "alice", "seed", "r1")).To(Succeed())
 	Expect(s.ReleaseTurn(ctx(), "alice", "seed", "r1", store.TurnStopped)).To(Succeed())
@@ -1218,7 +1823,8 @@ func CheckSeed(s store.Store) {
 	Expect(es).To(HaveLen(2), "Entries = %+v", es)
 	Expect(es[0].Text).To(Equal("hello"))
 	Expect(es[0].Loop).To(BeNil())
-	Expect(es[1].Loop).To(Equal(&session.LoopMark{ID: "l1", Run: 4, SelfPaced: true}), "the loop run of a message")
+	Expect(es[1].Loop).To(Equal(&session.LoopMark{ID: "l1", Run: 4, SelfPaced: true, Wait: &session.WaitMark{End: "condition_met", Checks: 2, Reason: "the build"}}), "the loop run of a message")
+	Expect([]bool{es[0].WebOnly, es[1].WebOnly}).To(Equal([]bool{true, false}), "which turns stay on the web page")
 	Expect(es[0].Note).To(Equal("\n\n[Text of a.pdf:\nx]"))
 	Expect(es[0].Attachments).To(Equal([]session.Attachment{{Path: "/Chats/c/a.pdf", Name: "a.pdf", Size: 9, Mime: "application/pdf", Version: 1}}))
 	ps, err := s.Pending(ctx(), "alice", "seed")

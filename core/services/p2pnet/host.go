@@ -16,6 +16,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/core/routing"
+	"github.com/libp2p/go-libp2p/p2p/host/autorelay"
 	"github.com/libp2p/go-libp2p/p2p/net/connmgr"
 	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
 	"github.com/mudler/xlog"
@@ -73,6 +74,12 @@ type Config struct {
 	// StaticRelays are the relays the host keeps a reservation on, so that
 	// peers behind a NAT can reach it.
 	StaticRelays []peer.AddrInfo
+	// FixedRelays makes StaticRelays the entire relay policy, with no DHT
+	// candidate fallback. Without carriers or FixedHints, circuits are disabled.
+	FixedRelays bool
+	// FixedHints adds punch-only peers to a fixed dial policy. These IDs are
+	// never passed to AutoRelay or used as implicit carriers.
+	FixedHints []peer.ID
 	// RelayRetry is how long the host waits before it asks a relay again for
 	// a reservation after a failure, and the shortest time between two
 	// searches for relay candidates. Zero means DefaultRelayRetry. The
@@ -81,6 +88,15 @@ type Config struct {
 	RelayRetry time.Duration
 	// MDNS finds peers on the local network.
 	MDNS bool
+	// LANPair enables local pairing only when MDNS is also on.
+	LANPair *LANPairing
+	// NoReservations keeps AutoRelay off: the host holds no relay
+	// reservation, so no peer can reach it through a relay. It is for hosts
+	// that only dial out. A hole punch does not need one on the dialling
+	// side: the peer that holds the reservation starts it, and this host
+	// needs only its listen addresses and the addresses that its peers
+	// observe.
+	NoReservations bool
 	// PortMapping asks the router for a port mapping (UPnP, NAT-PMP).
 	PortMapping bool
 	// Gate admits peers and streams. Nil means an empty Allowlist: no
@@ -88,6 +104,10 @@ type Config struct {
 	Gate Gate
 	// UserAgent is sent in the identify protocol. Empty means "localai".
 	UserAgent string
+	// PrivateHints lets Dial use hint relays at private and loopback
+	// addresses. By default Dial uses only the public IP addresses of a
+	// hint (see WithHints). Only tests and closed labs set it.
+	PrivateHints bool
 }
 
 // Host is a libp2p host with LocalAI's admission rules. It is safe for
@@ -97,14 +117,21 @@ type Host struct {
 	dht   atomic.Pointer[dht.IpfsDHT]
 	gate  Gate
 	disco *mdnsRunner
+	lan   *lanDiscovery
 	addrs *addrWatcher
 	punch *punchTracer
+	hints *hintRelays
 	reach atomic.Int32
 	sub   event.Subscription
 	// redial is nil when the gate cannot name the paired peers.
 	redial *redialer
 
-	static []peer.AddrInfo
+	inviteFinder *autorelay.AutoRelay // protected by mu
+	inviteIDs    []peer.ID
+	fixedHints   []peer.ID
+	fixedRelays  bool
+	static       []peer.AddrInfo
+	privateHints bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -143,29 +170,53 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 
 	hctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	n := &Host{
-		gate:      gate,
-		punch:     newPunchTracer(),
-		static:    cfg.StaticRelays,
-		ctx:       hctx,
-		cancel:    cancel,
-		listeners: map[protocol.ID]*listener{},
+		gate:         gate,
+		punch:        newPunchTracer(),
+		hints:        newHintRelays(),
+		static:       cfg.StaticRelays,
+		fixedRelays:  cfg.FixedRelays,
+		fixedHints:   cfg.FixedHints,
+		privateHints: cfg.PrivateHints,
+		ctx:          hctx,
+		cancel:       cancel,
+		listeners:    map[protocol.ID]*listener{},
+	}
+	if cfg.MDNS && cfg.LANPair != nil && cfg.LANPair.Begin != nil {
+		self, err := peer.IDFromPrivateKey(key)
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("p2pnet: peer ID: %w", err)
+		}
+		n.lan = newLANDiscovery(*cfg.LANPair, self)
+		n.lan.dropLater = n.dropUnpaired
 	}
 	cm, err := connmgr.NewConnManager(connLowWater, connHighWater, connmgr.WithGracePeriod(connGracePeriod))
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("p2pnet: connection manager: %w", err)
 	}
+	var selected map[peer.ID]bool
+	if cfg.FixedRelays {
+		selected = make(map[peer.ID]bool, len(n.static))
+		for _, id := range cfg.FixedHints {
+			selected[id] = true
+		}
+		for _, r := range n.static {
+			selected[r.ID] = true
+		}
+	}
 	opts := []libp2p.Option{
 		libp2p.Identity(key),
 		libp2p.UserAgent(ua),
 		libp2p.ConnectionManager(cm),
-		libp2p.ConnectionGater(connGater{gate: gate}),
-		// The relay transport dials and accepts relayed connections.
-		// AutoRelay needs it set before the libp2p defaults are applied.
-		libp2p.EnableRelay(),
-		libp2p.EnableHolePunching(holepunch.WithTracer(n.punch)),
+		libp2p.ConnectionGater(connGater{lan: n.lan, gate: gate, hints: n.hints, selected: selected}),
 		libp2p.EnableNATService(),
 		libp2p.EnableAutoNATv2(),
+	}
+	if cfg.FixedRelays && len(cfg.StaticRelays) == 0 && len(cfg.FixedHints) == 0 {
+		opts = append(opts, libp2p.DisableRelay())
+	} else {
+		opts = append(opts, libp2p.EnableRelay(), libp2p.EnableHolePunching(holepunch.WithTracer(n.punch)))
 	}
 	if len(listen) == 0 {
 		opts = append(opts, libp2p.NoListenAddrs)
@@ -175,7 +226,9 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 	if cfg.PortMapping {
 		opts = append(opts, libp2p.NATPortMap())
 	}
-	if len(cfg.StaticRelays) > 0 || cfg.PublicDHT {
+	if !cfg.NoReservations && cfg.FixedRelays && len(cfg.StaticRelays) > 0 {
+		opts = append(opts, libp2p.EnableAutoRelayWithStaticRelays(cfg.StaticRelays, autoRelayOptions(cfg)...))
+	} else if !cfg.NoReservations && !cfg.FixedRelays && (len(cfg.StaticRelays) > 0 || cfg.PublicDHT) {
 		opts = append(opts, libp2p.EnableAutoRelayWithPeerSource(n.relayCandidates, autoRelayOptions(cfg)...))
 	}
 	if cfg.PublicDHT {
@@ -221,7 +274,7 @@ func (n *Host) start(cfg Config, boot []peer.AddrInfo) error {
 			n.punch.forget(c.RemotePeer())
 		}
 	}})
-	if len(cfg.StaticRelays) > 0 {
+	if len(cfg.StaticRelays) > 0 && !cfg.NoReservations {
 		if err := kickAutoRelay(n.h); err != nil {
 			return err
 		}
@@ -239,12 +292,16 @@ func (n *Host) start(cfg Config, boot []peer.AddrInfo) error {
 	// Start-up does not wait for bootstrap peers or relays: a slow or dead
 	// peer must not delay the server.
 	n.connectAll(boot)
-	n.connectAll(cfg.StaticRelays)
+	if !cfg.FixedRelays {
+		n.connectAll(cfg.StaticRelays)
+	}
 	if cfg.MDNS {
 		// mDNS only finds peers on the local network, so a host that cannot
-		// start it still works. A host with no listen address, such as one in
-		// mode connect, has no address to announce, and discovery waits for
-		// one.
+		// start it still works. A host with no listen address has no address
+		// to announce, and discovery waits for one.
+		if n.lan != nil {
+			n.h.SetStreamHandler(ProtoDiscovery, n.receiveDiscovery)
+		}
 		n.startMDNS(w)
 	}
 	return n.watchAddrs(w)
@@ -276,10 +333,19 @@ func (n *Host) connectAll(ais []peer.AddrInfo) {
 	}
 }
 
-type mdnsNotifee struct{ n *Host }
+type mdnsNotifee struct {
+	n       *Host
+	capable bool
+}
 
 func (m mdnsNotifee) HandlePeerFound(ai peer.AddrInfo) {
 	if ai.ID == m.n.h.ID() {
+		return
+	}
+	if m.n.lan != nil && !m.n.paired(ai.ID) {
+		if m.capable {
+			m.n.discover(ai)
+		}
 		return
 	}
 	m.n.connectAll([]peer.AddrInfo{ai})
@@ -332,6 +398,9 @@ func (n *Host) Close() error {
 		return nil
 	}
 	n.closed = true
+	if n.inviteFinder != nil {
+		_ = n.inviteFinder.Close()
+	}
 	ls := make([]*listener, 0, len(n.listeners))
 	for _, l := range n.listeners {
 		ls = append(ls, l)

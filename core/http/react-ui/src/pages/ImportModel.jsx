@@ -14,11 +14,14 @@ import PageHeader from '../components/PageHeader'
 import { Tabs, Tag } from '../components/ui'
 import CodeEditor from '../components/CodeEditor'
 import SearchableSelect from '../components/SearchableSelect'
+import { backendDisplayName } from '../utils/backendRows'
 import AmbiguityAlert from '../components/AmbiguityAlert'
 import ModalityChips from '../components/ModalityChips'
 import { classifyImportJob } from '../utils/importJob'
 import Icon from '../components/Icon'
 import ToolSteps from '../components/tools/ToolSteps'
+import { StorageLimitFailure } from '../components/models/StorageNotices'
+import { storageLimitOf } from '../utils/installStorage'
 import Checks from '../components/tools/Checks'
 import { newPoll, pollStep, canStart, isTerminal } from '../utils/jobPolling'
 import '../components/tools/tools.css'
@@ -57,7 +60,8 @@ function buildBackendOptions(list, modalityFilter, t) {
     out.push({ value: `__header_${key}`, label, isHeader: true })
     const sorted = groups.get(key).slice().sort((a, b) => a.name.localeCompare(b.name))
     for (const b of sorted) {
-      const opt = { value: b.name, label: b.name }
+      const display = backendDisplayName(b.name)
+      const opt = { value: b.name, label: display ? `${display} (${b.name})` : b.name }
       if (b.auto_detect === false) {
         opt.badge = t('form.manualPick')
         opt.badgeTooltip = t('form.manualPickTooltip')
@@ -141,7 +145,7 @@ export default function ImportModel() {
   const { addToast } = useOutletContext()
   // The 'tools' namespace is loaded up front: the check list below uses it, and
   // loading it on the first keystroke would suspend the page and drop the focus.
-  const { t } = useTranslation(['importModel', 'tools'])
+  const { t } = useTranslation(['importModel', 'tools', 'models'])
 
   // Which kind of input the user is giving: a source to resolve, or a YAML
   // document to write. These are genuinely different inputs, unlike the
@@ -169,6 +173,9 @@ export default function ImportModel() {
   // already reports progress, phase and byte counts, and the page used to
   // render only `message`.
   const [job, setJob] = useState(null)
+  // An import that a storage limit stopped, kept on the page: a toast is too
+  // short for a category, a size and a limit.
+  const [storageLimit, setStorageLimit] = useState(null)
   const transferRateRef = useRef(createTransferRateSampler())
 
   const [prefs, setPrefs] = useState(DEFAULT_PREFS)
@@ -270,15 +277,15 @@ export default function ImportModel() {
   // flipping backends back and forth doesn't lose input.
   const showQuantizations = useMemo(() => {
     if (!prefs.backend) return true
-    return ['llama-cpp', 'ik-llama-cpp', 'turboquant', 'stablediffusion-ggml'].includes(prefs.backend)
+    return ['llama-cpp', 'ik-llama-cpp', 'stablediffusion-ggml'].includes(prefs.backend)
   }, [prefs.backend])
   const showMmprojQuantizations = useMemo(() => {
     if (!prefs.backend) return true
-    return ['llama-cpp', 'ik-llama-cpp', 'turboquant'].includes(prefs.backend)
+    return ['llama-cpp', 'ik-llama-cpp'].includes(prefs.backend)
   }, [prefs.backend])
   const showModelType = useMemo(() => {
     if (!prefs.backend) return true
-    return ['transformers', 'sentencetransformers', 'rerankers', 'rfdetr'].includes(prefs.backend)
+    return ['transformers', 'sentencetransformers', 'rerankers'].includes(prefs.backend)
   }, [prefs.backend])
 
   const updatePref = (key, value) => setPrefs(p => ({ ...p, [key]: value }))
@@ -331,6 +338,7 @@ export default function ImportModel() {
         if (status.state === 'failed') {
           advance({ type: 'failed' })
           finish()
+          setStorageLimit(status.storageLimit || null)
           addToast(t('toasts.importFailed', { message: status.message }), 'error')
           return
         }
@@ -367,6 +375,7 @@ export default function ImportModel() {
     setIsSubmitting(true)
     setEstimate(null)
     setDone(null)
+    setStorageLimit(null)
     try {
       const request = importRequest(importUri, prefs, customPrefs, overrideBackend)
       const result = await modelsApi.importUri(request)
@@ -401,6 +410,7 @@ export default function ImportModel() {
         setIsSubmitting(false)
         return
       }
+      setStorageLimit(storageLimitOf(err))
       addToast(t('toasts.startImportFailed', { message: err.message }), 'error')
       setIsSubmitting(false)
     }
@@ -418,7 +428,7 @@ export default function ImportModel() {
   // Clear stale ambiguity alerts when the URI changes (fresh attempt) or
   // the user picks a backend manually — in both cases the alert's context
   // no longer applies.
-  useEffect(() => { setAmbiguity(null) }, [importUri])
+  useEffect(() => { setAmbiguity(null); setStorageLimit(null) }, [importUri])
   useEffect(() => {
     if (prefs.backend) setAmbiguity(null)
   }, [prefs.backend])
@@ -451,6 +461,7 @@ export default function ImportModel() {
   const handleYamlCreate = async () => {
     if (!yamlContent.trim()) { addToast(t('toasts.noYaml'), 'error'); return }
     setIsSubmitting(true)
+    setStorageLimit(null)
     try {
       const result = await modelsApi.importConfig(yamlContent, 'application/x-yaml')
       // A config referencing remote assets comes back as a queued job
@@ -467,6 +478,7 @@ export default function ImportModel() {
       navigate('/app/models?view=installed')
       setIsSubmitting(false)
     } catch (err) {
+      setStorageLimit(storageLimitOf(err))
       addToast(t('toasts.importFailed', { message: err.message }), 'error')
       setIsSubmitting(false)
     }
@@ -726,7 +738,12 @@ export default function ImportModel() {
         }
       />
 
+      <p><Link to="/app/gallery-simulator" data-testid="import-simulator-link">{t('models:simulator.openLink')}</Link></p>
+
       {!isYaml && <ToolSteps steps={steps} current={current} label={t('steps.label')} />}
+
+      {/* Both tabs import through the same job, so one place shows it. */}
+      {storageLimit && <StorageLimitFailure limit={storageLimit} />}
 
       {!isYaml && (
         <div className={`import-split${isSplit ? '' : ' import-split--stacked'}`} role="tabpanel" id="import-panel-source" aria-labelledby="import-tab-source">

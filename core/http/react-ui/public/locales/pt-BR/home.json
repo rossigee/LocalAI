@@ -22,13 +22,14 @@
     "nodesLabel": "Nós"
   },
   "assistant": {
-    "title": "Gerencie o LocalAI conversando",
-    "description": "Instale modelos, alterne backends, edite configurações e verifique o status conversando com o LocalAI.",
+    "title": "Gerencie o {{appName}} conversando",
+    "description": "Instale modelos, alterne backends, edite configurações e verifique o status conversando com o {{appName}}.",
     "open": "Abrir assistente",
-    "tooltip": "Gerencie o LocalAI conversando",
+    "tooltip": "Gerencie o {{appName}} conversando",
     "noModel": "Escolha primeiro um modelo de chat.",
     "startFailed": "Não foi possível iniciar o chat do assistente: {{message}}",
-    "chatTitle": "Assistente do LocalAI"
+    "chatTitle": "Assistente do {{appName}}",
+    "dismiss": "Dispensar"
   },
   "input": {
     "placeholder": "Mensagem...",
@@ -45,7 +46,21 @@
     "dictateEmpty": "Nenhuma fala reconhecida.",
     "dictateFailed": "Falha na transcrição: {{error}}",
     "dictateNoMic": "Microfone indisponível: {{error}}",
-    "pdfScannedAsImages": "{{name}} não tem camada de texto (digitalização). {{count}} de {{total}} páginas anexadas como imagens para um modelo de visão."
+    "pdfScannedAsImages": "{{name}} não tem camada de texto (digitalização). {{count}} de {{total}} páginas anexadas como imagens para um modelo de visão.",
+    "pdfReadFailed": "Não foi possível ler o texto de {{name}}. Ele pode ser digitalizado, criptografado ou danificado.",
+    "placeholderFirstRun": "Instale um modelo para começar a conversar",
+    "label": "Mensagem",
+    "slashHint": "Digite <kbd>/</kbd> para ações",
+    "enterHint": "Enter para enviar, Shift+Enter para uma nova linha",
+    "send": "Enviar",
+    "removeFile": "Remover {{name}}",
+    "stop": "Parar",
+    "examples": {
+      "summary": "Resuma este documento em cinco pontos",
+      "email": "Escreva um e-mail para remarcar a reunião",
+      "explain": "Explique este erro, passo a passo",
+      "outline": "Prepare um roteiro para a apresentação"
+    }
   },
   "quickLinks": {
     "manageByChat": "Gerenciar por chat",
@@ -60,7 +75,11 @@
     "count_other": "{{count}} modelos carregados",
     "stop": "Parar modelo",
     "stopAll": "Parar todos",
-    "serving": "Servindo"
+    "serving": "Servindo",
+    "menu": "Ações para {{name}}",
+    "edit": "Editar configuração",
+    "logs": "Logs",
+    "openLogs": "Abrir os logs de {{name}}"
   },
   "stopDialog": {
     "title": "Parar Modelo",
@@ -85,8 +104,8 @@
       "step3Body": "Converse com seu modelo direto do navegador ou use a API.",
       "step4Title": "Conecte seus agentes",
       "step4Body": "Crie uma chave de API e conecte um agente de programação: {{agents}}. O guia preenche o endereço e a chave para você.",
-      "step5Title": "Estenda o LocalAI com um add-on",
-      "step5Body": "Os add-ons trazem novos recursos. Instale-os pela biblioteca."
+      "step5Title": "Estenda o {{appName}} com um add-on",
+      "step5Body": "Add-ons trazem novos recursos ao {{appName}}. Instale-os na biblioteca."
     },
     "browseGallery": "Explorar Galeria de Modelos",
     "importModel": "Importar Modelo",
@@ -94,9 +113,11 @@
     "noModelsTitle": "Nenhum Modelo Disponível",
     "noModelsBody": "Ainda não há modelos instalados. Peça ao administrador para configurar modelos para você poder começar a conversar.",
     "connectAgents": "Conectar um agente de programação",
-    "browseAddons": "Explorar add-ons"
+    "browseAddons": "Explorar add-ons",
+    "guideLabel": "Introdução"
   },
   "starters": {
+    "checkingFit": "Verificando quais modelos são compatíveis com seu hardware…",
     "title": "Recomendado para a sua máquina",
     "tier": {
       "cpu": "Só CPU",
@@ -136,7 +157,7 @@
   },
   "connect": {
     "title": "Um endpoint, toda API",
-    "subtitle": "O LocalAI oferece sua própria API completa — geração de imagem e vídeo, profundidade, detecção de objetos, reranking, áudio, reconhecimento facial e de voz, e voz em tempo real via WebRTC e WebSocket. Além disso, uma camada de compatibilidade permite que qualquer aplicativo criado para OpenAI, Anthropic, Ollama ou OpenAI Responses se comunique sem alterações.",
+    "subtitle": "O {{appName}} oferece sua própria API completa — geração de imagem e vídeo, profundidade, detecção de objetos, reranking, áudio, reconhecimento facial e de voz, e voz em tempo real via WebRTC e WebSocket. Além disso, uma camada de compatibilidade permite que qualquer aplicativo criado para OpenAI, Anthropic, Ollama ou OpenAI Responses se comunique sem alterações.",
     "nativeTitle": "API nativa",
     "compatTitle": "Compatibilidade total",
     "apiReference": "Referência completa da API",
@@ -145,7 +166,8 @@
     "browse": "Explorar a API",
     "hide": "Ocultar endpoints",
     "dismiss": "Dispensar",
-    "agentsLink": "Conectar um agente de programação: crie uma chave de API e copie a configuração"
+    "agentsLink": "Conectar um agente de programação: crie uma chave de API e copie a configuração",
+    "hideSection": "Ocultar esta seção"
   },
   "jump": {
     "heading": "Continue de onde parou",
@@ -155,7 +177,29 @@
     "createSummary": "Abra uma sessão de chat, imagem ou voz",
     "operate": "Administração",
     "operateSummary": "{{models}} modelos configurados · nós, atividade e rastreamentos",
-    "allChats": "Todos os chats"
+    "allChats": "Todos os chats",
+    "move": "mover",
+    "resume": "Retomar",
+    "group": {
+      "today": "Hoje",
+      "yesterday": "Ontem",
+      "week": "Mais cedo nesta semana",
+      "older": "Mais antigo"
+    },
+    "messages_one": "{{count}} mensagem",
+    "messages_other": "{{count}} mensagens",
+    "delete": "Excluir conversa",
+    "deleteNamed": "Excluir conversa: {{title}}",
+    "deleted": "\"{{title}}\" excluído",
+    "undo": "Desfazer",
+    "dismissToast": "Dispensar",
+    "showMore_one": "Mostrar {{count}} conversa mais antiga",
+    "showMore_other": "Mostrar {{count}} conversas mais antigas",
+    "emptyTitle": "Suas conversas vão ficar aqui.",
+    "emptyBody": "Elas são agrupadas por dia, com o modelo que respondeu. Navegue com j e k, retome com Enter.",
+    "hasImage": "Inclui uma imagem",
+    "noModel": "Nenhum modelo",
+    "examples": "Ações de barra"
   },
   "slash": {
     "commandDiagnostics": "Diagnóstico de comandos de aplicativos",
@@ -164,7 +208,10 @@
       "desc": "Explorar aplicativos instalados"
     },
     "group": {
-      "addons": "Aplicativos"
+      "addons": "Aplicativos",
+      "chat": "Conversar",
+      "models": "Modelos",
+      "go": "Ir para"
     },
     "agents": {
       "label": "Agentes",
@@ -178,13 +225,78 @@
       "label": "Conhecimento",
       "desc": "Conhecimento que seus chats podem pesquisar"
     },
-    "complete": "completar"
+    "complete": "completar",
+    "label": "Ações",
+    "move": "mover",
+    "close": "fechar",
+    "model": {
+      "label": "Trocar modelo",
+      "desc": "Escolher um modelo diferente para o chat"
+    },
+    "new": {
+      "label": "Novo chat",
+      "desc": "Iniciar uma conversa vazia"
+    },
+    "chat": {
+      "label": "Todos os chats",
+      "desc": "Encontre, renomeie e exclua seus chats"
+    },
+    "assistant": {
+      "label": "Gerenciar por chat",
+      "desc": "Instale e configure modelos conversando"
+    },
+    "gallery": {
+      "label": "Explorar galeria",
+      "desc": "Encontre e instale modelos"
+    },
+    "installed": {
+      "label": "Modelos instalados",
+      "desc": "Veja e gerencie o que está instalado"
+    },
+    "import": {
+      "label": "Importar Modelo",
+      "desc": "Adicione seus próprios arquivos de modelo"
+    },
+    "stop": {
+      "label": "Interromper um modelo",
+      "desc": "Liberar memória descarregando um modelo"
+    },
+    "settings": {
+      "label": "Configurações",
+      "desc": "Altere como o {{appName}} funciona"
+    },
+    "docs": {
+      "label": "Documentação",
+      "desc": "Abra localai.io em uma nova aba"
+    }
   },
   "notice": {
     "appUnavailable": "O aplicativo não está mais disponível.",
     "addonsDownTitle": "Os complementos não estão respondendo agora",
     "addonsDownBody": "{{name}} é um complemento. Tente novamente em instantes.",
-    "addonsRetry": "Tentar novamente"
+    "addonsRetry": "Tentar novamente",
+    "setupDownTitle": "A configuração não está disponível agora",
+    "setupDownBody": "O {{appName}} não conseguiu abrir a página de configuração do complemento {{name}}. Você pode continuar usando o {{appName}}. A configuração fica incompleta até o complemento estar em execução.",
+    "setupOpenTitle": "A configuração não foi concluída",
+    "setupOpenBody": "O complemento {{name}} ainda precisa configurar este servidor {{appName}}.",
+    "setupRetry": "Tentar novamente",
+    "setupAddons": "Abrir complementos",
+    "setupContinue": "Continuar configuração",
+    "setupSkip": "Pular por enquanto",
+    "loadFailedTitle": "{{appName}} não conseguiu carregar seus modelos",
+    "loadFailedBody": "O servidor não respondeu. Verifique se ele está em execução e tente novamente.",
+    "retry": "Tentar novamente",
+    "stagingFailedTitle": "{{name}} não pôde ser carregado",
+    "stagingFailedBody": "O modelo não pôde ser enviado a um nó. Nada mais foi alterado.",
+    "stagingFailedBodyNode": "O modelo não pôde ser enviado a {{node}}. Nada mais foi alterado.",
+    "openActivity": "Abrir Alterações",
+    "details": "Detalhes",
+    "addonsOffTitle": "Complementos estão desativados neste servidor",
+    "addonsOffAdmin": "{{name}} é um complemento. Inicie o {{appName}} com complementos ativados e instale-o em Complementos.",
+    "addonsOffReader": "{{name}} é um complemento. Peça a um administrador para ativar os complementos.",
+    "thisPage": "Essa página",
+    "addonsDocs": "Como ativar complementos",
+    "dismiss": "Dispensar"
   },
   "picker": {
     "aliasOf": "alias de {{target}}",
@@ -196,8 +308,20 @@
     "defaultMissing": "Seu modelo padrão {{model}} não está instalado. Escolha um modelo.",
     "empty": "Nenhum modelo disponível",
     "add": "Adicionar um modelo",
-    "remove": "Remover {{name}}",
-    "clear": "Limpar"
+    "clear": "Limpar",
+    "loading": "Carregando modelos",
+    "none": "Nenhum modelo de chat",
+    "noneSelected": "Nenhum modelo selecionado",
+    "title": "Escolha o modelo para esta mensagem",
+    "filter": "Filtrar modelos",
+    "label": "Modelo",
+    "heading": "Modelos de chat",
+    "noMatch": "Nenhum modelo corresponde.",
+    "warm": "quente",
+    "cold": "não carregado",
+    "loadedNow": "Carregado agora",
+    "installed": "Instalado",
+    "vision": "Entende imagens"
   },
   "remoteSetup": {
     "where": {
@@ -208,12 +332,95 @@
       "remoteNote": "Para modelos remotos, as verificações do modelo recomendado e do tamanho de contexto são ignoradas."
     },
     "step1Title": "Conecte um remoto",
-    "step1Body": "Escolha o tipo e verifique se o LocalAI consegue alcançá-lo.",
+    "step1Body": "Escolha o tipo e verifique se o {{appName}} consegue alcançá-lo.",
     "step2Title": "Escolha os modelos",
     "step2Body": "Cada modelo escolhido vira um modelo aqui.",
     "done": "{{name}} conectado. {{count}} modelo adicionado.",
     "done_other": "{{name}} conectado. {{count}} modelos adicionados.",
     "skipped": "{{count}} modelo não foi adicionado:",
     "skipped_other": "{{count}} modelos não foram adicionados:"
+  },
+  "strip": {
+    "allNodes": "Todos os nós",
+    "nodeDown": "Não íntegro",
+    "label": "Memória",
+    "noneLoaded": "Nenhum modelo carregado",
+    "modelsLoaded_one": "modelo carregado",
+    "modelsLoaded_other": "modelos carregados",
+    "modelsOn_one": "modelo ativo",
+    "modelsOn_other": "modelos ativos",
+    "nodes_one": "nó",
+    "nodes_other": "nós",
+    "gpus_one": "{{count}} GPU",
+    "gpus_other": "{{count}} GPUs",
+    "memoryLabel": "Memória em uso",
+    "ramLabel": "RAM do sistema em uso",
+    "nodesLabel": "Nós",
+    "progress": "Progresso de {{name}}",
+    "staging": "Transferindo {{name}}",
+    "stagingTo": "para {{node}}",
+    "failed": "não pôde ser carregado",
+    "firstRun": "Nenhum modelo em execução. O uso de memória aparece aqui quando um modelo é carregado."
+  },
+  "library": {
+    "connect": "Conectar aplicativos",
+    "label": "Biblioteca"
+  },
+  "customise": {
+    "button": "Personalizar",
+    "title": "Personalizar Início",
+    "lede": "Escolha o que seu Início mostra. Vale só para você.",
+    "reset": "Redefinir",
+    "sections": "Seções",
+    "recent": "Chats recentes",
+    "layoutLabel": "Layout dos chats recentes",
+    "layouts": {
+      "strip": "Faixa",
+      "list": "Lista",
+      "split": "Lado a lado"
+    },
+    "layoutNote": {
+      "strip": "Uma linha com até quatro cartões.",
+      "list": "Um chat por linha, agrupados por dia.",
+      "split": "Chats à esquerda, visão geral da máquina à direita."
+    },
+    "machine": "Visão geral da máquina",
+    "machineSub": "Memória, modelos ativos, nós",
+    "machineSplit": "Ao lado dos chats",
+    "shortcuts": "Atalhos",
+    "edit": "Editar",
+    "editShortcuts": "Editar atalhos",
+    "pageArea": "Área de página",
+    "pageAreaNone": "Nenhuma página escolhida. Escolha no editor de layout.",
+    "examples": "Exemplos",
+    "examplesSub": "“Deixe o LocalAI com a sua cara”",
+    "widgets": "Widgets",
+    "widgetCount": "{{n}} de {{max}}",
+    "noWidgets": "Ainda não há widgets.",
+    "move": "Mover {{name}}",
+    "moveHint": "Arraste a alça ou use as setas para cima e para baixo.",
+    "moved": "{{name}} movido para a posição {{position}} de {{count}}.",
+    "kindAddon": "Add-on · {{name}}",
+    "add": "Adicionar widget",
+    "addFull": "O limite é de {{max}} widgets.",
+    "layoutEditor": "Editor de layout",
+    "assistant": "Personalizar com o assistente",
+    "assistantSub": "Descreva o Início que você quer, em um chat",
+    "keyTab": "move",
+    "keySpace": "alterna",
+    "keyEsc": "fecha",
+    "look": "Aparência",
+    "background": "Plano de fundo",
+    "bgNone": "Nenhum",
+    "bgImage": "Imagem",
+    "bgVideo": "Vídeo",
+    "bgColour": "Cor ou gradiente",
+    "change": "Alterar",
+    "theme": "Tema",
+    "themeLight": "Claro",
+    "themeDark": "Escuro",
+    "themeSystem": "Sistema",
+    "style": "Estilo",
+    "appearanceLink": "Aparência nas configurações"
   }
 }

@@ -58,7 +58,7 @@ func (s *Service) Add(ctx context.Context, n Notification) (Notification, error)
 }
 
 // Upsert stores a keyed notification by the rules of Decide. Only a created or
-// revived row is announced: clients hear it as a new notification and the OnAdd
+// revived row is announced, and not in ModeSetQuiet: clients hear it as a new notification and the OnAdd
 // hooks run once. An edit in place, and the removal of a set that became empty,
 // only tell the clients of the principal to read the list again; an unchanged
 // row does nothing. The returned notification is the row as stored.
@@ -69,13 +69,14 @@ func (s *Service) Upsert(ctx context.Context, n Notification, mode UpsertMode) (
 	if err != nil {
 		return Notification{}, "", err
 	}
+	got.ToChat = n.ToChat // the store does not keep it
 	switch {
-	case res.Announced():
+	case res.Announced() && mode != ModeSetQuiet:
 		s.fan.Publish(got.Principal, got)
 		for _, h := range s.hooks {
 			h(got)
 		}
-	case res == ResultUpdated || res == ResultRemoved:
+	case res.Announced() || res == ResultUpdated || res == ResultRemoved:
 		// A hidden row is on nobody's screen.
 		if !got.Hidden {
 			_ = s.changed(got.Principal, nil)
@@ -139,6 +140,15 @@ func (s *Service) Delete(ctx context.Context, principal string, ids []int64) err
 func (s *Service) DeleteAll(ctx context.Context, principal string, readOnly bool) (int, error) {
 	n, err := s.st.DeleteAll(ctx, principal, readOnly)
 	return n, s.changed(principal, err)
+}
+
+// Origins lists the add-ons that have rows.
+func (s *Service) Origins(ctx context.Context) ([]string, error) { return s.st.Origins(ctx) }
+
+// DeleteOrigin removes the rows of an add-on from every inbox, such as at its
+// uninstall. Open clients see it at their next read.
+func (s *Service) DeleteOrigin(ctx context.Context, origin string) error {
+	return s.st.DeleteOrigin(ctx, origin)
 }
 
 // changed tells the live clients of the principal, on every frontend, to read

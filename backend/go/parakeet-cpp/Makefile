@@ -1,6 +1,6 @@
 # parakeet-cpp backend Makefile.
 #
-# Upstream pin lives below as PARAKEET_VERSION?=2eac2e77d9c7ef8899f7a86a46e693ac5ac1a5cd
+# Upstream pin lives below as PARAKEET_VERSION?=01abde80dd018570f7590bf59fcb46a495e8c0c2
 # (.github/bump_deps.sh) can find and update it - matches the
 # whisper.cpp / ds4 / vibevoice-cpp convention.
 #
@@ -15,7 +15,7 @@
 # That's what the L0 smoke test uses. The default target below does the
 # proper clone-at-pin + cmake build so CI doesn't need a side-checkout.
 
-PARAKEET_VERSION?=2eac2e77d9c7ef8899f7a86a46e693ac5ac1a5cd
+PARAKEET_VERSION?=01abde80dd018570f7590bf59fcb46a495e8c0c2
 PARAKEET_REPO?=https://github.com/mudler/parakeet.cpp
 
 GOCMD?=go
@@ -43,6 +43,12 @@ ifeq ($(BUILD_TYPE),cublas)
 	# speedup (~1% measured on GB10, never negative) by capturing/replaying the
 	# CUDA graph. Not gated by parakeet.cpp, so it passes straight through to ggml.
 	CMAKE_ARGS+=-DPARAKEET_GGML_CUDA=ON -DGGML_CUDA_GRAPHS=ON
+  # CUDA_DOCKER_ARCH comes from the image build (cuda-docker-arch in the backend
+  # matrix). Empty keeps ggml's default list. The semicolons are escaped for
+  # the shell that runs cmake.
+  ifneq ($(CUDA_DOCKER_ARCH),)
+	CMAKE_ARGS+=-DCMAKE_CUDA_ARCHITECTURES=$(subst ;,\;,$(CUDA_DOCKER_ARCH))
+  endif
 else ifeq ($(BUILD_TYPE),openblas)
 	CMAKE_ARGS+=-DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS
 else ifeq ($(BUILD_TYPE),hipblas)

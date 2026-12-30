@@ -10,6 +10,10 @@ type ModelUpgradeRequest struct {
 	// edit or "gallery" to take the new value, by dotted key. The upgrade is
 	// refused while a conflict has no choice.
 	Choices map[string]string `json:"choices,omitempty"`
+	// EndHold upgrades a model that is held (held of GET /api/models/updates)
+	// and ends its hold once the new version runs. Without it a held model is
+	// refused.
+	EndHold bool `json:"end_hold,omitempty"`
 }
 
 // ModelUpgradeResponse is the answer of the upgrade and retry routes: the
@@ -25,7 +29,11 @@ type ModelUpgradeResponse struct {
 // the edited keys that need a choice, for a 409. Candidates lists the gallery
 // entries an adoption can take ("gallery@entry"), for a refused adoption.
 type ModelUpgradeError struct {
-	Error      string   `json:"error"`
+	Error string `json:"error"`
+	// Code is a stable code when the refusal has one, such as run_active
+	// (another upgrade run is running) or the error key of an upgrade run
+	// item that could not start.
+	Code       string   `json:"code,omitempty"`
 	Keys       []string `json:"keys,omitempty"`
 	Candidates []string `json:"candidates,omitempty"`
 }
@@ -48,6 +56,24 @@ type ModelAdoptResponse struct {
 	// FilesMatch is true when the model has the files the entry lists now;
 	// false means the next check offers an update.
 	FilesMatch bool `json:"filesMatch"`
+}
+
+// ModelDismissRequest is the body of POST /api/models/updates/dismiss.
+type ModelDismissRequest struct {
+	// Names are the installed models to leave untracked, or to track again.
+	Names []string `json:"names"`
+	// Dismissed is true to leave them untracked and false to restore them.
+	Dismissed bool `json:"dismissed"`
+}
+
+// ModelDismissResponse is the answer of POST /api/models/updates/dismiss.
+type ModelDismissResponse struct {
+	Dismissed bool `json:"dismissed"`
+	// Changed are the models whose flag is now as asked.
+	Changed []string `json:"changed"`
+	// Skipped are the models that cannot be dismissed (they record a gallery
+	// origin, or are not installed) or that were not dismissed to restore.
+	Skipped []string `json:"skipped"`
 }
 
 // ModelHoldRequest is the body of PUT /api/models/{name}/hold.

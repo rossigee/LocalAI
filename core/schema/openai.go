@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	functions "github.com/mudler/LocalAI/pkg/functions"
+	"github.com/mudler/LocalAI/pkg/grpc/proto"
 )
 
 // APIError provides error information returned by the OpenAI API.
@@ -24,10 +25,20 @@ type InputTokensDetails struct {
 	ImageTokens int `json:"image_tokens"`
 }
 
+// PromptTokensDetails is the OpenAI chat/completions usage breakdown for
+// prompt tokens. cached_tokens is the number of prompt tokens served from
+// the backend KV/prompt cache (llama.cpp timings.cache_n).
+type PromptTokensDetails struct {
+	CachedTokens int `json:"cached_tokens"`
+}
+
 type OpenAIUsage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+	// PromptTokensDetails is omitted when the backend reports no cache hit
+	// so uncached responses keep the historical usage shape.
+	PromptTokensDetails *PromptTokensDetails `json:"prompt_tokens_details,omitempty"`
 	// Fields for image generation API compatibility
 	InputTokens        int                 `json:"input_tokens,omitempty"`
 	OutputTokens       int                 `json:"output_tokens,omitempty"`
@@ -100,6 +111,10 @@ type OpenAIResponse struct {
 	// (continuedev/continue, Kilo Code, Roo Code, etc.).
 	Usage    *OpenAIUsage    `json:"usage,omitempty"`
 	Metadata json.RawMessage `json:"metadata,omitempty" swaggertype:"object"`
+
+	// ServiceTier is the service tier the request was served with, set on
+	// the chat and text completion responses.
+	ServiceTier string `json:"service_tier,omitempty"`
 }
 
 // StreamOptions mirrors OpenAI's `stream_options` request field. The only
@@ -117,6 +132,26 @@ type Choice struct {
 	Delta        *Message  `json:"delta,omitempty"`
 	Text         string    `json:"text,omitempty"`
 	Logprobs     *Logprobs `json:"logprobs,omitempty"`
+
+	// ChatDeltas holds what the C++ autoparser delivered for the completion
+	// this choice came from. With n > 1 every completion has its own, and the
+	// non-streaming chat endpoint needs them per choice. Never serialized.
+	ChatDeltas []*proto.ChatDelta `json:"-"`
+}
+
+// MarshalJSON always writes "text" on completion and edit choices, which
+// carry neither a message nor a delta. OpenAI clients treat text as a
+// required string there, and the last chunk of a streamed completion has
+// no text, so omitempty would drop it and the official SDK reads None.
+func (c Choice) MarshalJSON() ([]byte, error) {
+	type plain Choice
+	if c.Message != nil || c.Delta != nil {
+		return json.Marshal(plain(c))
+	}
+	return json.Marshal(struct {
+		plain
+		Text string `json:"text"`
+	}{plain(c), c.Text})
 }
 
 type Logprobs struct {
@@ -152,8 +187,10 @@ type InputAudio struct {
 }
 
 type OpenAIModel struct {
-	ID     string `json:"id"`
-	Object string `json:"object"`
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Created int64  `json:"created"`
+	OwnedBy string `json:"owned_by"`
 }
 
 type ImageGenerationResponseFormat string
@@ -240,6 +277,13 @@ type OpenAIRequest struct {
 	// StreamOptions opts into OpenAI streaming extensions, e.g. include_usage.
 	StreamOptions *StreamOptions `json:"stream_options,omitempty" yaml:"stream_options,omitempty"`
 
+	// ServiceTier is the OpenAI service tier of the request: auto, default,
+	// flex or priority. It sets the priority class the backend serves the
+	// request with (core/priority); a caller who is not an administrator
+	// cannot raise it above default. After the request is read it holds the
+	// tier that applied.
+	ServiceTier string `json:"service_tier,omitempty"`
+
 	// Image (not supported by OpenAI)
 	Quality string `json:"quality,omitempty"`
 	Step    int    `json:"step,omitempty"`
@@ -300,6 +344,9 @@ type ModelCapabilities struct {
 	// the value is unknown (e.g. a loose file with no config). Clients can use
 	// this to size their context budget for auto-compaction and pruning.
 	ContextSize int `json:"context_size,omitempty"`
+	// Loaded is true when the model is resident now: a request for it does not
+	// wait for a load. In distributed mode it means loaded on a healthy node.
+	Loaded bool `json:"loaded,omitempty"`
 }
 
 // ModelCapabilitiesResponse is the envelope returned by /v1/models/capabilities.

@@ -1,0 +1,183 @@
+{
+  "title": "变更",
+  "supporting": "此服务器上可更新的内容、正在进行的操作和已发生的变更。",
+  "tabs": {
+    "label": "变更视图",
+    "available": "可用",
+    "running": "进行中",
+    "history": "历史"
+  },
+  "section": {
+    "backend": "后端",
+    "model": "模型",
+    "addon": "附加组件"
+  },
+  "auto": {
+    "backendOn": "自动安装新的后端",
+    "backendOff": "每次后端更新都由您启动",
+    "addonOn": "自动安装附加组件的新版本",
+    "addonOff": "每次附加组件更新都由您启动",
+    "model": "模型不会自动更新",
+    "locked": "由部署设置",
+    "failed": "无法更改自动更新：{{message}}"
+  },
+  "available": {
+    "runActive_one": "正在更新 {{count}} 项。结束后才能启动新的更新。",
+    "runActive_other": "正在更新 {{count}} 项。结束后才能启动新的更新。",
+    "seeRun": "查看",
+    "updating": "正在更新：{{names}}"
+  },
+  "running": {
+    "emptyTitle": "没有正在进行的操作",
+    "emptyBody": "更新、安装和移除在进行时会列在这里。",
+    "seeAvailable": "查看可用更新",
+    "note": "关闭此页面不会停止操作。完成的变更会移到历史。",
+    "error": "无法读取正在进行的操作。",
+    "now": "当前 {{names}}"
+  },
+  "items": {
+    "show": "显示各项",
+    "hide": "隐藏各项"
+  },
+  "ended": "更新已结束。",
+  "seeHistory": "在历史中查看",
+  "history": {
+    "week": "最近 7 天：",
+    "total_one": "{{count}} 项变更",
+    "total_other": "{{count}} 项变更",
+    "onlyProblems": "仅显示问题",
+    "kindLabel": "按类型筛选",
+    "whoLabel": "按执行者筛选",
+    "took": "耗时 {{duration}}",
+    "version": "版本 {{version}}",
+    "interrupted": "服务器在此操作结束前停止了。",
+    "resolved": "之后的变更已取代此项。",
+    "emptyTitle": "还没有变更",
+    "emptyBody": "更新、安装和移除结束后会列在这里。",
+    "none": "没有符合这些筛选条件的变更。",
+    "clear": "清除筛选",
+    "error": "无法读取历史。",
+    "missingRuns": "此列表缺少更新记录。",
+    "missingRecords": "此列表缺少安装和移除记录。",
+    "limitDays_one": "变更保留 {{count}} 天。",
+    "limitDays_other": "变更保留 {{count}} 天。",
+    "limitKeep": "最多保留最新的 {{count}} 次更新运行和其他 {{count}} 项变更。",
+    "limitUnknown": "如果条目没有显示名称或版本，说明服务器不知道该信息。",
+    "limitMemory": "安装和移除：仅最近 50 条。{{appName}} 重启后会丢失。",
+    "whoNote": "服务器不知道部分变更由谁执行。此筛选不包含这些变更。",
+    "runGone": "该更新已不在历史中。"
+  },
+  "kind": {
+    "all": "全部"
+  },
+  "kindTag": {
+    "backend": "后端",
+    "model": "模型",
+    "addon": "附加组件"
+  },
+  "who": {
+    "anyone": "任何人",
+    "person": "人员",
+    "assistant": "助手",
+    "api_key": "API 密钥",
+    "auto": "自动",
+    "addon": "附加组件",
+    "for": "{{who}}（{{name}}）"
+  },
+  "entry": {
+    "updates_one": "{{count}} 项更新",
+    "updates_other": "{{count}} 项更新",
+    "update": {
+      "done": "已更新 {{name}}",
+      "failed": "{{name}} 未更新",
+      "rolled_back": "{{name}} 已回退",
+      "unconfirmed": "{{name}} 的更新未确认",
+      "skipped": "已跳过 {{name}} 的更新",
+      "cancelled": "已取消 {{name}} 的更新"
+    },
+    "install": {
+      "done": "已安装 {{name}}",
+      "failed": "{{name}} 未安装",
+      "cancelled": "已取消安装 {{name}}"
+    },
+    "remove": {
+      "done": "已移除 {{name}}",
+      "failed": "{{name}} 未移除",
+      "cancelled": "已取消移除 {{name}}"
+    },
+    "rollback": {
+      "done": "已按请求回退 {{name}}",
+      "failed": "{{name}} 未能回退",
+      "cancelled": "{{name}} 的回退已取消"
+    }
+  },
+  "outcome": {
+    "done": "完成",
+    "allDone": "全部完成"
+  },
+  "count": {
+    "done": "{{count}} 项完成",
+    "rolled_back": "{{count}} 项已回退",
+    "failed": "{{count}} 项失败",
+    "unconfirmed": "{{count}} 项未确认",
+    "skipped": "{{count}} 项跳过",
+    "cancelled": "{{count}} 项取消"
+  },
+  "rollback": {
+    "title": "将 {{name}} 回退到上一版本?",
+    "undoTitle": "撤销 {{name}} 的回退?",
+    "action": "回退",
+    "undo": "撤销回退",
+    "starting": "正在开始",
+    "versions": "{{name}} 将从 {{from}} 变为 {{to}}。",
+    "versionsUnknown": "{{name}} 将变为保留的版本。",
+    "what": {
+      "backend": "保留的构建会先启动一次以作检查。使用此后端的模型会停止,下次加载时使用保留的构建。如果它无法启动,则不做任何更改。",
+      "model": "模型的设置和文件会一起回退。更改期间模型会停止。如果保留的版本无法加载,则保持当前版本。"
+    },
+    "download": "需要重新下载 {{size}}:部分文件已不在此服务器上。",
+    "downloadUnknown": "部分文件已不在此服务器上,需要重新下载。大小未知。",
+    "hold": "之后会锁定此版本:在你自行更新或解除锁定前,自动更新不会改动它。",
+    "holdEnds": "锁定结束,更新恢复到回退之前的方式。",
+    "edited": "在那次变更之后,此模型的设置被编辑过。这些编辑将被撤销。",
+    "nodesLeft": "部分节点保持现有版本",
+    "node": {
+      "older_worker": "{{names}}:工作节点比此服务器旧,没有保留上一版本。",
+      "unreachable": "{{names}}:没有响应。",
+      "none": "{{names}}:没有保留上一版本。"
+    },
+    "runActive": "正在进行更新。请在结束后重试。",
+    "refused": "回退未开始:{{message}}",
+    "started": "正在回退 {{name}}"
+  },
+  "kept": {
+    "title": "上一版本",
+    "on": "保留被更新替换的版本",
+    "off": "不保留上一版本",
+    "total_one": "已保留 {{count}} 个版本,{{size}}",
+    "total_other": "已保留 {{count}} 个版本,{{size}}",
+    "none": "目前没有保留任何版本。",
+    "show": "显示",
+    "hide": "隐藏",
+    "deleteAll": "全部删除",
+    "delete": "删除",
+    "deleteNamed": "删除 {{name}} 的上一版本",
+    "deleteTitle": "删除 {{name}} 的上一版本?",
+    "deleteBody": "这会释放 {{size}}。{{name}} 保持当前安装状态,且无法再回退。",
+    "deleteAllTitle": "删除所有上一版本?",
+    "deleteAllBody": "这会释放 {{size}}。已安装的内容不变,在再次更新之前无法回退任何内容。",
+    "installed": "当前安装:{{version}}",
+    "error": "无法读取上一版本。",
+    "failed": "操作未成功:{{message}}",
+    "reason": {
+      "busy": "正在更改中。",
+      "files_missing": "部分文件已丢失,且无法重新下载。",
+      "files_shared": "另一个模型正在使用它的文件。",
+      "backend_missing": "它所需的后端未安装。",
+      "no_record": "旧版本 LocalAI 只保留了文件,因此无法恢复。",
+      "installs_disabled": "此服务器已关闭后端更改。",
+      "no_node": "保留它的节点都没有响应。",
+      "other": "目前无法恢复。"
+    }
+  }
+}

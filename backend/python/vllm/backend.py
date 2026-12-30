@@ -19,7 +19,7 @@ import backend_pb2_grpc
 import grpc
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'common'))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'common'))
-from python_utils import attach_media_parts
+from python_utils import attach_media_parts, wants_json_object
 from grpc_auth import get_auth_interceptors
 from model_utils import resolve_model_reference
 from temp_utils import materialize_base64
@@ -87,6 +87,9 @@ class BackendServicer(backend_pb2_grpc.BackendServicer):
     """
     A gRPC servicer that implements the Backend service defined in backend.proto.
     """
+    # Set by LoadModel; the default covers a servicer that has not loaded.
+    priority_scheduling = False
+
     def generate(self,prompt, max_new_tokens):
         """
         Generates text based on the given prompt and maximum number of new tokens.
@@ -269,6 +272,9 @@ class BackendServicer(backend_pb2_grpc.BackendServicer):
             print(f"engine_args error: {err}", file=sys.stderr)
             return backend_pb2.Result(success=False, message=str(err))
 
+        # vLLM only applies a request priority under the priority policy.
+        self.priority_scheduling = getattr(engine_args, "scheduling_policy", "") == "priority"
+
         try:
             self.llm = AsyncLLMEngine.from_engine_args(engine_args)
         except Exception as err:
@@ -301,6 +307,20 @@ class BackendServicer(backend_pb2_grpc.BackendServicer):
 
         # Parse options for parser selection
         opts = self._parse_options(request.Options)
+
+        # skip_special_tokens:false keeps special tokens in the generated text.
+        # Models whose reasoning and tool-call markers are special tokens (Qwen4:
+        # <think>, </think>, <tool_call>) lose them under vLLM's default
+        # (skip_special_tokens=True), so LocalAI's own reasoning extraction and
+        # XML tool-call parsing never see where thinking ends or a call starts.
+        # A per-request SkipSpecialTokens=false cannot express this: false is
+        # the proto default and is filtered out in _build_sampling_params.
+        self.skip_special_tokens = None
+        _sst = opts.get("skip_special_tokens", "").lower()
+        if _sst in ("false", "0", "no"):
+            self.skip_special_tokens = False
+        elif _sst in ("true", "1", "yes"):
+            self.skip_special_tokens = True
 
         # Instantiate tool/reasoning parser classes (they'll be instantiated per-request with tokenizer)
         self.tool_parser_cls = None
@@ -603,6 +623,9 @@ class BackendServicer(backend_pb2_grpc.BackendServicer):
                         value = list(value)  # protobuf repeated field -> list
                     kwargs[param_field] = value
 
+        if getattr(self, "skip_special_tokens", None) is not None and "skip_special_tokens" not in kwargs:
+            kwargs["skip_special_tokens"] = self.skip_special_tokens
+
         return SamplingParams(**kwargs)
 
     def _new_reasoning_parser(self, chat_template_kwargs):
@@ -659,9 +682,12 @@ class BackendServicer(backend_pb2_grpc.BackendServicer):
             return reasoning or "", content or ""
 
         if not start:
-            # Unknown token layout — keep the previous behaviour rather than
-            # guess.
-            return reasoning or "", content if content is not None else generated_text
+            # No token pair to read, so the parser's verdict is final. The
+            # engine-based adapters return content=None when the completion
+            # held only reasoning (truncated before the block ended). Falling
+            # back to the raw text there puts the framing tokens on the wire
+            # as content when the request ends on finish=length.
+            return reasoning or "", content or ""
 
         if not (start in generated_text or (prompt or "").rstrip().endswith(start)):
             # No end token and the block was never open: the "reasoning starts
@@ -791,7 +817,9 @@ class BackendServicer(backend_pb2_grpc.BackendServicer):
         sampling_params = self._build_sampling_params(request)
 
         # Structured-output decoding: use Grammar field to pass JSON schema or BNF
-        if HAS_GUIDED_DECODING and request.Grammar:
+        if HAS_GUIDED_DECODING and wants_json_object(request):
+            sampling_params.structured_outputs = StructuredOutputsParams(json_object=True)
+        elif HAS_GUIDED_DECODING and request.Grammar:
             try:
                 json.loads(request.Grammar)  # valid JSON = JSON schema
                 sampling_params.structured_outputs = StructuredOutputsParams(json=request.Grammar)
@@ -869,6 +897,8 @@ class BackendServicer(backend_pb2_grpc.BackendServicer):
             },
             sampling_params=sampling_params,
             request_id=request_id,
+            # vLLM serves the lowest value first; LocalAI's higher class is first.
+            priority=-request.Priority if self.priority_scheduling else 0,
         )
 
         # Stream the results

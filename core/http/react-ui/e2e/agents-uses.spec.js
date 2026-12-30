@@ -1,16 +1,15 @@
 import { test, expect } from './coverage-fixtures.js'
 import { AGENTS } from './agents-fixtures.js'
-import { installUses, row } from './agents-uses-fixtures.js'
+import { installUses, row, USES_ADDONS } from './agents-uses-fixtures.js'
 
 // The agent editor, "What it can use": built-in tools, add-ons (one row each)
 // and MCP servers in one section. The API is stubbed. The server's rule for the
 // account is covered by Go tests; here the sentence must follow the form.
 
 const SHOTS = process.env.USES_SHOTS || ''
-async function shot(page, name) {
+async function shot(page, name, section = page.locator('#aed-sec-capabilities')) {
   if (!SHOTS) return
   const width = page.viewportSize().width
-  const section = page.locator('#aed-sec-capabilities')
   for (const theme of ['light', 'dark']) {
     await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
     await page.waitForTimeout(300)
@@ -116,6 +115,44 @@ test.describe('Accounts and the Right now sentence', () => {
   })
 })
 
+// The stylesheet of a lazy route stays in the document. The automations pages
+// once used the class of these fields for a four-column grid, and their sheet,
+// loaded after this one, squeezed the heading to one letter per line.
+test.describe('After the Automations page was open', () => {
+  const COMPANIES = { addon_id: 'tables', items: [{ id: 'c1', name: 'LocalAI SRL', role: 'owner' }, { id: 'c2', name: 'Example Holding SpA', role: 'viewer' }] }
+  const addons = (plural, noun) => USES_ADDONS.map((a) => (a.id === 'tables' ? { ...a, resources: { noun, noun_plural: plural } } : a))
+
+  for (const [lang, plural, noun] of [['it', 'aziende', 'azienda'], ['en', 'companies', 'company']]) {
+    for (const width of [1280, 390]) {
+      test(`the field headings keep the width of the row (${lang}, ${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 900 })
+        await page.addInitScript((l) => localStorage.setItem('localai-language', l), lang)
+        await installUses(page, { addons: addons(plural, noun), databases: COMPANIES })
+        // Moves inside the app: a reload would drop the stylesheets.
+        const go = (url) => page.evaluate((u) => {
+          window.history.pushState({}, '', u)
+          window.dispatchEvent(new window.PopStateEvent('popstate'))
+        }, url)
+        await page.goto('/app/agents/a2/edit')
+        await expect(page.getByTestId('agent-uses')).toBeVisible()
+        await go('/app/automations')
+        await expect(page.getByTestId('new-automation')).toBeVisible()
+        await go('/app/agents/a2/edit')
+        const tables = row(page, 'Tables')
+        await expect(tables.getByTestId('agent-addon-resource')).toHaveCount(2)
+        await tables.getByRole('checkbox', { name: 'LocalAI SRL' }).check()
+        await shot(page, `resources-${lang}`, tables)
+        for (const field of [tables.getByTestId('agent-addon-resources'), row(page, 'Tracker').getByTestId('agent-addon-accounts')]) {
+          const whole = await field.boundingBox()
+          const heading = await field.locator('.au-field__label').boundingBox()
+          expect(heading.width).toBeGreaterThan(whole.width * 0.9)
+          expect(heading.height).toBeLessThan(60)
+        }
+      })
+    }
+  }
+})
+
 test.describe('Skills that come with an add-on', () => {
   test('switching on turns on its skills with an Undo, and switching off turns off only those', async ({ page }) => {
     const s = await open(page, '/app/agents/a2/edit')
@@ -209,6 +246,20 @@ test.describe('Resources it may use', () => {
     await expect(list.getByRole('checkbox', { name: 'Sales' })).toBeChecked()
     await expect(list.getByTestId('agent-addon-resource').filter({ hasText: 'db-gone' })).toContainText('not available')
     await expect(now(row(page, 'Tables'))).toContainText('it may change 1')
+  })
+
+  test('an add-on that defaults to every resource says so when nothing is ticked, and a tick limits it', async ({ page }) => {
+    const every = { id: 'notes', tools: 2, off: false, title: 'Notebook', description: 'Keep notes.', resources: { noun: 'note', noun_plural: 'notes', agent_default: 'all' }, tool_list: [{ name: 'notes-list', kind: 'read' }, { name: 'notes-add', kind: 'write' }] }
+    const items = { addon_id: 'notes', noun: 'note', noun_plural: 'notes', items: [{ id: 'n1', name: 'Ideas', role: 'owner' }, { id: 'n2', name: 'Trips', role: 'owner' }] }
+    const agents = [{ ...AGENTS[1], id: 'a9', addons: ['notes'] }]
+    await open(page, '/app/agents/a9/edit', { agents, addons: [every], databases: items })
+    const notes = row(page, 'Notebook')
+    await expect(notes.getByTestId('agent-addon-resources-help')).toContainText('None ticked: it can use all notes')
+    await expect(now(notes)).toHaveAttribute('data-tone', 'ok')
+    await expect(now(notes)).toContainText('all notes')
+    await expect(page.locator('[data-testid=agent-effective-line][data-code=agent_resources_none]')).toHaveCount(0)
+    await notes.getByTestId('agent-addon-resources').getByRole('checkbox', { name: 'Ideas' }).check()
+    await expect(now(notes)).toContainText('on 1 ticked notes, read only')
   })
 
   test('a list that cannot be read is an error in the row, not an empty list', async ({ page }) => {

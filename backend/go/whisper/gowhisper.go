@@ -19,7 +19,7 @@ import (
 )
 
 var (
-	CppLoadModel                 func(modelPath string) int
+	CppLoadModel                 func(modelPath string, vadModelPath string) int
 	CppLoadModelVAD              func(modelPath string) int
 	CppVAD                       func(pcmf32 []float32, pcmf32Size uintptr, segsOut unsafe.Pointer, segsOutLen unsafe.Pointer) int
 	CppTranscribe                func(threads uint32, lang string, translate bool, diarize bool, pcmf32 []float32, pcmf32Len uintptr, segsOutLen unsafe.Pointer, prompt string) int
@@ -29,6 +29,7 @@ var (
 	CppNTokens                   func(i int) int
 	CppGetTokenID                func(i int, j int) int
 	CppGetSegmentSpeakerTurnNext func(i int) bool
+	CppGetDetectedLanguage       func() string
 	CppSetAbort                  func(v int)
 	// Set by main.go via purego.RegisterLibFunc. Installs (or clears with cb=0)
 	// the C-side trampoline that whisper.cpp invokes per new segment.
@@ -113,10 +114,16 @@ type Whisper struct {
 
 func (w *Whisper) Load(opts *pb.ModelOptions) error {
 	vadOnly := false
+	vadModel := ""
 
 	for _, oo := range opts.Options {
 		if oo == "vad_only" {
 			vadOnly = true
+		} else if path, ok := strings.CutPrefix(oo, "vad_model:"); ok {
+			vadModel = strings.TrimSpace(path)
+			if vadModel != "" && !filepath.IsAbs(vadModel) {
+				vadModel = filepath.Join(opts.ModelPath, vadModel)
+			}
 		} else {
 			fmt.Fprintf(os.Stderr, "Unrecognized option: %v\n", oo)
 		}
@@ -130,15 +137,21 @@ func (w *Whisper) Load(opts *pb.ModelOptions) error {
 		return nil
 	}
 
-	if ret := CppLoadModel(opts.ModelFile); ret != 0 {
+	switch ret := CppLoadModel(opts.ModelFile, vadModel); ret {
+	case 0:
+		return nil
+	case 2:
+		return fmt.Errorf("Failed to load vad_model %q: it must be a Silero VAD model in ggml format", vadModel)
+	default:
 		return fmt.Errorf("Failed to load Whisper transcription model")
 	}
-
-	return nil
 }
 
 func (w *Whisper) VAD(req *pb.VADRequest) (pb.VADResponse, error) {
-	audio := req.Audio
+	audio, err := utils.SamplesFromRequest(req.GetDst(), req.GetAudio())
+	if err != nil {
+		return pb.VADResponse{}, err
+	}
 	// We expect 0xdeadbeef to be overwritten and if we see it in a stack trace we know it wasn't
 	segsPtr, segsLen := uintptr(0xdeadbeef), uintptr(0xdeadbeef)
 	segsPtrPtr, segsLenPtr := unsafe.Pointer(&segsPtr), unsafe.Pointer(&segsLen)
@@ -272,9 +285,23 @@ func (w *Whisper) AudioTranscription(ctx context.Context, opts *pb.TranscriptReq
 	return pb.TranscriptResult{
 		Segments: segments,
 		Text:     strings.TrimSpace(text),
-		Language: opts.Language,
+		Language: resultLanguage(opts.Language, CppGetDetectedLanguage),
 		Duration: duration,
 	}, nil
+}
+
+// resultLanguage picks the language reported in a TranscriptResult. A
+// language the client asked for is returned unchanged. Without one (empty
+// or "auto"), whisper.cpp detected the language itself, and the client
+// can only learn which one from the result.
+func resultLanguage(requested string, detected func() string) string {
+	if requested != "" && requested != "auto" {
+		return requested
+	}
+	if detected == nil {
+		return requested
+	}
+	return strings.Clone(detected())
 }
 
 // AudioTranscriptionStream runs whisper_full() and emits deltas via
@@ -387,7 +414,7 @@ func (w *Whisper) AudioTranscriptionStream(ctx context.Context, opts *pb.Transcr
 	final := &pb.TranscriptResult{
 		Segments: segments,
 		Text:     state.assembled.String(),
-		Language: opts.Language,
+		Language: resultLanguage(opts.Language, CppGetDetectedLanguage),
 		Duration: duration,
 	}
 	results <- &pb.TranscriptStreamResponse{FinalResult: final}

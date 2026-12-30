@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -117,6 +119,12 @@ type ClassifierDeps struct {
 	// a knn classifier is built. Optional; nil skips the load.
 	Corpus CorpusLoader
 
+	// CandidateAccess checks whether the requesting user may use the
+	// model the router picked (per-user allowlist, quotas). The global
+	// auth middlewares only see the router model the client named.
+	// Optional; nil skips the check.
+	CandidateAccess func(c echo.Context, model string) *auth.ModelDenied
+
 	// ModelLookup resolves the classifier_model name to its config so
 	// buildClassifier can reject misconfigurations that would
 	// otherwise crash the llama-cpp backend at request time. Optional
@@ -143,7 +151,7 @@ type ClassifierDeps struct {
 	// classifier's token-trim path. Optional; nil falls back to the
 	// backend's n_ctx guard. Plain func type so core/application supplies
 	// it as a method value without importing this package.
-	TokenCounter func(modelName string) func(text string) (int, error)
+	TokenCounter func(modelName string) router.Tokenizer
 }
 
 // NewClassifierDeps assembles the full classifier dependency set from
@@ -165,6 +173,9 @@ func NewClassifierDeps(app *application.Application) ClassifierDeps {
 		ModelLookup:         app.ModelConfigLookup(),
 		Registry:            app.RouterClassifierRegistry(),
 		Evaluator:           app.TemplatesEvaluator(),
+		CandidateAccess: func(c echo.Context, model string) *auth.ModelDenied {
+			return auth.CheckModelAccess(c, app.AuthDB(), model)
+		},
 	}
 }
 
@@ -218,7 +229,12 @@ func RouteModel(loader *config.ModelConfigLoader, appConfig *config.ApplicationC
 		registry = router.NewRegistry()
 	}
 	candidateLoader := func(name string) (*config.ModelConfig, error) {
-		return loader.LoadModelConfigFileByNameDefaultOptions(name, appConfig)
+		cfg, err := loader.LoadModelConfigFileByNameDefaultOptions(name, appConfig)
+		if err != nil {
+			return nil, err
+		}
+		resolved, _, err := loader.ResolveAlias(cfg)
+		return resolved, err
 	}
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
@@ -256,6 +272,47 @@ func RouteModel(loader *config.ModelConfigLoader, appConfig *config.ApplicationC
 				return echo.NewHTTPError(500, err.Error())
 			}
 
+			// The allowlist and the quotas apply to the model that will
+			// serve, not only to the router model the client named. A
+			// candidate the user may not use falls back to the router's
+			// fallback when that one is allowed; otherwise the request is
+			// refused as the global middlewares would refuse it.
+			if deps.CandidateAccess != nil {
+				if denied := deps.CandidateAccess(c, result.ChosenModel); denied != nil {
+					fb := cfg.Router.Fallback
+					if denied.Status == http.StatusInternalServerError || fb == "" || fb == result.ChosenModel || deps.CandidateAccess(c, fb) != nil {
+						return auth.ModelDeniedResponse(c, denied)
+					}
+					fbCfg, lerr := candidateLoader(fb)
+					if lerr != nil {
+						return echo.NewHTTPError(http.StatusServiceUnavailable, "router fallback "+fb+": "+lerr.Error())
+					}
+					// router.Resolve checks this only when it picks the
+					// fallback itself.
+					if fbCfg.HasRouter() {
+						return echo.NewHTTPError(http.StatusServiceUnavailable, "router fallback "+fb+" is itself a router (depth-1 invariant)")
+					}
+					xlog.Info("router: candidate not allowed for the user, serving the fallback",
+						"router_model", cfg.Name, "candidate", result.ChosenModel, "fallback", fb, "reason", denied.Message)
+					result.ChosenModel = fb
+					result.ChosenConfig = fbCfg
+					result.UsedFallback = true
+				}
+			}
+
+			// The router's choice is recorded before a chain resolves to
+			// one of its targets.
+			servedCfg, err := resolveCandidateChain(c, result)
+			if err != nil {
+				status := http.StatusServiceUnavailable
+				if errors.Is(err, errNestedChain) {
+					// Not the router's fault: a status that is not retried
+					// keeps it healthy.
+					status = http.StatusBadRequest
+				}
+				return echo.NewHTTPError(status, err.Error())
+			}
+
 			if req, ok := parsed.(schema.LocalAIRequest); ok {
 				chosen := result.ChosenModel
 				req.ModelName(&chosen)
@@ -263,18 +320,22 @@ func RouteModel(loader *config.ModelConfigLoader, appConfig *config.ApplicationC
 
 			// Materialize the original payload only after choosing the served model.
 			if req, ok := parsed.(*schema.OpenAIRequest); ok {
-				if err := mergeOpenAIRequestAndModelConfig(result.ChosenConfig, req); err != nil {
+				if err := mergeOpenAIRequestAndModelConfig(servedCfg, req); err != nil {
 					return err
 				}
 			}
-			c.Set(CONTEXT_LOCALS_KEY_MODEL_CONFIG, result.ChosenConfig)
+			c.Set(CONTEXT_LOCALS_KEY_MODEL_CONFIG, servedCfg)
 			// Preserve an upstream requested model (e.g. an alias that points
 			// at this router model) so accounting keeps the name the client
 			// actually sent. Served always reflects the final candidate.
 			if c.Get(ContextKeyRequestedModel) == nil {
 				c.Set(ContextKeyRequestedModel, result.RouterModel)
 			}
-			c.Set(ContextKeyServedModel, result.ChosenModel)
+			served := result.ChosenModel
+			if result.ChosenConfig.IsFailover() {
+				served = servedCfg.Name
+			}
+			c.Set(ContextKeyServedModel, served)
 
 			if store != nil {
 				recordHTTPDecision(c, store, result, fallbackUser, source)
@@ -282,6 +343,44 @@ func RouteModel(loader *config.ModelConfigLoader, appConfig *config.ApplicationC
 			return next(c)
 		}
 	}
+}
+
+// errNestedChain is a router that picks a chain while it is itself a target of
+// a chain. One request cannot carry the retries of both.
+var errNestedChain = errors.New("nested failover chain")
+
+// resolveCandidateChain returns the config that serves the router's choice:
+// the choice itself, or for a failover chain the target of this attempt.
+func resolveCandidateChain(c echo.Context, result *router.ResolveResult) (*config.ModelConfig, error) {
+	chain := result.ChosenConfig
+	if !chain.IsFailover() {
+		// The resolver is set only when the requested model is the router.
+		// The attempt and the recorded body are then from a chain candidate
+		// that was picked before. Without it they belong to a chain that
+		// routed here, and it needs them to try its next target.
+		if _, ok := c.Get(contextKeyFailoverResolver).(failoverResolver); ok {
+			c.Set(ContextKeyFailoverAttempt, nil)
+			stopFailoverRecording(c)
+		}
+		return chain, nil
+	}
+	resolve, ok := c.Get(contextKeyFailoverResolver).(failoverResolver)
+	if !ok {
+		return nil, fmt.Errorf("%w: router candidate %q is a failover chain and the router is a target of a chain (chains do not nest)", errNestedChain, chain.Name)
+	}
+	requested := c.Get(ContextKeyRequestedModel)
+	cfg, err := resolve(c, result.RouterModel, chain)
+	if err != nil {
+		return nil, err
+	}
+	c.Set(ContextKeyRequestedModel, requested)
+	if cfg.HasRouter() {
+		return nil, fmt.Errorf("router candidate %q: target %q is itself a router (depth-1 invariant)", chain.Name, cfg.Name)
+	}
+	if cfg.Model == "" {
+		cfg.Model = cfg.Name
+	}
+	return cfg, nil
 }
 
 // recordHTTPDecision writes the resolved decision to the store with
@@ -774,7 +873,7 @@ func wrapWithEmbeddingCache(cfg *config.ModelConfig, inner router.Classifier, de
 // values — not the raw config fields — means trimming still works when
 // context_size and batch are unset; otherwise a non-trivial prompt overflows
 // the default window and every classification fails.
-func modelTokenTrim(modelName string, deps ClassifierDeps) (func(string) (int, error), int) {
+func modelTokenTrim(modelName string, deps ClassifierDeps) (router.Tokenizer, int) {
 	if deps.TokenCounter == nil || deps.ModelLookup == nil {
 		return nil, 0
 	}
@@ -787,6 +886,11 @@ func modelTokenTrim(modelName string, deps ClassifierDeps) (func(string) (int, e
 		return nil, 0
 	}
 	ceiling := backend.EffectiveRequestContextSize(*cfg)
+	if ceiling == 0 {
+		// The window of a proxied model is unknown. Trimming a classifier
+		// probe refuses nothing, so keep the cautious default.
+		ceiling = backend.EffectiveContextSize(*cfg)
+	}
 	if b := backend.EffectiveBatchSize(*cfg); b < ceiling {
 		ceiling = b
 	}

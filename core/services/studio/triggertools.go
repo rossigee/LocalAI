@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mudler/LocalAI/core/http/auth"
 	"github.com/mudler/LocalAI/core/services/studio/builtins"
@@ -25,6 +26,10 @@ import (
 // ProposalCardKind is the Kind of the tool card that points at a trigger
 // proposal; the card's ID is the proposal's ID.
 const ProposalCardKind = "trigger_proposal"
+
+// maxEventCondition is the most characters of the condition of an event
+// trigger that a model may propose.
+const maxEventCondition = 300
 
 const (
 	proposeTriggerName = "propose_trigger"
@@ -46,7 +51,12 @@ const proposeTriggerDescription = "Propose a trigger: a task that runs by itself
 	"Fill reads, writes, widget and estimated_tokens so the person sees what a run does and costs before they confirm: " +
 	"writes is the data file a run rewrites and widget the id of the Home widget in home.json that shows it. " +
 	"A run with nobody present only reads unless acts lists what it may also do; ask for the least it needs, and only for what the user's request needs. " +
-	"The proposal shows the acts to the user before they confirm. " + triggerFilesNote
+	"The proposal shows the acts to the user before they confirm. " +
+	"Use kind event, with no when, when the user wants something to happen when an outside system calls, such as a code host, a CI job or a script: " +
+	"source is the name of the sender, event_type narrows the events (leave it out for all), matches is a list of field=value tests on the event's JSON, such as action=opened, and all must hold. " +
+	"condition is a short sentence for a test that matches cannot make; the run checks it and stops if it does not hold. " +
+	"After the user confirms, they get a URL and a secret once, to paste into the sender; tell them so, and never say the sender is set up. " +
+	"Name in acts what the run needs, because an event run acts alone and only reads without them. " + triggerFilesNote
 
 // triggerFilesNote ends the descriptions of propose_trigger and update_trigger.
 // It keeps a model from putting a script or a state file of a trigger in a
@@ -69,6 +79,13 @@ func chatPathWarning(texts ...string) string {
 const proposeTriggerSchema = `{"type":"object","properties":{` +
 	`"name":{"type":"string","minLength":1,"maxLength":80,"description":"A short name for the trigger."},` +
 	`"prompt":{"type":"string","minLength":1,"description":"What the agent must do at each run."},` +
+	`"kind":{"type":"string","enum":["schedule","file","event"],"description":"event: runs when an outside system calls, and then there is no when. Leave it out for a schedule or a folder."},` +
+	`"source":{"type":"string","maxLength":80,"description":"With kind event: the name of the sender, such as github."},` +
+	`"event_type":{"type":"string","maxLength":80,"description":"With kind event: the event type to take, such as pull_request. Leave it out for every type."},` +
+	`"matches":{"type":"array","maxItems":8,"items":{"type":"string"},"description":"With kind event: tests on the event's JSON, each field=value, such as action=opened. All must hold."},` +
+	`"condition":{"type":"string","maxLength":300,"description":"With kind event: one sentence that the run checks, such as the PR touches core/. The run stops if it does not hold."},` +
+	`"watch":{"type":"object","description":"With kind event and source set to an add-on that reports its changes (one with dated items): make a watch, which keeps a reminder for each item of the add-on. offset_minutes is the default reminder time, negative before the item (-15). tasks are the person's task defaults in their words. quiet_from and quiet_to are quiet hours, HH:MM.","properties":{` +
+	`"offset_minutes":{"type":"integer"},"no_default":{"type":"boolean"},"all_day":{"type":"string","enum":["morning","none"]},"quiet_from":{"type":"string"},"quiet_to":{"type":"string"},"tasks":{"type":"string","maxLength":1000}}},` +
 	`"when":{"description":"A schedule text, an object with the folder to watch, or a one-off timer: {\"in\": \"10 minutes\"}, {\"at\": \"18:00\"} or {\"at\": \"2026-11-15 09:00\"}.","oneOf":[` +
 	`{"type":"string"},` +
 	`{"type":"object","properties":{"file_arrives_in":{"type":"string","description":"A folder inside the user's files."}},"required":["file_arrives_in"]},` +
@@ -87,7 +104,7 @@ const proposeTriggerSchema = `{"type":"object","properties":{` +
 	`"connection":{"type":"string","description":"With target channel: the id of a connection from list_connections that can receive reports."},` +
 	`"channel":{"type":"string","description":"With target channel: the name or the id of one of the approved channels of that connection."},` +
 	`"mode":{"type":"string","enum":["always","on_change","on_problem"],"description":"always: every run. on_change: only when the answer differs from the run before. on_problem: only when a run fails."}}}},` +
-	`"required":["name","prompt","when"]}`
+	`"required":["name","prompt"]}`
 
 // proposeTriggerConnectorSchema is the schema of propose_trigger in a chat of
 // a messaging app: the same, with the delivery of the runs.
@@ -124,6 +141,7 @@ const connectorProposeNote = " This chat is in a messaging app. The host writes 
 	"Use delivery.target origin when the person wants the result in this chat, and a mode that fits (on_change for a watch, on_problem for a check). " +
 	"Set access read_only only when the runs just read and report. " +
 	"A run only reads unless acts says more, and only the acts named below can be asked for here; anything else is dropped and the person is told. " +
+	"An event trigger cannot be proposed here: its secret is shown once, so ask the person to create it in Studio. " +
 	"A proposal lapses after 24 hours, and at most 3 can be made in an hour."
 
 // connectorChangeNote is added to the descriptions of update_trigger and
@@ -132,7 +150,7 @@ const connectorChangeNote = " This chat is in a messaging app, so there is no ca
 	"or does it at once and tells the person; the result of this tool says which happened, so never say more than it says. You see and change only the triggers of this agent."
 
 const listTriggersDescription = "List the triggers of the user and the proposals that still wait: a ref, the name, when it runs or which folder it watches, its state (active, paused or proposed), whether it is on, and how its last run ended. " +
-	"It lists at most 50 and shows no prompts. Use the ref to name a trigger in update_trigger and delete_trigger. " +
+	"It lists at most 50 and shows no prompts. With include_prompt, acts is what the trigger lists, acts_held what applies to a run and acts_agent_lacks what its agent does not hold. Use the ref to name a trigger in update_trigger and delete_trigger. " +
 	"To read the prompt and the other settings of ONE trigger before you change it, pass its ref and include_prompt: true."
 
 const listTriggersSchema = `{"type":"object","properties":{` +
@@ -144,7 +162,7 @@ const updateTriggerDescription = "Change a trigger of the user, named by its ref
 	"A change that only pauses or resumes applies at once, and the user can undo it on the card in the chat: then say that it is paused or resumed. " +
 	"Any other change does nothing by itself: a card shows the user the fields before and after, and nothing changes until they press Apply, so never say that the change is made until they do. " +
 	"This holds for acts and delivery too: a change that widens acts, or moves the answers to another place, is applied only when the user presses Apply on the card. " +
-	"acts is the whole list that the trigger should have, within what the agent holds; delivery moves the answers to a channel of a connection (from list_connections) or back to the Inbox. " +
+	"acts is the whole list that the trigger should have; each act you add must be one that the trigger's agent holds; delivery moves the answers to a channel of a connection (from list_connections) or back to the Inbox. " +
 	"The same rules as propose_trigger apply: the prompt must stand alone and must not ask the run to print JSON; when is a schedule text or {\"file_arrives_in\": folder}; a schedule runs at most once every 5 minutes, and writes is a path inside the user's files. " + triggerFilesNote
 
 const updateTriggerSchema = `{"type":"object","properties":{` +
@@ -163,7 +181,7 @@ const updateTriggerSchema = `{"type":"object","properties":{` +
 	`"reads":{"type":"string","maxLength":200},` +
 	`"writes":{"type":"string","maxLength":256,"description":"The file in the user's home that a run rewrites."},` +
 	`"widget":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,39}$"},` +
-	`"acts":{"type":"array","maxItems":8,"items":{"type":"string","enum":["act.files","act.addons","act.send","act.spend"]},"description":"The full list of what a run may do when nobody is present; it replaces the list the trigger has, and [] takes every act away. Only what the agent holds, and for a trigger from a messaging app only what the owner allows for that connection. The change waits for the person on the card."},` +
+	`"acts":{"type":"array","maxItems":8,"items":{"type":"string","enum":["act.files","act.addons","act.send","act.spend"]},"description":"The full list of what a run may do when nobody is present; it replaces the list the trigger has, and [] takes every act away. An act you add must be held by the agent of the trigger and, for a trigger from a messaging app, be allowed by the owner for that connection. The change waits for the person on the card."},` +
 	`"delivery":{"type":"object","description":"Where the answer of each run goes.","properties":{` +
 	`"target":{"type":"string","enum":["inbox","origin","channel"],"description":"origin writes the answer in the chat and thread where a messaging app proposed the trigger, inbox in the owner's Inbox, channel in an approved channel itself, at the top and not in a thread."},` +
 	`"connection":{"type":"string","description":"In a chat in Studio, with target channel: the id of a connection from list_connections that can receive reports."},` +
@@ -288,7 +306,7 @@ func (s *Service) registerTriggerTools() error {
 						desc += h.updateChannelsNote(ctx, c)
 					}
 					if d.id == proposeTriggerName || d.id == updateTriggerName {
-						desc += h.destinationNote(ctx) + h.todayNote(ctx, c.Actor.Principal)
+						desc += h.destinationNote(ctx, c.Actor.Principal) + h.todayNote(ctx, c.Actor.Principal)
 					}
 				}
 				return session.Tool{Description: desc, Schema: json.RawMessage(schema), Run: s.tracedTriggerRun(d.id, c, d.run(h, c.Actor, c))}, true, ""
@@ -347,17 +365,28 @@ func (h *Triggers) toolScope(ctx context.Context, a workspace.Actor, agentID str
 }
 
 // toolFolder turns the folder that a model names into a path of the owner's
-// home, as TriggerInput takes it. Without a scope it is a path of the home
-// already.
-func (h *Triggers) toolFolder(owner string, sc *folderScope, p string) (string, error) {
+// home, as TriggerInput takes it. The model was told the path forms of the
+// file tools (/workspace/home/x), so a chat without a scope maps them as its
+// file tools do.
+func (h *Triggers) toolFolder(ctx context.Context, a workspace.Actor, sc *folderScope, p string) (string, error) {
+	var abs string
 	if sc == nil {
-		return p, nil
+		x, err := h.svc.ChatAccess(ctx, a.Principal, a.ChatID)
+		if err != nil {
+			return "", err
+		}
+		t, err := x.Place().Resolve(p)
+		if err != nil {
+			return "", err
+		}
+		abs = t.Abs
+	} else {
+		var err error
+		if abs, err = sc.inFolder(p); err != nil {
+			return "", errOutsideFolder
+		}
 	}
-	abs, err := sc.inFolder(p)
-	if err != nil {
-		return "", errOutsideFolder
-	}
-	rel := h.svc.d.Files.Rel(owner, abs)
+	rel := h.svc.d.Files.Rel(a.Principal, abs)
 	if rel == "" {
 		return "", bad("a trigger can only watch a folder of your home")
 	}
@@ -466,18 +495,31 @@ func (h *Triggers) toolTriggerOrProposal(ctx context.Context, a workspace.Actor,
 func (h *Triggers) proposeTool(ctx context.Context, a workspace.Actor, c builtins.Chat, raw json.RawMessage) (string, error) {
 	agentID, model := c.AgentID, c.Model
 	var args struct {
-		Name     string          `json:"name"`
-		Prompt   string          `json:"prompt"`
-		When     json.RawMessage `json:"when"`
-		TimeZone string          `json:"time_zone"`
-		DailyCap int             `json:"daily_cap"`
-		RunLimit string          `json:"run_limit"`
-		Reads    string          `json:"reads"`
-		Writes   string          `json:"writes"`
-		Widget   string          `json:"widget"`
-		Tokens   int             `json:"estimated_tokens"`
-		Access   string          `json:"access"`
-		Acts     []string        `json:"acts"`
+		Name      string          `json:"name"`
+		Prompt    string          `json:"prompt"`
+		When      json.RawMessage `json:"when"`
+		TimeZone  string          `json:"time_zone"`
+		DailyCap  int             `json:"daily_cap"`
+		RunLimit  string          `json:"run_limit"`
+		Reads     string          `json:"reads"`
+		Writes    string          `json:"writes"`
+		Widget    string          `json:"widget"`
+		Tokens    int             `json:"estimated_tokens"`
+		Access    string          `json:"access"`
+		Acts      []string        `json:"acts"`
+		Kind      string          `json:"kind"`
+		Source    string          `json:"source"`
+		EventType string          `json:"event_type"`
+		Matches   []string        `json:"matches"`
+		Condition string          `json:"condition"`
+		Watch     *struct {
+			Offset    int    `json:"offset_minutes"`
+			NoDefault bool   `json:"no_default"`
+			AllDay    string `json:"all_day"`
+			QuietFrom string `json:"quiet_from"`
+			QuietTo   string `json:"quiet_to"`
+			Tasks     string `json:"tasks"`
+		} `json:"watch"`
 		Delivery *struct {
 			Target  string `json:"target"`
 			Mode    string `json:"mode"`
@@ -504,7 +546,40 @@ func (h *Triggers) proposeTool(ctx context.Context, a workspace.Actor, c builtin
 		// A model sometimes puts the zone next to "at" instead of beside when.
 		TimeZone string `json:"time_zone"`
 	}
+	hasWhen := len(args.When) > 0 && string(args.When) != "null"
+	if args.Kind != "" && args.Kind != string(triggers.KindEvent) && args.Kind != string(triggers.KindSchedule) && args.Kind != string(triggers.KindFile) {
+		return "", errors.New(`kind must be "schedule", "file" or "event"`)
+	}
+	if args.Condition != "" && args.Kind != string(triggers.KindEvent) {
+		return "", errors.New("condition is only for kind event")
+	}
+	if args.Watch != nil && args.Kind != string(triggers.KindEvent) {
+		return "", errors.New("watch is only for kind event, with source set to an add-on that reports its changes")
+	}
 	switch {
+	case args.Kind == string(triggers.KindEvent):
+		if c.Origin == session.OriginConnector {
+			return "", errors.New("an event trigger cannot be proposed from a messaging app: its secret is shown once, and this chat must not carry it. Ask the person to create the event trigger in Studio")
+		}
+		if hasWhen {
+			return "", errors.New("an event trigger has no when: it runs when the sender calls")
+		}
+		in.Kind, in.Source, in.EventType, in.Matches = triggers.KindEvent, args.Source, args.EventType, args.Matches
+		if w := args.Watch; w != nil {
+			in.Watch = &triggers.WatchRule{Offset: time.Duration(w.Offset) * time.Minute, NoDefault: w.NoDefault, AllDay: w.AllDay,
+				QuietFrom: w.QuietFrom, QuietTo: w.QuietTo, Tasks: w.Tasks}
+		}
+		if args.Condition != "" {
+			cond := strings.TrimSpace(args.Condition)
+			switch {
+			case utf8.RuneCountInString(cond) > maxEventCondition:
+				return "", fmt.Errorf("condition can have at most %d characters", maxEventCondition)
+			case strings.ContainsAny(cond, "\r\n\x00"):
+				return "", errors.New("condition is one line")
+			case cond != "":
+				in.Prompt = strings.TrimRight(in.Prompt, " \t\r\n") + "\nAct only if: " + cond
+			}
+		}
 	case json.Unmarshal(args.When, &text) == nil && text != "":
 		in.Kind, in.Schedule = triggers.KindSchedule, text
 	case json.Unmarshal(args.When, &obj) == nil && obj.FileArrivesIn != "":
@@ -554,7 +629,7 @@ func (h *Triggers) proposeTool(ctx context.Context, a workspace.Actor, c builtin
 	} else if d := args.Delivery; d != nil {
 		// A chat in Studio may name a connection of the owner; every check of a
 		// channel runs now, while the person is there to hear the reason.
-		if in.Route, err = h.checkStudioDelivery(ctx, c, studioDeliveryArgs{Target: d.Target, Connection: d.Connection, Channel: d.Channel, Mode: d.Mode}); err != nil {
+		if in.Route, err = h.checkStudioDelivery(ctx, chatAsker(c), studioDeliveryArgs{Target: d.Target, Connection: d.Connection, Channel: d.Channel, Mode: d.Mode}); err != nil {
 			return "", err
 		}
 	}
@@ -564,25 +639,34 @@ func (h *Triggers) proposeTool(ctx context.Context, a workspace.Actor, c builtin
 		// The binding decides which acts a proposal from its chats may carry;
 		// the agent must hold them too. What is beyond that is dropped and
 		// named in the proposal, not refused.
-		asked, aerr := checkProposedActs(args.Acts, "", nil, in.Route.ReadOnly)
+		asked, aerr := checkProposedActs(args.Acts, in.Route.ReadOnly)
 		if aerr != nil {
 			return "", toolErr(aerr)
 		}
 		ap := h.svc.connectors.ApprovalOf(ctx, in.Route.Binding)
 		in.Acts, dropped = limitConnectorActs(asked, ap, c.Grants)
 		may = requestableActs(ap, c.Grants)
-	} else if in.Acts, err = checkProposedActs(args.Acts, agentID, c.Grants, in.Route.ReadOnly); err != nil {
-		return "", toolErr(err)
+	} else {
+		// A chat without an agent is the person's own and has no ceiling.
+		if in.Acts, err = checkProposedActs(args.Acts, in.Route.ReadOnly); err != nil {
+			return "", toolErr(err)
+		}
+		if agentID != "" {
+			if lacked := lackedActs(in.Acts, c.Grants); len(lacked) > 0 {
+				return "", toolErr(h.agentLacksError(ctx, a.Principal, agentID, lacked))
+			}
+		}
 	}
 	sc, err := h.toolScope(ctx, a, agentID)
 	if err != nil {
 		return "", toolErr(err)
 	}
 	if in.Kind == triggers.KindFile {
-		if in.Folder, err = h.toolFolder(a.Principal, sc, in.Folder); err != nil {
+		if in.Folder, err = h.toolFolder(ctx, a, sc, in.Folder); err != nil {
 			return "", toolErr(err)
 		}
 	}
+	in.by = h.authorOf(ctx, a.Principal, a.ChatID)
 	t, fresh, err := h.propose(ctx, a.Principal, in)
 	if err != nil {
 		return "", errors.New(strings.TrimPrefix(err.Error(), ErrBadTrigger.Error()+": "))
@@ -602,6 +686,9 @@ func (h *Triggers) proposeTool(ctx context.Context, a workspace.Actor, c builtin
 	// line, also after a reload; the event tells a client that is watching.
 	session.SetToolCard(ctx, session.ToolCard{Kind: ProposalCardKind, ID: t.ID})
 	h.svc.bus.Publish(key(a.Principal, a.ChatID), session.Event{Kind: session.KindTriggerProposed, IDs: []string{t.ID}, Text: t.Name})
+	if t.Kind == triggers.KindEvent {
+		warn += " After they confirm, they get the URL and the secret once, to paste into the sender."
+	}
 	return fmt.Sprintf("%sProposed %q (%s). It is not active: the user must confirm it in the chat or on the Triggers page. Do not say it will run until they do.%s%s",
 		again, t.Name, h.summary(t), warn, h.proofOf(ctx, t.ID)), nil
 }
@@ -627,8 +714,17 @@ func (h *Triggers) listTool(ctx context.Context, a workspace.Actor, agentID stri
 		Writes    string `json:"writes,omitempty"`
 		Widget    string `json:"widget,omitempty"`
 		EstTokens int    `json:"estimated_tokens,omitempty"`
-		// Acts are shown so the model can tell the person; no tool changes them.
-		Acts []string `json:"acts,omitempty"`
+		// Acts is what the trigger lists. ActsHeld is what applies to a run, by
+		// the rules of the run, and ActsAgentLacks the listed ones its agent does
+		// not hold, so the model can tell the person where to add them.
+		Acts           []string  `json:"acts,omitempty"`
+		ActsHeld       *[]string `json:"acts_held,omitempty"`
+		ActsAgentLacks []string  `json:"acts_agent_lacks,omitempty"`
+		ReadOnlyWhy    string    `json:"read_only_why,omitempty"`
+		// Event fields of an event trigger. Its secret is never shown.
+		Source    string   `json:"source,omitempty"`
+		EventType string   `json:"event_type,omitempty"`
+		Matches   []string `json:"matches,omitempty"`
 	}
 	type row struct {
 		Ref  string `json:"ref"`
@@ -637,7 +733,9 @@ func (h *Triggers) listTool(ctx context.Context, a workspace.Actor, agentID stri
 		On   bool   `json:"on"`
 		// State is active, paused or proposed: a proposal that waits is listed
 		// too, and is not on.
-		State   string  `json:"state"`
+		State string `json:"state"`
+		// Agent is the display name of the agent that runs it.
+		Agent   string  `json:"agent,omitempty"`
 		Expires string  `json:"expires,omitempty"`
 		LastRun string  `json:"last_run,omitempty"`
 		Detail  *detail `json:"detail,omitempty"`
@@ -677,6 +775,11 @@ func (h *Triggers) listTool(ctx context.Context, a workspace.Actor, agentID stri
 	for _, t := range all {
 		pf := h.proofFor(t, h.o.Clock())
 		r := row{Ref: pf.Ref, Name: t.Name, When: h.summary(t), On: t.Enabled, State: pf.State, Expires: pf.Expires}
+		if t.AgentID != "" {
+			if ag, err := h.svc.chatAgent(ctx, principal(t.Owner), t.AgentID); err == nil {
+				r.Agent = ag.Name
+			}
+		}
 		if runs, err := h.o.Store.ListRuns(ctx, t.ID, 1); !t.Proposed && err == nil && len(runs) == 1 {
 			r.LastRun = string(runs[0].Status)
 			if runs[0].Reason != "" {
@@ -685,7 +788,16 @@ func (h *Triggers) listTool(ctx context.Context, a workspace.Actor, agentID stri
 		}
 		if args.IncludePrompt {
 			r.Detail = &detail{Prompt: t.Prompt, Schedule: t.Schedule, TimeZone: t.TZ, Folder: h.RelFolder(t), DailyCap: t.DailyCap, RunLimit: runLimitText(t.RunLimit),
-				Reads: t.Reads, Writes: t.Writes, Widget: t.Widget, EstTokens: t.EstTokens, Acts: t.Acts}
+				Reads: t.Reads, Writes: t.Writes, Widget: t.Widget, EstTokens: t.EstTokens, Acts: t.Acts,
+				Source: t.Source, EventType: t.EventType, Matches: t.Matches}
+			if listed := effectiveActs(t); len(listed) > 0 {
+				v := h.ActsView(ctx, t)
+				held := append([]string{}, v.Held...)
+				r.Detail.ActsHeld, r.Detail.ReadOnlyWhy = &held, v.Why
+				if t.AgentID != "" {
+					r.Detail.ActsAgentLacks = lackedActs(listed, h.svc.AgentGrants(ctx, t.Owner, t.AgentID))
+				}
+			}
 		}
 		rows = append(rows, r)
 	}
@@ -771,7 +883,7 @@ func (h *Triggers) updateTool(ctx context.Context, a workspace.Actor, c builtins
 		case json.Unmarshal(args.When, &text) == nil && text != "":
 			p.Kind, p.Schedule = triggers.KindSchedule, text
 		case json.Unmarshal(args.When, &obj) == nil && obj.FileArrivesIn != "":
-			folder, err := h.toolFolder(a.Principal, sc, obj.FileArrivesIn)
+			folder, err := h.toolFolder(ctx, a, sc, obj.FileArrivesIn)
 			if err != nil {
 				return "", toolErr(err)
 			}
@@ -853,6 +965,9 @@ func (h *Triggers) summary(t triggers.Trigger) string { return h.summaryIn(hostm
 func (h *Triggers) summaryIn(v hostmsg.Voice, t triggers.Trigger) string {
 	if t.Kind == triggers.KindFile {
 		return v.T("when.files", "folder", h.RelFolder(t))
+	}
+	if t.Kind == triggers.KindEvent {
+		return v.T("when.event", "source", strings.TrimSpace(t.Source+" "+t.EventType))
 	}
 	sch, err := triggers.ParseSchedule(t.Schedule)
 	if err != nil {

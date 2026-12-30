@@ -22,7 +22,7 @@ import ChatDeleteConfirm from '../components/ChatDeleteConfirm'
 import ConfirmDialog from '../components/ConfirmDialog'
 import Icon from '../components/Icon'
 import {
-  Button, EmptyState, LoadError, Page, PageHeader, PaneLayout, SearchField, Segmented, SkeletonRows, Switch,
+  Button, EmptyState, LoadError, Page, PageHeader, PaneLayout, SearchField, Segmented, PageLoading, Switch,
 } from '../components/ui'
 import './agents.css'
 import './agent-jobs.css'
@@ -174,7 +174,7 @@ export default function AgentTasks() {
   })
 
   return (
-    <Page width="full" className="ag-page aj-page" data-testid="agent-tasks-page">
+    <Page className="ag-page aj-page" data-testid="agent-tasks-page">
       <PageHeader
         title={t('tasks.title')}
         supporting={t('tasks.lede')}
@@ -183,7 +183,7 @@ export default function AgentTasks() {
       <AgentViews />
 
       {loading ? (
-        <SkeletonRows count={4} />
+        <PageLoading />
       ) : error && tasks.length === 0 && jobs.length === 0 ? (
         <LoadError title={t('load.tasks')} error={error} onRetry={load} />
       ) : empty ? (

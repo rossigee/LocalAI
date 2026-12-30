@@ -24,9 +24,63 @@ func texts(evs []session.Event) string {
 var _ = Describe("eventRing", func() {
 	It("numbers the events of a run from 1", func() {
 		r := newEventRing("run1", 10, 1<<20)
-		Expect(r.Add(session.Event{Kind: session.KindTurnStart}).ID).To(Equal("run1.1"))
+		start := r.Add(session.Event{Kind: session.KindTurnStart})
+		Expect(start.RunID).To(Equal("run1"))
+		Expect(start.ID).To(Equal("run1.1"))
 		Expect(r.Add(delta(1, "a")).ID).To(Equal("run1.2"))
 		Expect(r.Head()).To(Equal("run1.2"))
+	})
+
+	It("scopes error and end events to the run, including on replay", func() {
+		r := newEventRing("ordinary", 10, 1<<20)
+		start := r.Add(session.Event{Kind: session.KindTurnStart})
+		for _, kind := range []session.EventKind{session.KindError, session.KindTurnEnd} {
+			Expect(r.Add(session.Event{Kind: kind}).RunID).To(Equal(start.RunID))
+		}
+		events, ok := r.After(start.ID)
+		Expect(ok).To(BeTrue())
+		Expect(events).To(HaveLen(2))
+		for _, event := range events {
+			Expect(event.RunID).To(Equal("ordinary"))
+		}
+	})
+
+	It("keeps the old pump's terminal event out of replacement run history", func() {
+		const p, conv = "alice", "chat"
+		k := key(p, conv)
+		a := newEventRing("A", 10, ringMaxBytes)
+		b := newEventRing("B", 10, ringMaxBytes)
+		s := &Service{bus: NewLocalBus(), rings: map[string]*eventRing{k: a}, locks: map[string]*keyLock{}, runs: map[string]*run{}}
+		live, cancel := s.bus.Subscribe(k)
+		defer cancel()
+		events := make(chan session.Event, 2)
+		done := make(chan struct{})
+		go func() { defer close(done); s.pump(nil, events, p, conv) }()
+		defer func() { close(events); <-done }()
+		events <- session.Event{Kind: session.KindTurnStart}
+		var start session.Event
+		Eventually(live).Should(Receive(&start))
+		Expect(start.ID).To(Equal("A.1"))
+
+		// Install the replacement before allowing A's terminal event through.
+		// Its pump and replay readers must keep seeing only B's history.
+		bStart := b.Add(session.Event{Kind: session.KindTurnStart})
+		s.mu.Lock()
+		s.rings[k] = b
+		s.runs[k] = &run{id: "B"}
+		s.mu.Unlock()
+		events <- session.Event{Kind: session.KindTurnEnd}
+		var end session.Event
+		Eventually(live).Should(Receive(&end))
+		Expect(end.Kind).To(Equal(session.KindTurnEnd))
+		Expect(end.ID).To(Equal("A.2"))
+		Expect(end.RunID).To(Equal("A"))
+		history, ok := a.After(start.ID)
+		Expect(ok).To(BeTrue())
+		Expect(history).To(Equal([]session.Event{end}))
+		history, ok = b.After(bStart.ID)
+		Expect(ok).To(BeTrue())
+		Expect(history).To(BeEmpty())
 	})
 
 	It("parses ids whose run holds dots, and refuses bad ones", func() {
@@ -142,5 +196,26 @@ var _ = Describe("eventRing", func() {
 				Expect(ok).To(BeFalse(), fmt.Sprint(id))
 			}
 		})
+	})
+})
+
+var _ = Describe("the open calls of an event ring", func() {
+	call := func(kind session.EventKind, id string) session.Event {
+		return session.Event{Kind: kind, IDs: []string{id}, Tool: &session.ToolEvent{Name: "bash"}}
+	}
+	It("keeps a running call whose start the ring has dropped, until it or the turn ends", func() {
+		r := newEventRing("run", 2, ringMaxBytes)
+		r.Add(call(session.KindToolStart, "a"))
+		r.Add(call(session.KindToolStart, "b"))
+		for range 8 {
+			r.Add(session.Event{Kind: session.KindUsage})
+		}
+		Expect(r.Open()).To(HaveLen(2))
+		r.Add(call(session.KindToolEnd, "a"))
+		got := r.Open()
+		Expect(got).To(HaveLen(1))
+		Expect(got[0].IDs).To(Equal([]string{"b"}))
+		r.Add(session.Event{Kind: session.KindTurnEnd})
+		Expect(r.Open()).To(BeEmpty())
 	})
 })

@@ -44,14 +44,19 @@ func RunStoreSuite(newStore NewStore) {
 	describeProperty(newStore)
 	describeConcurrency(newStore)
 	describeMaterialize(newStore)
+	describeDelta(newStore)
 	describeUpper(newStore)
 	describeUpperOwn(newStore)
 	describeSandboxAccess(newStore)
 	describePurge(newStore)
+	describeTrash(newStore)
+	describeRecreatedTrash(newStore)
 	describeFence(newStore)
 	describeNodeByID(newStore)
 	describeDataMode(newStore)
 	describePageGrants(newStore)
+	describeGrantsBelow(newStore)
+	describeListPaths(newStore)
 }
 
 // Ctx returns the context the suite uses.

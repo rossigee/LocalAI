@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mudler/cogito"
@@ -61,18 +62,19 @@ func (c *claimingTurn) Turn(ctx context.Context, principal, conv string) (store.
 // subRig is a chat service whose sub-agents run commands on a fake machine
 // with a real job registry.
 type subRig struct {
-	r       *loopRig
-	host    *fakeJobHost
-	parent  string
-	mode    *string
+	r      *loopRig
+	host   *fakeJobHost
+	parent string
+	// mode holds a string. Atomic, because chat turns read it while a spec
+	// changes it.
+	mode    atomic.Value
 	release chan struct{}
 	gate    chan struct{}
 }
 
 func newSubRig(mode string, tweak ...func(*studio.Deps)) *subRig {
 	g := &subRig{host: newFakeJobHost(""), release: make(chan struct{}), gate: make(chan struct{})}
-	m := mode
-	g.mode = &m
+	g.mode.Store(mode)
 	jobCall := func(args map[string]any) studiotest.ToolStep {
 		raw, _ := json.Marshal(args)
 		return studiotest.ToolStep{Tool: "job", Args: string(raw)}
@@ -132,7 +134,7 @@ func newSubRig(mode string, tweak ...func(*studio.Deps)) *subRig {
 	}
 	g.r = newLoopRig(script, studio.LoopOptions{Limits: func() studio.LoopLimits { return studio.LoopLimits{MinInterval: 30 * time.Second} }}, func(d *studio.Deps) {
 		d.HostExec = g.host
-		d.HostExecMode = func() string { return *g.mode }
+		d.HostExecMode = func() string { return g.mode.Load().(string) }
 		d.IsAdmin = func(_ context.Context, user string) bool { return user == alice }
 		for _, f := range tweak {
 			f(d)
@@ -224,7 +226,7 @@ var _ = Describe("background jobs of sub-agents", func() {
 			in := g.infos()[0]
 			Expect(in.Chat).To(Equal(child))
 			Expect(in.Parent).To(Equal(g.parent))
-			Expect(g.host.sandbox[in.ID]).To(Equal(g.parent), "the process runs in the parent's sandbox")
+			Expect(g.host.sandboxOf(in.ID)).To(Equal(g.parent), "the process runs in the parent's sandbox")
 			until("the stub", func() bool {
 				rec, err := g.r.svc.Get(ctx, alice, child)
 				return err == nil && len(rec.Jobs) == 1
@@ -269,7 +271,7 @@ var _ = Describe("background jobs of sub-agents", func() {
 			g := newSubRig("on")
 			child := g.spawn("late")
 			until("the sub-agent's tools", func() bool { return slices.Contains(g.r.h.ToolNames(child), "job") })
-			*g.mode = "ask"
+			g.mode.Store("ask")
 			close(g.gate)
 			idle(g.r.svc, alice, child)
 			rs := g.r.h.ResultsFor("job")
@@ -334,7 +336,8 @@ var _ = Describe("background jobs of sub-agents", func() {
 			child := g.spawn("hold")
 			until("the job", func() bool { return len(g.infos()) == 1 })
 			id := g.infos()[0].ID
-			Expect(g.infos()[0].State).To(Equal(bgjob.StateRunning))
+			// The job shows in the registry as starting, then runs.
+			until("the job runs", func() bool { return g.infos()[0].State == bgjob.StateRunning })
 			Expect(g.r.svc.StopSubAgent(ctx, alice, g.parent, child)).To(Succeed())
 			finished(g, id, bgjob.EndAgentEnded)
 		})
@@ -344,15 +347,25 @@ var _ = Describe("background jobs of sub-agents", func() {
 			child := g.spawn("hold")
 			until("the job", func() bool { return len(g.infos()) == 1 })
 			id := g.infos()[0].ID
+			// The delete ends the jobs the chat record lists, and the stub is
+			// written after the job shows in the registry.
+			until("the stub", func() bool {
+				rec, _ := g.r.svc.Get(ctx, alice, child)
+				return len(rec.Jobs) == 1
+			})
 			Expect(g.r.svc.Delete(ctx, alice, child)).To(Succeed())
 			finished(g, id, bgjob.EndAgentEnded)
 		})
 
 		It("ends the jobs when the parent chat is deleted", func() {
 			g := newSubRig("on")
-			g.spawn("hold")
+			child := g.spawn("hold")
 			until("the job", func() bool { return len(g.infos()) == 1 })
 			id := g.infos()[0].ID
+			until("the stub", func() bool {
+				rec, _ := g.r.svc.Get(ctx, alice, child)
+				return len(rec.Jobs) == 1
+			})
 			Expect(g.r.svc.Delete(ctx, alice, g.parent)).To(Succeed())
 			finished(g, id, bgjob.EndAgentEnded)
 		})

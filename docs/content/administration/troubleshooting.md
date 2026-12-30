@@ -40,6 +40,8 @@ When LocalAI gets `SIGTERM` or `SIGINT` (a rolling update, `docker stop`), it st
 | Close the chats | The chat turns that still run are stopped and stored. A turn that does not stop in time, for example a tool that ignores the stop, is marked interrupted in the database by the closing process itself, so that it can resume. | 15 seconds |
 | Other hooks | The rest of the process closes. The chats close inside this step. | 20 seconds in all |
 
+Browser event subscriptions (notifications, chat updates, workspace activity, workflow runs and failover status) disconnect as draining starts. They can reconnect after the restart. Streaming inference requests still get the drain window to finish.
+
 The whole stop takes at most `--shutdown-timeout` plus 21 seconds: 41 seconds with the default. Give the platform a longer termination grace period than that. In Kubernetes the grace period also counts the `preStop` hook, so with `terminationGracePeriodSeconds: 60` and a `preStop` of 10 seconds, 50 seconds are left after `SIGTERM`, and the default leaves 9 to spare. With the Kubernetes default of 30 seconds and no `preStop`, set `--shutdown-timeout` to `5s` or less, or raise the grace period. A process that is killed before it ends leaves its turns running until the stale-turn check (one minute) marks them interrupted. Either way, the chat shows the turn as interrupted and resumes it by itself (see [Chats]({{%relref "/features/chats-and-agents/chats" %}})).
 
 For Docker deployments:
@@ -91,6 +93,12 @@ uname -m
 
 **Solution:** The app in the release DMG and the `local-ai` binary are signed with an Apple Developer ID and notarized, so a current release opens without a workaround. Check that you downloaded `LocalAI.dmg` from the [releases page](https://github.com/mudler/LocalAI/releases/latest). To check the signature, run the `spctl` command in the [desktop app guide]({{% relref "/start/install/desktop" %}}#install-on-macos). A copy that was modified or downloaded from another place fails this check.
 
+### macOS: the server stops with "Code Signature Invalid"
+
+**Symptoms:** on Apple silicon, `local-ai` stops with `SIGKILL (Code Signature Invalid)` when it reads a PDF, for example a file added to a collection or a chat.
+
+**Solution:** LocalAI reads PDFs with WebAssembly code that it compiles at run time, and the hardened runtime of macOS allows this only when the binary has the `com.apple.security.cs.allow-unsigned-executable-memory` entitlement. Releases after v5.0.1 are signed with it. On v5.0.0 or v5.0.1, update LocalAI. Until you can, set `chats_index_files` to `false` in the runtime settings: the server then stops reading the text of PDFs in your files, so it does not crash, but PDF text is not searchable. A binary that you build yourself must be signed with `Entitlements.plist` (`make osx-signed`).
+
 ### Audio requests fail with "ffmpeg not found"
 
 **Symptoms:** transcription, text to speech in a format other than WAV, or an audio upload fails with `ffmpeg not found`. At start the log shows `ffmpeg is not available; audio conversion will fail`.
@@ -99,9 +107,11 @@ uname -m
 
 - Windows: `winget install Gyan.FFmpeg` or `choco install ffmpeg`. You can also download a build and put the folder of `ffmpeg.exe` on `PATH`.
 - macOS: `brew install ffmpeg`.
-- Linux: use the package manager, for example `apt install ffmpeg`.
+- Linux: use the package manager, for example `apt install ffmpeg` or `zypper install ffmpeg`.
 
 To use a program that is not on `PATH`, set `LOCALAI_FFMPEG_PATH` to its full path, for example `LOCALAI_FFMPEG_PATH=C:\tools\ffmpeg\bin\ffmpeg.exe`.
+
+Chat audio input (`input_audio`, `audio_url`) in Ogg, WebM, MP4/M4A or AAC also needs `ffmpeg`: LocalAI converts it to WAV, up to 10 minutes of audio per request.
 
 ## Model Loading Problems
 
@@ -241,6 +251,24 @@ If LocalAI picks the wrong GPU backend, override it:
 LOCALAI_FORCE_META_BACKEND_CAPABILITY=nvidia local-ai run
 # Options: default, nvidia, amd, intel
 ```
+
+### Wrong VRAM Total Detected
+
+**Symptoms:** the startup log line `Total available VRAM` or the Nodes page shows far more GPU memory than the cards have, often close to the system RAM of the host.
+
+LocalAI reads per-GPU VRAM from the vendor tools (`nvidia-smi`, `rocm-smi`, `xpu-smi`). When they give no figure, it can only fall back to the memory that the PCI enumeration attributes to the card, which is the system RAM of the card's NUMA node. LocalAI does not use that figure for NVIDIA cards, and logs a warning instead.
+
+1. Check that the vendor tool works in the same environment as LocalAI:
+   ```bash
+   docker exec <container> nvidia-smi --query-gpu=index,name,memory.total,memory.used,memory.free --format=csv,noheader,nounits
+   ```
+   For NVIDIA containers, the `utility` driver capability puts `nvidia-smi` into the container (`NVIDIA_DRIVER_CAPABILITIES=compute,utility`, or `capabilities: [gpu, utility]` in Docker Compose). The LocalAI images set it by default.
+2. Start with `--log-level=debug` and look for `nvidia-smi failed` or a warning that names the detection source.
+3. Until detection works, set the total yourself:
+   ```bash
+   LOCALAI_VRAM_TOTAL=40GB
+   ```
+   This is different from `LOCALAI_VRAM_BUDGET`, which is the share of the total LocalAI may use. See [VRAM Budget]({{%relref "/models/vram-management#overriding-the-detected-total" %}}).
 
 ### Out of Memory (OOM)
 

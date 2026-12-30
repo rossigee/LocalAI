@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/mudler/LocalAI/core/services/addons/delegations"
+	"github.com/mudler/LocalAI/core/services/addons/reminders"
 	"io"
 	"log/slog"
 	"slices"
@@ -94,6 +96,10 @@ type ConnectorOptions struct {
 	// is stored. Nil: tokens are not checked. The application sets
 	// VerifyTokenWithMe; a test that fakes no platform leaves it nil.
 	VerifyToken func(ctx context.Context, b connectors.Binding, token string) error
+	// Access says whether a user may use an add-on now: nil means yes,
+	// connectors.ErrForbidden means no, any other error means it cannot tell.
+	// A nil Access allows everything, and AnonymousPrincipal is never asked.
+	Access func(ctx context.Context, principal, addonID string) error
 	// FileCeiling reads the host ceiling of a connector file from the owner
 	// policy, in bytes. Nil or zero: contract.DefaultFileCeilingBytes.
 	FileCeiling func(ctx context.Context) (int64, error)
@@ -102,6 +108,9 @@ type ConnectorOptions struct {
 	// for a connection whose reply language is auto and that holds no language
 	// of its own (Binding.UILanguage). Nil: not known.
 	OwnerLanguage func(ctx context.Context, owner string) string
+	// PlacesTimeout bounds how long Places waits for the platform of one
+	// connection to list its channels; zero means 3 seconds.
+	PlacesTimeout time.Duration
 	// OutboxPoll is how often a queued message looks again for room under
 	// the limit of its binding; zero means one second.
 	OutboxPoll time.Duration
@@ -111,13 +120,31 @@ type ConnectorOptions struct {
 	OAuthDescriptor func(ctx context.Context, addonID string) (contract.OAuthDescriptor, error)
 	// TokenClient calls the token endpoints. Nil: oauthtoken.New.
 	TokenClient *oauthtoken.Client
+	// TurnsOnly is set in a process that runs turns and no bindings (a chat
+	// worker): Run is never called there, and the answers that senders get are
+	// written by another process, which cannot see the files a turn here marks.
+	// So attach_file is not offered.
+	TurnsOnly bool
 	// InstanceID names this process in the lease of a grant. Empty: a
 	// random name.
 	InstanceID string
 	// Shares is the sharing policy of the bindings (see ConnectionShares).
 	// Nil: no binding is shared.
 	Shares ConnectionShares
-	Logger *slog.Logger
+	// AddonActions keeps the actions of the messages that add-ons send through
+	// a delegation (connector.notify). A tap or a reply word on one of them is
+	// handed to that add-on. Nil: such actions are answered as unknown.
+	AddonActions delegations.Store
+	// NotificationAllowed rechecks the grant of a stored notification action.
+	NotificationAllowed func(context.Context, delegations.Action) bool
+	// MessagingAddons lists the add-ons that owner may use and that can send
+	// them messages. Nil: the chats offer no delivery tool.
+	MessagingAddons func(ctx context.Context, owner string) ([]MessagingAddon, error)
+	// Reminders keeps the reminders of the things that add-ons report; the
+	// buttons of their messages are answered from it. Nil: they are answered
+	// as gone.
+	Reminders reminders.Store
+	Logger    *slog.Logger
 }
 
 // Connectors runs the bindings of the chats. A message becomes a chat of the
@@ -135,7 +162,8 @@ type ConnectorOptions struct {
 // sender are in the store; the polling loops run on one frontend at a time, the
 // leader, and a new leader continues from the stored offset. The add-on runs on
 // the process that owns the add-ons, so the loops run only where the add-on
-// answers.
+// answers. The channels that platforms report are cached for a short time in
+// each frontend: a stale or missing entry only costs one more call.
 type Connectors struct {
 	svc *Service
 	o   ConnectorOptions
@@ -144,6 +172,10 @@ type Connectors struct {
 	// afterSettle runs in the reply after each check whether to give the chat
 	// up, with the outcome. Only the specs set it.
 	afterSettle func(settled bool)
+
+	// betweenSettleReads runs in settled between its two reads of the chat.
+	// Only the specs set it, to start the next turn in that gap.
+	betweenSettleReads func()
 
 	// beforeJoin runs in deliver after a message has joined a running reply
 	// and before it reaches the chat. Only the specs set it, to hold a
@@ -159,14 +191,19 @@ type Connectors struct {
 	instance     string
 	defaultToken *oauthtoken.Client
 	wmu          sync.Mutex // serialises writes of bindings
+	placesMu     sync.Mutex // guards placesCache
+	placesCache  map[string]cachedPlaces
 	// logins counts the login starts of each person in this process (see
 	// allowLoginStart).
 	loginMu sync.Mutex
 	logins  map[string]loginWindow
 
-	mu    sync.Mutex // guards loops and shut, and orders wg.Add before Close's Wait
-	loops map[string]context.CancelFunc
-	shut  bool // Close has begun: no goroutine may be added to wg
+	mu        sync.Mutex // guards loops and shut, and orders wg.Add before Close's Wait
+	loops     map[string]bindingPoll
+	held      []string
+	heldKinds []ConnectorKind
+	inbound   map[string]int // push calls that passed admission before a hold
+	shut      bool           // Close has begun: no goroutine may be added to wg
 
 	smu     sync.Mutex
 	senders map[string]*senderState
@@ -189,7 +226,7 @@ type Connectors struct {
 	gates []CapabilitySwitch // extra switches of a capability (see AddCapabilitySwitch)
 
 	amu      sync.Mutex
-	attached map[string][]string // by chat: files that attach_file marked for the answer of the turn
+	attached map[string][]attachMark // by chat: files that attach_file marked for the answer of the turn
 
 	wake chan struct{}
 	done chan struct{}
@@ -205,10 +242,6 @@ type senderState struct {
 	// lockout after too many.
 	failures    []time.Time
 	lockedUntil time.Time
-	// grant is what the senders of the running turn of a conversation may
-	// do: the intersection over the messages the turn took. Nil while no turn
-	// runs.
-	grant *turnGrant
 	// joining counts the messages that found a reply running and are on their
 	// way to the chat. The reply may not give the chat up while one is: the
 	// turn it starts would have no reply to carry its answer.
@@ -250,7 +283,7 @@ func NewConnectors(svc *Service, o ConnectorOptions) (*Connectors, error) {
 	if o.InstanceID == "" {
 		o.InstanceID = newID()
 	}
-	return &Connectors{svc: svc, o: o, log: o.Logger, instance: o.InstanceID, defaultToken: oauthtoken.New(), logins: map[string]loginWindow{}, loops: map[string]context.CancelFunc{}, senders: map[string]*senderState{}, nextEdit: map[string]time.Time{},
+	return &Connectors{svc: svc, o: o, log: o.Logger, instance: o.InstanceID, defaultToken: oauthtoken.New(), logins: map[string]loginWindow{}, loops: map[string]bindingPoll{}, senders: map[string]*senderState{}, nextEdit: map[string]time.Time{},
 		wake: make(chan struct{}, 1), done: make(chan struct{}), gates: []CapabilitySwitch{agentGrantSwitch(svc), toolsSwitch(svc), knowledgeSwitch(svc), resourcesSwitch(svc)}}, nil
 }
 
@@ -322,9 +355,8 @@ func (c *Connectors) closed() bool {
 
 func (c *Connectors) stopAll() {
 	c.mu.Lock()
-	for id, cancel := range c.loops {
-		cancel()
-		delete(c.loops, id)
+	for _, loop := range c.loops {
+		loop.cancel()
 	}
 	c.mu.Unlock()
 }
@@ -344,7 +376,7 @@ func (c *Connectors) Sync(ctx context.Context) {
 		c.log.Warn("studio: could not list the connector bindings", "error", err)
 		return
 	}
-	kinds, err := c.o.Transport.Kinds(ctx)
+	kinds, err := c.kinds(ctx)
 	if err != nil {
 		c.log.Warn("studio: could not list the connector kinds", "error", err)
 		return
@@ -362,30 +394,27 @@ func (c *Connectors) Sync(ctx context.Context) {
 		}
 	}
 	c.mu.Lock()
-	for id, cancel := range c.loops {
+	for id, loop := range c.loops {
 		if _, ok := want[id]; !ok {
-			cancel()
-			delete(c.loops, id)
+			loop.cancel()
 		}
 	}
 	for id, b := range want {
-		if _, ok := c.loops[id]; ok {
+		if _, ok := c.loops[id]; ok || slices.Contains(c.held, b.AddonID) {
 			continue
 		}
 		lctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
 		started := c.goLocked(func() {
+			defer close(done)
+			defer cancel()
 			c.poll(lctx, b.ID)
-			// A loop that ended by itself (not stopped) leaves no entry, so
-			// Sync can start it again.
 			c.mu.Lock()
-			if cur, ok := c.loops[b.ID]; ok && lctx.Err() == nil {
-				_ = cur
-				delete(c.loops, b.ID)
-			}
+			delete(c.loops, b.ID)
 			c.mu.Unlock()
 		})
 		if started {
-			c.loops[id] = cancel
+			c.loops[id] = bindingPoll{b.AddonID, cancel, done}
 		} else {
 			cancel()
 		}
@@ -413,6 +442,17 @@ poll:
 		b, err := c.o.Store.GetBinding(ctx, id)
 		if err != nil || !b.Enabled || b.CredentialsOnly() {
 			return
+		}
+		// Before the token and any call of the add-on. Sync starts the loop
+		// again, so it goes on once the owner may use the add-on again.
+		switch err := c.addonAllowed(ctx, b.Owner, b.AddonID); {
+		case errors.Is(err, connectors.ErrForbidden):
+			return
+		case err != nil:
+			c.log.Warn("studio: could not check the add-on of a connector", "binding", id, "error", err)
+			c.sleep(ctx, backoff)
+			backoff = min(backoff*2, time.Minute)
+			continue
 		}
 		token, err := c.openToken(ctx, b)
 		if err != nil {
@@ -518,7 +558,7 @@ func (c *Connectors) sleep(ctx context.Context, d time.Duration) {
 // binding declares: the owner's choice, or the default. A choice that the
 // kind no longer offers is replaced by the default.
 func (c *Connectors) optionsOf(ctx context.Context, b connectors.Binding) map[string]string {
-	kinds, err := c.o.Transport.Kinds(ctx)
+	kinds, err := c.kinds(ctx)
 	if err != nil {
 		return nil
 	}
@@ -535,21 +575,62 @@ func (c *Connectors) optionsOf(ctx context.Context, b connectors.Binding) map[st
 
 // disable switches a binding off and tells its owner why.
 func (c *Connectors) disable(b connectors.Binding, why string) {
+	_ = c.switchOff(b, why, false)
+}
+
+// DisableFor switches off every binding of the user that the add-on serves,
+// the ones the user shares with other people too: a shared binding lends the
+// user's account, which the user may no longer use through the add-on. The
+// user is told for each binding. A binding that is off already stays as it is.
+// Nothing switches the bindings on again when the user gets the add-on back.
+func (c *Connectors) DisableFor(ctx context.Context, userID, addonID string) error {
+	if userID == "" || addonID == "" {
+		return errors.New("studio: switching off bindings needs a user and an add-on")
+	}
+	list, err := c.o.Store.ListBindings(ctx, userID)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, b := range list {
+		// Not filtered on the Enabled of this read: switchOff reads it again
+		// under the write lock, so a switch-on that wrote since is seen.
+		if b.AddonID != addonID {
+			continue
+		}
+		if err := c.switchOff(b, "your access to this add-on was removed", true); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	// The poll loops of the bindings stop at the next look.
+	c.Notify()
+	return errors.Join(errs...)
+}
+
+// switchOff is disable that also returns the error of the store. With
+// onlyChanged the owner is told only when this call switched the binding off.
+func (c *Connectors) switchOff(b connectors.Binding, why string, onlyChanged bool) error {
 	c.wmu.Lock()
 	cur, err := c.o.Store.GetBinding(context.Background(), b.ID)
+	changed := false
 	if err == nil && cur.Enabled {
 		cur.Enabled, cur.Updated = false, c.o.Clock().UTC()
 		err = c.o.Store.PutBinding(context.Background(), cur)
+		changed = err == nil
 	}
 	c.wmu.Unlock()
 	if err != nil {
 		c.log.Warn("studio: could not switch off a connector binding", "binding", b.ID, "error", err)
-		return
+		return err
+	}
+	if onlyChanged && !changed {
+		return nil
 	}
 	if c.svc.d.Notify != nil {
 		_, _ = c.svc.d.Notify.Add(context.Background(), notify.Notification{Principal: b.Owner, Kind: notify.KindNeedsAttention, Status: notify.StatusFailed, Source: notify.SourceConnector,
 			Title: b.Name + " was switched off", Body: "The connector was switched off because " + why + "."})
 	}
+	return nil
 }
 
 func (c *Connectors) sender(binding, id string) *senderState {
@@ -617,6 +698,24 @@ func (c *Connectors) send(ctx context.Context, b connectors.Binding, req contrac
 // because it is run as the owner of the binding, and it cannot skip the
 // allowlist or the sender log.
 func (c *Connectors) Ingest(ctx context.Context, addonID string, in contract.ConnectorInbound) error {
+	c.mu.Lock()
+	if slices.Contains(c.held, addonID) {
+		c.mu.Unlock()
+		return connectors.ErrRecoveryHeld
+	}
+	if c.inbound == nil {
+		c.inbound = make(map[string]int)
+	}
+	c.inbound[addonID]++
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.inbound[addonID]--
+		if c.inbound[addonID] == 0 {
+			delete(c.inbound, addonID)
+		}
+		c.mu.Unlock()
+	}()
 	b, err := c.o.Store.GetBinding(ctx, in.BindingID)
 	if err != nil && !errors.Is(err, connectors.ErrNotFound) {
 		// A store that fails is an outage, not a refusal: the caller may retry.
@@ -626,7 +725,13 @@ func (c *Connectors) Ingest(ctx context.Context, addonID string, in contract.Con
 	if err != nil || b.AddonID != addonID || addonID == "" || !b.Enabled || b.CredentialsOnly() {
 		return connectors.ErrForbidden
 	}
+	if err := c.addonAllowed(ctx, b.Owner, b.AddonID); err != nil {
+		return err
+	}
 	m := in.ConnectorMessage
+	if m.Direct && m.Group {
+		return connectors.ErrInvalid
+	}
 	if m.Skip {
 		return nil
 	}
@@ -663,7 +768,7 @@ func (c *Connectors) declaredRoles(ctx context.Context, b connectors.Binding, id
 	if len(ids) == 0 {
 		return nil
 	}
-	kinds, err := c.o.Transport.Kinds(ctx)
+	kinds, err := c.kinds(ctx)
 	if err != nil {
 		return nil
 	}
@@ -702,6 +807,15 @@ func replyKey(chat, msg string) string { return hashKey("reply:", chat, msg) }
 // conversationOf is the key of the chat that a message belongs to, by the
 // conversation mode of the binding.
 func (c *Connectors) conversationOf(ctx context.Context, b connectors.Binding, m contract.ConnectorMessage) string {
+	// Only an explicit group thread overrides normal reply routing.
+	if m.Group && m.Thread != "" && b.ConversationMode() == connectors.ConversationThread {
+		return hashKey("topic:", m.Chat, m.Thread)
+	}
+	// Older connectors do not classify groups. Keep every non-direct
+	// destination separate from the sender's private conversation.
+	if !m.Direct && m.Thread == "" && (b.ConversationMode() == connectors.ConversationSender || b.ConversationMode() == connectors.ConversationWindow) {
+		return hashKey("group:", m.Chat, m.SenderID)
+	}
 	switch b.ConversationMode() {
 	case connectors.ConversationChat:
 		if m.Thread != "" {
@@ -755,6 +869,12 @@ func (c *Connectors) windowEnded(ctx context.Context, b connectors.Binding, m co
 	return false
 }
 
+// letsIn reports whether the allowlist of the connection lets the sender use
+// the bot from the chat.
+func letsIn(b connectors.Binding, senderID, username, chat string, direct bool) bool {
+	return b.AcceptAny || b.Allows(senderID, username) || (!direct && b.Allows(chat, ""))
+}
+
 // handle takes one message of a sender.
 func (c *Connectors) handle(ctx context.Context, b connectors.Binding, token string, m contract.ConnectorMessage) {
 	if b.CredentialsOnly() {
@@ -764,7 +884,7 @@ func (c *Connectors) handle(ctx context.Context, b connectors.Binding, token str
 	// A message is answered when it is direct, or names the bot in a group.
 	// An entry of the allowlist names the sender or the chat: a listed group
 	// lets everyone in it talk to the bot.
-	allowed := (m.Direct || m.Mention) && (b.AcceptAny || b.Allows(senderID, m.SenderUsername) || (!m.Direct && b.Allows(m.Chat, "")))
+	allowed := (m.Direct || m.Mention) && letsIn(b, senderID, m.SenderUsername, m.Chat, m.Direct)
 	name := m.SenderName
 	if name == "" {
 		name = m.SenderUsername
@@ -776,7 +896,7 @@ func (c *Connectors) handle(ctx context.Context, b connectors.Binding, token str
 		c.log.Warn("studio: could not record a sender", "binding", b.ID, "error", err)
 	}
 	if ns, ok := c.o.Store.(connectors.SenderNoter); ok {
-		note := connectors.SenderNote{Chat: m.Chat, ChatName: m.ChatName}
+		note := connectors.SenderNote{Chat: m.Chat, ChatName: m.ChatName, Direct: m.Direct}
 		switch {
 		case allowed:
 		case !m.Direct && !m.Mention:
@@ -788,7 +908,16 @@ func (c *Connectors) handle(ctx context.Context, b connectors.Binding, token str
 			c.log.Warn("studio: could not note a sender", "binding", b.ID, "error", err)
 		}
 	}
+	if !m.Direct && m.Chat != "" {
+		k := connectors.KnownChat{Binding: b.ID, Chat: m.Chat, Name: m.ChatName, LastSeen: c.o.Clock(),
+			Accepted: letsIn(b, senderID, m.SenderUsername, m.Chat, false) || b.IsPaired(senderID, c.o.Clock())}
+		if err := c.o.Store.NoteChat(ctx, k); err != nil {
+			c.log.Warn("studio: could not note a chat", "binding", b.ID, "error", err)
+		}
+	}
 	if !allowed {
+		// Save for an answer that a granted place takes from anyone it names.
+		c.answerPlaceAsOutsider(ctx, b, token, m)
 		return // ignored: not answered, and in the sender log for the owner
 	}
 	c.noteLanguage(b, m)
@@ -866,6 +995,13 @@ func (c *Connectors) handle(ctx context.Context, b connectors.Binding, token str
 		tell(projectKey(scopeErr))
 		return
 	}
+	// A paused agent takes no message: one plain reply, no chat, and the
+	// binding stays on.
+	if errors.Is(c.svc.refusePaused(ctx, principal(b.Owner), b.AgentID), ErrAgentPaused) {
+		c.log.Debug("studio: a connector message was refused: the agent is paused", "binding", b.ID)
+		tell("agent_paused")
+		return
+	}
 	// The files are read before the chat is made: a message that cannot
 	// start a turn leaves no empty chat. A sender without the right to send
 	// files gets a plain refusal and no turn.
@@ -888,6 +1024,9 @@ func (c *Connectors) handle(ctx context.Context, b connectors.Binding, token str
 			c.disable(b, "its agent was deleted")
 		case errors.Is(err, ErrNoModel):
 			c.disable(b, "its agent has no model")
+		case errors.Is(err, ErrAgentPaused):
+			tell("agent_paused")
+			return
 		case errors.Is(err, ErrAgentFolderLimit):
 			c.log.Warn("studio: a connector message exceeds the folder limit", "binding", b.ID)
 			tell("folder_limit")
@@ -906,22 +1045,29 @@ func (c *Connectors) handle(ctx context.Context, b connectors.Binding, token str
 		tell("unavailable")
 		return
 	}
-	c.rememberPlace(ctx, b, chatID, m)
+	if created && m.Group && b.IsMe(m.SenderID, c.o.Clock()) {
+		// Pin only at creation. A later turn cannot redirect an existing handle.
+		if err := c.o.Store.SetChat(ctx, b.ID, groupOriginKey(chatID), groupOrigin(b, m)); err != nil {
+			c.log.Warn("studio: could not keep the original group of a conversation", "binding", b.ID, "error", err)
+		}
+	}
 	c.rememberInfo(ctx, b, chatID, m)
-	// One reply goroutine serves a conversation; the rate limit stays the sender's.
+	// One reply goroutine serves a chat; the rate limit stays the sender's.
 	// The earlier messages of a thread go to the first turn of a chat that
 	// the thread just started, once.
 	var earlier string
 	who := turnWho{Sender: c.senderFor(b, m)}
 	if created {
 		var st threadStats
-		earlier, st = c.threadDirective(ctx, b, token, m)
+		earlier, st, who.ThreadFrom = c.threadDirective(ctx, b, token, m)
 		if earlier != "" {
 			who.Thread, who.ThreadLines, who.ThreadCut = earlier, st.Lines, st.Truncated
 		}
 	}
 	ctx = withTurnWho(ctx, who)
-	c.deliver(ctx, b, token, m, c.sender(b.ID, "\x01"+key), chatID, up, earlier)
+	// Keyed by the chat, not by the conversation: a reply from another thread
+	// has another conversation key and goes on in the same chat.
+	c.deliver(ctx, b, token, m, c.sender(b.ID, "\x01"+chatID), chatID, up, earlier)
 }
 
 // projectKey is the sentence for a refused project agent: the project is not
@@ -963,6 +1109,7 @@ var hostNoteCodes = map[string]string{
 	"rate":                session.HostNoteRate,
 	"pairing.done":        session.HostNotePairing,
 	"no_folder":           session.HostNoteRefused,
+	"agent_paused":        session.HostNoteRefused,
 	"project_unavailable": session.HostNoteRefused,
 	"project_changed":     session.HostNoteRefused,
 	"folder_limit":        session.HostNoteRefused,
@@ -1192,9 +1339,11 @@ func (c *Connectors) followAgentModel(ctx context.Context, b connectors.Binding,
 // back. One reply goroutine serves a conversation at a time: it sends the
 // answer of each turn until the chat is idle.
 func (c *Connectors) deliver(ctx context.Context, b connectors.Binding, token string, m contract.ConnectorMessage, st *senderState, chatID string, up []session.Upload, earlier string) {
-	// What the sender may do in this turn. A message that joins a turn that
-	// runs, or waits for the next, narrows the grant to what both senders may
-	// do: a turn never does more for one sender than it may for another.
+	// What the sender of this message may do. The grant goes with the
+	// message: the chat keeps it with the message when it waits, and the turn
+	// that carries the message holds the intersection over all its messages
+	// (see accessState.carried). The state of the reply is not the place for
+	// it, so a message of another sender never runs under this grant.
 	grant := c.grantFor(ctx, b, m)
 	c.smu.Lock()
 	was := st.active
@@ -1202,12 +1351,7 @@ func (c *Connectors) deliver(ctx context.Context, b connectors.Binding, token st
 	if was {
 		st.joining++
 	}
-	if was && st.grant != nil {
-		grant = st.grant.merge(grant)
-	}
-	st.grant = &grant
 	c.smu.Unlock()
-	c.svc.access.set(chatID, grant)
 	ctx = withTurnGrant(ctx, grant)
 	if was && c.beforeJoin != nil {
 		c.beforeJoin()
@@ -1218,60 +1362,91 @@ func (c *Connectors) deliver(ctx context.Context, b connectors.Binding, token st
 		var err error
 		if events, cancel, err = c.svc.Events(ctx, b.Owner, chatID); err != nil {
 			c.smu.Lock()
-			st.active, st.grant = false, nil
+			st.active = false
 			c.smu.Unlock()
-			c.svc.access.clear(chatID)
+			c.clearIdle(ctx, b, chatID)
 			c.say(b, token, m.Chat, m.Thread, c.voice(ctx, b, m.SenderID, m.Chat).T("unavailable"))
 			return
 		}
 	}
-	_, err := c.start(ctx, b, chatID, m.Text, up, earlier)
+	res, err := c.start(ctx, b, chatID, m.Text, up, earlier)
 	if was {
 		c.smu.Lock()
 		st.joining--
 		c.smu.Unlock()
 	}
+	// here says whether what runs now answers where this message was written.
+	// A turn for the web page answers nowhere in the app.
+	here := res.Started
+	if !was && err == nil && !here && !c.svc.turnTo(principal(b.Owner), chatID).IsWebOnly() {
+		chat, thread, ok := c.PlaceOf(ctx, b.ID, chatID)
+		here = !ok || (chat == m.Chat && thread == m.Thread)
+	}
 	if err != nil {
-		if !was {
+		c.say(b, token, m.Chat, m.Thread, c.failureText(c.voice(ctx, b, m.SenderID, m.Chat), b, err))
+		if was {
+			return
+		}
+		// A message that joined meanwhile counts on this reply.
+		c.smu.Lock()
+		others := st.joining > 0
+		if !others {
+			info, terr := c.svc.Turn(ctx, b.Owner, chatID)
+			others = terr == nil && info.Running
+		}
+		if !others {
+			st.active = false
+		}
+		c.smu.Unlock()
+		if !others {
 			cancel()
-			c.smu.Lock()
-			st.active, st.grant = false, nil
-			c.smu.Unlock()
-			c.svc.access.clear(chatID)
+			c.clearIdle(ctx, b, chatID)
+			return
 		}
-		v := c.voice(ctx, b, m.SenderID, m.Chat)
-		text := v.T("failed")
-		if errors.Is(err, ErrAgentFolderLimit) {
-			c.log.Warn("studio: a connector message exceeds the folder limit", "binding", b.ID)
-			text = v.T("folder_limit")
-		}
-		if errors.Is(err, ErrAgentFolderMissing) {
-			// The folder went away between the check and the turn.
-			c.log.Warn("studio: a connector message was refused: the agent's folder is missing", "binding", b.ID)
-			text = v.T("no_folder")
-		}
-		if errors.Is(err, ErrProjectUnavailable) {
-			// The project went away between the check and the turn.
-			c.log.Warn("studio: a connector message was refused: the agent's project is not available", "binding", b.ID)
-			text = v.T(projectKey(err))
-		}
-		c.say(b, token, m.Chat, m.Thread, text)
-		return
 	}
 	if was {
 		return
 	}
+	failed := err != nil
 	if !c.spawn(func() {
 		defer cancel()
-		c.reply(b, token, m, st, chatID, events)
+		c.reply(b, token, m, st, chatID, events, here, failed)
 	}) {
 		// Closed meanwhile: give up the reply.
 		cancel()
 		c.smu.Lock()
-		st.active, st.grant = false, nil
+		st.active = false
 		c.smu.Unlock()
 		c.svc.access.clear(chatID)
 	}
+}
+
+// failureText is what a sender reads when a message could not start a turn.
+func (c *Connectors) failureText(v hostmsg.Voice, b connectors.Binding, err error) string {
+	switch {
+	case errors.Is(err, ErrAgentPaused):
+		return v.T("agent_paused")
+	case errors.Is(err, ErrAgentFolderLimit):
+		c.log.Warn("studio: a connector message exceeds the folder limit", "binding", b.ID)
+		return v.T("folder_limit")
+	case errors.Is(err, ErrAgentFolderMissing):
+		// The folder went away between the check and the turn.
+		c.log.Warn("studio: a connector message was refused: the agent's folder is missing", "binding", b.ID)
+		return v.T("no_folder")
+	case errors.Is(err, ErrProjectUnavailable):
+		// The project went away between the check and the turn.
+		c.log.Warn("studio: a connector message was refused: the agent's project is not available", "binding", b.ID)
+		return v.T(projectKey(err))
+	}
+	return v.T("failed")
+}
+
+// clearIdle ends the grant of a chat, unless a turn runs on it.
+func (c *Connectors) clearIdle(ctx context.Context, b connectors.Binding, chatID string) {
+	if info, err := c.svc.Turn(ctx, b.Owner, chatID); err == nil && info.Running {
+		return
+	}
+	c.svc.access.clear(chatID)
 }
 
 // start gives the chat the message. earlier, when set, comes with this
@@ -1280,7 +1455,7 @@ func (c *Connectors) deliver(ctx context.Context, b connectors.Binding, token st
 // cannot take a directive, so the message then goes without it.
 func (c *Connectors) start(ctx context.Context, b connectors.Binding, chatID, text string, up []session.Upload, earlier string) (SendResult, error) {
 	if earlier != "" {
-		res, err := c.svc.sendWithFiles(ctx, b.Owner, chatID, text, up, earlier, nil)
+		res, err := c.svc.sendWithFiles(ctx, b.Owner, chatID, text, up, earlier, nil, false)
 		if !errors.Is(err, ErrCommandBusy) {
 			return res, err
 		}
@@ -1288,24 +1463,56 @@ func (c *Connectors) start(ctx context.Context, b connectors.Binding, chatID, te
 	return c.svc.SendBackground(ctx, b.Owner, chatID, text, up)
 }
 
-// reply follows each turn of the chat and sends its answer. While a turn runs
-// it shows typing and, unless the binding's reply mode is off, a preview of
-// the turn: a working message that it edits, which the answer replaces, or in
-// the stream mode of a direct conversation a draft, which the answer
-// follows. Previews are coalesced to the pace of the binding's kind. The
-// files the turn made follow the answer.
-func (c *Connectors) reply(b connectors.Binding, token string, m contract.ConnectorMessage, st *senderState, chatID string, events <-chan session.Event) {
+// messageTo stands for the message that a turn answers. The destination of the
+// turn decides where everything of the turn goes; first is kept while the turn
+// answers its place.
+func messageTo(first contract.ConnectorMessage, to *session.Destination) contract.ConnectorMessage {
+	if to == nil || (to.Chat == first.Chat && to.Thread == first.Thread) {
+		return first
+	}
+	return contract.ConnectorMessage{Chat: to.Chat, Thread: to.Thread, Direct: to.Direct, SenderID: to.Sender}
+}
+
+// reply follows each turn of the chat and sends its answer to the destination
+// of that turn. While a turn runs it shows typing and, unless the binding's
+// reply mode is off, a preview of the turn: a working message that it edits,
+// which the answer replaces, or in the stream mode of a direct conversation a
+// draft, which the answer follows. Previews are coalesced to the pace of the
+// binding's kind. The files the turn made follow the answer. here says that
+// the running turn answers where first was written; when it does not, or its
+// destination is not known yet, nothing shows until an event of the turn
+// names it. failed says that first started no turn.
+func (c *Connectors) reply(b connectors.Binding, token string, first contract.ConnectorMessage, st *senderState, chatID string, events <-chan session.Event, here, failed bool) {
 	typing := time.NewTicker(typingEvery)
 	defer typing.Stop()
 	pace := c.livePaceOf(b)
 	flush := time.NewTicker(pace.every)
 	defer flush.Stop()
 	var poll <-chan time.Time
-	errText := ""
-	l, since, turn := c.startLive(b, token, m, pace), time.Now(), 0
+	errText, outcome := "", ""
+	m, since, turn := first, time.Now(), 0
+	var l *liveReply
+	if here {
+		l = c.startLive(b, token, m, pace)
+	}
+	// follow moves the reply to the destination of the running turn.
+	follow := func(to *session.Destination) {
+		next := messageTo(first, to)
+		if l != nil && (next.Chat != m.Chat || next.Thread != m.Thread) {
+			c.removePreview(b, token, m, l)
+			l = nil
+		}
+		m = next
+		if l == nil {
+			l = c.startLive(b, token, m, pace)
+		}
+	}
+	// after is where the turn that ended last answered, when that was the web
+	// page.
+	var after *session.Destination
 	// settle gives the chat up when it is idle (see settled).
 	settle := func() bool {
-		ok := c.settled(b, st, chatID, events)
+		ok := c.settled(b, st, chatID, events, after)
 		if c.afterSettle != nil {
 			c.afterSettle(ok)
 		}
@@ -1316,7 +1523,7 @@ func (c *Connectors) reply(b connectors.Binding, token string, m contract.Connec
 	// also held for a moment when it finds none, so that sign can be false:
 	// recheck then ends the reply instead of waiting for a turn that never
 	// comes, which would leave the sender refused as busy.
-	quiet := false
+	quiet := failed
 	recheck := time.NewTicker(time.Second)
 	defer recheck.Stop()
 	for {
@@ -1340,37 +1547,99 @@ func (c *Connectors) reply(b connectors.Binding, token string, m contract.Connec
 				continue
 			}
 			quiet = false
-			l.observe(ev)
+			if ev.To.IsWebOnly() {
+				// The turn does what the owner typed at the web UI: the app
+				// gets nothing of it, no preview, answer or file.
+				if l != nil {
+					c.removePreview(b, token, m, l)
+					l = nil
+				}
+				if ev.Kind != session.KindTurnEnd {
+					continue
+				}
+				after, errText, since = ev.To, "", time.Now()
+				if settle() {
+					return
+				}
+				quiet = true
+				continue
+			}
+			// Lines that no turn wrote, such as a card, have no destination
+			// and say nothing about the turn that ended last.
+			if ev.To != nil || ev.Kind == session.KindTurnStart {
+				after = nil
+			}
+			// A turn that ends unseen needs no preview.
+			if ev.Kind != session.KindTurnEnd && (ev.To != nil || ev.Kind == session.KindTurnStart) {
+				follow(ev.To)
+			} else if ev.Kind == session.KindTurnEnd && ev.To != nil {
+				m = messageTo(first, ev.To)
+			}
+			if l != nil {
+				l.observe(ev)
+			}
 			switch ev.Kind {
 			case session.KindError:
 				errText = ev.Text
 			case session.KindTurnEnd:
-				ended, turn = true, ev.Turn
+				ended, turn, outcome = true, ev.Turn, ev.Outcome
 			}
 		case <-poll:
 			if info, err := c.svc.Turn(context.Background(), b.Owner, chatID); err == nil && !info.Running && info.Last != "" {
 				ended = true
+				// With the events gone, the transcript says which turn to
+				// answer with: what ran last may be typed work.
+				if t, private := c.svc.lastForApp(chatID, since); private {
+					if t == 0 {
+						ended, after = false, webOnly()
+						if l != nil {
+							c.removePreview(b, token, m, l)
+							l = nil
+						}
+						if settle() {
+							return
+						}
+						break
+					}
+					turn, outcome = t, string(store.TurnDone)
+				}
+				if chat, thread, ok := c.PlaceOf(context.Background(), b.ID, chatID); ok && (chat != m.Chat || thread != m.Thread) {
+					if l != nil {
+						c.removePreview(b, token, m, l)
+						l = nil
+					}
+					m = messageTo(first, &session.Destination{Chat: chat, Thread: thread})
+				}
 			}
 		case <-flush.C:
-			c.flush(b, token, m, l, pace)
+			if l != nil {
+				c.flush(b, token, m, l, pace)
+			}
 		case <-typing.C:
-			c.typing(b, token, m, l.id)
+			if l != nil {
+				c.typing(b, token, m, l.id)
+			}
 		case <-c.done:
 			return
 		}
 		if !ended {
 			continue
 		}
-		answer := c.answerOf(b, chatID, turn, errText, c.voice(context.Background(), b, m.SenderID, m.Chat))
+		v := c.voice(context.Background(), b, m.SenderID, m.Chat)
+		if l == nil {
+			l = &liveReply{mode: connectors.ReplyOff, v: v}
+		}
+		answer := c.answerOf(b, chatID, turn, store.TurnStatus(outcome), errText, v)
 		ids := c.finish(b, token, m, l, answer)
 		c.remember(b, m, chatID, ids)
 		c.sendFiles(b, token, m, chatID, turn, since, answer)
-		errText = ""
+		errText, outcome = "", ""
 		if settle() {
 			return
 		}
-		// A waiting message started the next turn.
-		l, since, turn, quiet = c.startLive(b, token, m, pace), time.Now(), 0, true
+		// A waiting message starts the next turn; its events say where it
+		// answers.
+		l, since, turn, quiet = nil, time.Now(), 0, true
 	}
 }
 
@@ -1378,9 +1647,16 @@ func (c *Connectors) reply(b connectors.Binding, token string, m contract.Connec
 // runs, when its events are queued, or when one is on its way. The check is
 // under smu on purpose: a message that arrives now must see either the running
 // turn or the cleared flag.
-func (c *Connectors) settled(b connectors.Binding, st *senderState, chatID string, events <-chan session.Event) bool {
+func (c *Connectors) settled(b connectors.Binding, st *senderState, chatID string, events <-chan session.Event, after *session.Destination) bool {
 	c.smu.Lock()
 	tctx, tcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// The waiting messages are read before the turn. What starts the next turn
+	// claims the chat first and takes them second, so a list that is empty
+	// because they were just taken is followed by a turn that runs.
+	wait, perr := c.svc.Pending(tctx, b.Owner, chatID)
+	if c.betweenSettleReads != nil {
+		c.betweenSettleReads()
+	}
 	info, err := c.svc.Turn(tctx, b.Owner, chatID)
 	tcancel()
 	// A waiting message starts the next turn at once, and that turn may be
@@ -1389,16 +1665,21 @@ func (c *Connectors) settled(b connectors.Binding, st *senderState, chatID strin
 		c.smu.Unlock()
 		return false
 	}
+	// A turn that stopped or failed starts the messages of other places, which
+	// need this reply too.
+	if err == nil && perr == nil && (info.Last == store.TurnStopped || info.Last == store.TurnFailed) &&
+		c.svc.waitingElsewhere(context.Background(), principal(b.Owner), chatID, wait, after) {
+		c.smu.Unlock()
+		return false
+	}
 	// A turn that finished starts the next one from the waiting messages
 	// after it has announced its end, so for a moment the chat is idle with a
 	// message waiting. That turn needs this reply.
-	if err == nil && info.Last.Finished() {
-		if wait, perr := c.svc.Pending(context.Background(), b.Owner, chatID); perr == nil && len(wait) > 0 {
-			c.smu.Unlock()
-			return false
-		}
+	if err == nil && perr == nil && info.Last.Finished() && len(wait) > 0 {
+		c.smu.Unlock()
+		return false
 	}
-	st.active, st.grant = false, nil
+	st.active = false
 	c.smu.Unlock()
 	c.svc.access.clear(chatID)
 	return true
@@ -1418,7 +1699,7 @@ func (c *Connectors) remember(b connectors.Binding, m contract.ConnectorMessage,
 }
 
 // answerOf is what the sender reads for the turn that just ended.
-func (c *Connectors) answerOf(b connectors.Binding, chatID string, turn int, errText string, v hostmsg.Voice) string {
+func (c *Connectors) answerOf(b connectors.Binding, chatID string, turn int, outcome store.TurnStatus, errText string, v hostmsg.Voice) string {
 	var info store.TurnInfo
 	// The event comes before the store records the outcome, so look again for
 	// up to five seconds. Close ends the wait at once.
@@ -1426,6 +1707,11 @@ func (c *Connectors) answerOf(b connectors.Binding, chatID string, turn int, err
 	defer tick.Stop()
 wait:
 	for range 250 {
+		// A stopped or failed turn starts the messages of other places at
+		// once: what the chat says now is about theirs.
+		if outcome != "" && !outcome.Finished() {
+			break
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var err error
 		info, err = c.svc.Turn(ctx, b.Owner, chatID)
@@ -1438,6 +1724,9 @@ wait:
 			break wait
 		case <-tick.C:
 		}
+	}
+	if outcome != "" {
+		info.Last = outcome
 	}
 	switch info.Last {
 	case store.TurnStopped:
@@ -1467,13 +1756,15 @@ func isAgentMissing(err error) bool {
 // calls it on the frontend that stored the notification, so a notification is
 // sent once. It does not wait, and a failure is only logged.
 //
-// Only what a trigger or a connector sent goes to a chat: the person set those
-// up and wants to hear when a run ends or a connector stops. The news of the
-// system itself (a backend update, a finished install, the conversion of old
-// data) stays in the inbox and in browser push, so an administrator's phone is
-// not filled with it. A notification with no source is the system's.
+// What goes: a connector that stopped, and the items of triggers that ask for
+// it (ToChat): a reminder, a one-off timer set from a chat with no route, a
+// line of a watch that reports to the Inbox and an approval that waits. The
+// result of any other run does not go: the delivery route of
+// its trigger says which connection gets it, and a trigger without one stays in
+// the Inbox. The news of the system (a backend update, a finished install) and
+// a notification with no source stay in the Inbox and in browser push.
 func (c *Connectors) Forward(ctx context.Context, n notify.Notification) {
-	if n.Source != notify.SourceTrigger && n.Source != notify.SourceConnector {
+	if n.Source != notify.SourceConnector && (n.Source != notify.SourceTrigger || !n.ToChat) {
 		return
 	}
 	if c.closed() {
@@ -1486,7 +1777,14 @@ func (c *Connectors) Forward(ctx context.Context, n notify.Notification) {
 	}
 	text := strings.TrimSpace(n.Title + "\n" + n.Body)
 	for _, b := range bindings {
-		if !b.Enabled || b.NotifyChat == "" || b.CredentialsOnly() {
+		if !b.Enabled || b.CredentialsOnly() {
+			continue
+		}
+		// A notice can hold private text: without a chat the owner set, only a
+		// paired chat takes them, never a chat that was only allowed.
+		target := c.notifyTarget(ctx, b)
+		chat := target.Chat
+		if chat == "" || target.Source == connectors.NotifyAllowed {
 			continue
 		}
 		token, err := c.openToken(ctx, b)
@@ -1494,7 +1792,7 @@ func (c *Connectors) Forward(ctx context.Context, n notify.Notification) {
 			c.log.Warn("studio: could not read a bot token to forward a notification", "binding", b.ID)
 			continue
 		}
-		if !c.spawn(func() { c.say(b, token, b.NotifyChat, "", text) }) {
+		if !c.spawn(func() { c.say(b, token, chat, "", text) }) {
 			return // closed meanwhile
 		}
 	}

@@ -1,5 +1,12 @@
 package workerctl
 
+import "time"
+
+// ModelStopTimeout is how long a frontend waits for the reply to a model.stop
+// request. A worker that waits for something before it replies keeps the
+// wait well under it, so the reply arrives before the frontend gives up.
+const ModelStopTimeout = 10 * time.Second
+
 type ModelStopRequest struct {
 	ModelName       string `json:"model_name"`
 	ProcessKey      string `json:"process_key"`
@@ -12,6 +19,8 @@ type ModelStopRequest struct {
 	// to a name-only match.
 	OperationID     string `json:"operation_id,omitempty"`
 	ProcessInstance string `json:"process_instance,omitempty"`
+	// Reason goes into the record of the process (model.StopReason). Optional.
+	Reason string `json:"reason,omitempty"`
 }
 
 type ModelStopReply struct {
@@ -30,6 +39,9 @@ type ModelUnloadRequest struct {
 	// ProcessInstance, when set, must match the process at Address. The worker
 	// never picks a process on its own: a request with no Address unloads nothing.
 	ProcessInstance string `json:"process_instance,omitempty"`
+	// Reason goes into the record of the process when the unload ends it
+	// (model.StopReason). Optional.
+	Reason string `json:"reason,omitempty"`
 }
 
 // ModelUnloadReply is the response from a model.unload control request.
@@ -134,4 +146,28 @@ type OperationReply struct {
 	Renewed   []string `json:"renewed,omitempty"`
 	Completed []string `json:"completed,omitempty"`
 	Unknown   []string `json:"unknown,omitempty"`
+	// Progress is what the worker observed of each renewed operation, by
+	// operation id. A worker older than the field sends none.
+	Progress map[string]OperationProgress `json:"progress,omitempty"`
+}
+
+// OperationProgress is what the worker can see of a load in flight without the
+// controller's help.
+type OperationProgress struct {
+	// ReadBytes is how many bytes the backend process read from storage
+	// (read_bytes of /proc/<pid>/io on Linux). Zero when the worker cannot
+	// read it. Informational only: on a network filesystem reads arrive in
+	// bursts the worker does not see, so it never extends a deadline.
+	ReadBytes int64 `json:"read_bytes,omitempty"`
+	// WeightsRead is a hint that the backend read from storage and then
+	// stopped reading for a while: its weights are probably in memory and it
+	// is initializing. Informational only.
+	WeightsRead bool `json:"weights_read,omitempty"`
+	// LoadProgress is the fraction of the load done (0 to 1) as the backend
+	// reports it through the LoadProgress RPC, or nil when the backend
+	// reports none (no load started yet, or a backend without the RPC).
+	// Progress that advances extends the deadline of the load phase.
+	LoadProgress *float64 `json:"load_progress,omitempty"`
+	// LoadStage is what the backend says it is loading, for display only.
+	LoadStage string `json:"load_stage,omitempty"`
 }

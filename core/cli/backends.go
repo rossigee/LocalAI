@@ -69,7 +69,7 @@ func (bl *BackendsList) Run(ctx *cliContext.Context) error {
 		return err
 	}
 
-	backends, err := gallery.AvailableBackends(galleries, systemState)
+	backends, _, err := gallery.AvailableBackends(galleries, systemState)
 	if err != nil {
 		return err
 	}
@@ -81,6 +81,9 @@ func (bl *BackendsList) Run(ctx *cliContext.Context) error {
 		versionStr := ""
 		if backend.Version != "" {
 			versionStr = " v" + backend.Version
+		}
+		if display := model.BackendDisplayName(backend.Name); display != "" {
+			versionStr = " (" + display + ")" + versionStr
 		}
 		if backend.Installed {
 			if info, ok := upgrades[backend.Name]; ok {
@@ -167,6 +170,7 @@ func (bu *BackendsUpgrade) Run(ctx *cliContext.Context) error {
 	if len(bu.BackendArgs) > 0 {
 		toUpgrade = make(map[string]gallery.UpgradeInfo)
 		for _, name := range bu.BackendArgs {
+			name = model.ResolveBrandName(name)
 			if info, ok := upgrades[name]; ok {
 				toUpgrade[name] = info
 			} else {

@@ -9,6 +9,7 @@ import (
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/http/auth"
 	"github.com/mudler/LocalAI/core/http/middleware"
+	"github.com/mudler/LocalAI/core/privacy"
 	"github.com/mudler/LocalAI/core/schema"
 	"github.com/mudler/LocalAI/core/services/voiceprofile"
 	"github.com/mudler/LocalAI/pkg/audio"
@@ -46,11 +47,21 @@ func TTSEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfig 
 
 		xlog.Debug("elevenlabs TTS request received", "modelName", input.ModelID)
 
-		filePath, _, err := backend.ModelTTS(c.Request().Context(), input.Text, voiceID, input.LanguageCode, "", nil, ml, appConfig, *cfg)
+		// language_code is optional: without it the model speaks the
+		// language its config sets, as on /tts and /v1/audio/speech.
+		language := input.LanguageCode
+		if language == "" {
+			language = cfg.Language
+		}
+
+		filePath, _, err := backend.ModelTTS(c.Request().Context(), input.Text, voiceID, language, "", nil, ml, appConfig, *cfg)
 		if err != nil {
 			return err
 		}
+		original := filePath
 		filePath, contentType := audio.NormalizeAudioFile(filePath)
+		// An incognito request keeps no copy of the speech it was sent.
+		defer privacy.Discard(c.Request().Context(), original, filePath)
 		if contentType != "" {
 			c.Response().Header().Set("Content-Type", contentType)
 		}

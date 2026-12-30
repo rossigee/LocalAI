@@ -34,11 +34,12 @@ When it is on, the `bash` tool of the chat runs in the sandbox. Without it, a ch
 - Your files are mounted under `/workspace/home`. Each command starts there.
 - After each command, what changed is saved to your files as one change. You can undo it in the history of Files. If someone else changed the same file, their version stays and the sandbox version is saved as a copy.
 - A sandbox is suspended after 10 minutes without use.
+- A command waits up to 10 minutes for its sandbox to be ready. An administrator can change this [start time limit]({{% relref "/addons/catalogue/work/sandbox-settings#start-time-limit" %}}).
 - An answer is cut at 64 KiB. A command stops after 120 seconds by default, and after 28 minutes at most.
 
 ## Network
 
-A sandbox has no network device. HTTP and HTTPS go through a proxy that asks LocalAI for each connection. The **Network** row in the Tools menu has three choices: **Off**, **Custom** (the package registries and the domains an administrator added) and **All public sites**. An administrator sets the most a chat can choose. The default is Off, so `pip install` fails until an administrator raises it.
+A sandbox has no network device. HTTP and HTTPS go through a proxy that asks LocalAI for each connection. The **Network** row in the Tools menu has three choices: **Off**, **Custom** (the package registries and the domains an administrator added) and **All public sites**. An administrator sets the most a chat can choose. On a fresh installation of the official Sandbox, new chats start at **All public sites**: commands can download from public sites and send data to them. To disconnect just one chat, choose **Off** in its Tools menu. That choice stays with the chat when you reopen it; other chats keep their own settings. Upgrading an existing installation does not widen its policy.
 
 When a command asks for a host that the chat does not allow but the limit allows, the chat shows a card. Choose **Allow once**, **Allow for this chat** or **Deny**. See [Network of the Sandbox commands]({{% relref "/features/chats-and-agents/chats-commands#network-of-the-sandbox-commands" %}}).
 
@@ -52,6 +53,7 @@ The `base` profile has Python with pandas, matplotlib, openpyxl, python-docx, py
 |---|---|
 | The chat says it cannot run commands | Open the Sandbox page. It names the backend that runs, or why none works. An administrator sees the reason for each backend. |
 | gVisor fails with `cannot read client sync file` | The host needs an AppArmor profile that allows user namespaces, and a container that may create them. |
+| The sandbox was not ready in time | Run the command again. A new sandbox goes on being prepared in the background. With many files, an administrator can raise the [start time limit]({{% relref "/addons/catalogue/work/sandbox-settings#start-time-limit" %}}). |
 | `pip install` fails | The network is Off. Ask an administrator to raise the most a chat can choose. |
 
 For the settings and the host backend, see [Sandbox backends and settings]({{% relref "/addons/catalogue/work/sandbox-settings#sandbox-backends-and-settings" %}}).

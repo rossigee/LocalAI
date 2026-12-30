@@ -157,18 +157,42 @@ func slug(title string) string {
 	return b.String()
 }
 
+// maxFolderSlugChars caps the slug of a chat folder. The folder holds the
+// whole path of every file of the chat, and a tool that takes a path may cap
+// it (an add-on tool takes at most 120 characters), so a long title must not
+// eat the room.
+const maxFolderSlugChars = 40
+
+// capSlug cuts an ASCII slug to max characters at a word boundary. A word
+// longer than the cap is cut inside the word.
+func capSlug(t string, max int) string {
+	if len(t) <= max {
+		return t
+	}
+	cut := t[:max]
+	if t[max] != '-' {
+		if i := strings.LastIndex(cut, "-"); i > 0 {
+			cut = cut[:i]
+		}
+	}
+	return strings.TrimRight(cut, "-")
+}
+
 // FolderName returns the name of a chat folder: the creation date and an
 // ASCII slug of the title, for example "2026-10-18-budget-q1". The name has
 // no space and no character outside ASCII, so a command that types it out
 // unquoted, or gets it mangled, does not split it into stray folders. An empty
 // slug (a title with no ASCII letter or digit) gives the slug of DefaultTitle.
-// The slug is cut to the byte budget of a name, with room for uniqueName's
-// suffix.
+// The slug is cut to maxFolderSlugChars at a word boundary, then to the byte
+// budget of a name, with room for uniqueName's suffix. Only a new folder or a
+// rename after a title change gets the short form: a stored folder name is
+// never recomputed.
 func FolderName(created time.Time, title string) string {
 	t := slug(CleanTitle(title))
 	if t == "" {
 		t = slug(DefaultTitle)
 	}
+	t = capSlug(t, maxFolderSlugChars)
 	prefix := created.UTC().Format("2006-01-02") + "-"
 	return prefix + strings.TrimRight(fitBytes(t, maxNameBytes-len(prefix)-folderSuffixRoom), "-")
 }
@@ -215,13 +239,15 @@ func uniqueName(base, sep string, taken func(name string) (bool, error)) (string
 type SkillLayer struct{ Path, At string }
 
 // SkillLayers are the read-only skill layers: the shared skills an
-// administrator gives to everyone, the built-in skills and the skills of the
-// installed add-ons. The file tools read them at these names, and the
+// administrator gives to everyone, the built-in skills, the skills of the
+// installed add-ons and the packages of the installed plugins (one folder per
+// content digest, the CLAUDE_PLUGIN_ROOT of a plugin). The file tools read them at these names, and the
 // commands see them at the same names, so a skill's scripts run in place.
 var SkillLayers = []SkillLayer{
 	{Path: "/skills", At: GuestSharedPrefix + "skills"},
 	{Path: "/builtin-skills", At: GuestSharedPrefix + "builtin-skills"},
 	{Path: "/addon-skills", At: GuestSharedPrefix + "addon-skills"},
+	{Path: "/plugins", At: GuestSharedPrefix + "plugins"},
 }
 
 // SkillLayerMounts returns read-only mounts of the skill layers the actor can

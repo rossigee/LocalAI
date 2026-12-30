@@ -13,15 +13,17 @@ import { test, expect } from './coverage-fixtures.js'
 const MOCK_BACKENDS = [
   { name: 'llama-cpp', modality: 'text', auto_detect: true, installed: true },
   { name: 'ik-llama-cpp', modality: 'text', auto_detect: true, installed: true },
-  { name: 'turboquant', modality: 'text', auto_detect: true, installed: true },
   { name: 'stablediffusion-ggml', modality: 'image', auto_detect: true, installed: true },
   { name: 'transformers', modality: 'text', auto_detect: true, installed: true },
   { name: 'sentencetransformers', modality: 'embeddings', auto_detect: true, installed: true },
   { name: 'rerankers', modality: 'reranker', auto_detect: true, installed: true },
-  { name: 'rfdetr', modality: 'detection', auto_detect: true, installed: true },
+  { name: 'rfdetr-cpp', modality: 'detection', auto_detect: true, installed: true },
   { name: 'piper', modality: 'tts', auto_detect: true, installed: true },
   { name: 'diffusers', modality: 'image', auto_detect: true, installed: true },
 ]
+
+// The list shows llama-cpp with the name of the backend next to its id.
+const LLAMA = 'oh-my-llama.cpp (llama-cpp)'
 
 async function mockBackends(page) {
   await page.route('**/backends/known', (route) => {
@@ -85,11 +87,11 @@ test.describe('Import form UX — Batch D (progressive disclosure)', () => {
 
   test('D1 — selecting llama-cpp shows Quantizations + MMProj, hides Model Type', async ({ page }) => {
     await openOptions(page)
-    await selectBackend(page, 'llama-cpp')
+    await selectBackend(page, LLAMA)
     await expect(quantizationsInput(page)).toBeVisible()
     await expect(mmprojInput(page)).toBeVisible()
     // Model Type is scoped to transformers / sentencetransformers / rerankers
-    // / rfdetr — llama-cpp doesn't consume it.
+    // — llama-cpp doesn't consume it.
     await expect(modelTypeInput(page)).toHaveCount(0)
   })
 
@@ -136,7 +138,7 @@ test.describe('Import form UX — Batch D (progressive disclosure)', () => {
     await expect(quantizationsInput(page)).toHaveCount(0)
 
     // Switch back to llama-cpp — the field should re-appear with the value.
-    await selectBackend(page, 'llama-cpp')
+    await selectBackend(page, LLAMA)
     await expect(quantizationsInput(page)).toBeVisible()
     await expect(quantizationsInput(page)).toHaveValue('q5_k_m')
   })

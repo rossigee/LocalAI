@@ -46,7 +46,9 @@ func (a *Application) startModelUpdates() {
 			gallery.ForgetGalleryIndexes()
 		}
 		// Read at each call: the galleries can change at runtime.
-		models, err := gallery.AvailableGalleryModels(a.ApplicationConfig().Galleries, options.SystemState)
+		// Complete: a listing that lost a source must fail the check, or the
+		// models of that source would be recorded as no longer listed.
+		models, err := gallery.AvailableGalleryModelsComplete(a.ApplicationConfig().Galleries, options.SystemState)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -54,12 +56,13 @@ func (a *Application) startModelUpdates() {
 	}
 	var clusterRT *clusterRuntime
 	upgrader := &modelupdates.Upgrader{
-		SystemState: options.SystemState,
-		ListGallery: listGallery,
-		Runtime:     &modelRuntime{app: a},
-		Mutate:      a.ModelConfigLoader().WithModelConfigMutation,
-		Instance:    options.Distributed.InstanceID,
-		Notifier:    modelUpgradeNotifier{em: a.updateEmitter()},
+		SystemState:  options.SystemState,
+		ListGallery:  listGallery,
+		Runtime:      &modelRuntime{app: a},
+		Mutate:       a.ModelConfigLoader().WithModelConfigMutation,
+		Instance:     options.Distributed.InstanceID,
+		Notifier:     modelUpgradeNotifier{em: a.updateEmitter()},
+		KeepPrevious: func() bool { return a.ApplicationConfig().KeepPreviousVersions },
 	}
 	if ds := a.distributed; ds != nil && ds.Registry != nil {
 		crt := newClusterRuntime(&modelRuntime{app: a}, ds.Registry, a.ModelLoader())
@@ -147,7 +150,7 @@ type modelUpgradeNotifier struct{ em *updatenotify.Emitter }
 
 func (n modelUpgradeNotifier) ModelUpgradeResult(ctx context.Context, r modelupdates.UpgradeResult) error {
 	return n.em.ModelUpgradeResult(ctx, updatenotify.ModelUpgrade{
-		OpID: r.OpID, Name: r.Name, Failed: r.Failed, RolledBack: r.RolledBack, From: r.From, To: r.To, Err: r.Err,
+		OpID: r.OpID, Name: r.Name, Failed: r.Failed, RolledBack: r.RolledBack, From: r.From, To: r.To, Err: r.Err, InRun: r.InRun,
 	})
 }
 
@@ -159,8 +162,12 @@ func (n modelUpgradeNotifier) ModelRemovedOld(ctx context.Context, key, name str
 type modelUpgraderOp struct{ u *modelupdates.Upgrader }
 
 func (m modelUpgraderOp) UpgradeModel(ctx context.Context, opID, name string, opts galleryop.ModelUpgradeOptions, progress func(*galleryop.OpStatus)) error {
-	return m.u.Upgrade(ctx, modelupdates.Request{
-		OpID: opID, Name: name, ConfigOnly: opts.ConfigOnly, Choices: opts.Choices, Retry: opts.Retry,
+	run := m.u.Upgrade
+	if opts.Rollback {
+		run = m.u.RollBack
+	}
+	return run(ctx, modelupdates.Request{
+		OpID: opID, Name: name, ConfigOnly: opts.ConfigOnly, Choices: opts.Choices, Retry: opts.Retry, EndHold: opts.EndHold, InRun: opts.InRun,
 		Progress: func(p modelupdates.Progress) {
 			progress(&galleryop.OpStatus{
 				Phase: p.Phase, Message: p.Message, FileName: p.FileName, Progress: p.Percent,
@@ -220,7 +227,7 @@ func (r *modelRuntime) Reload(ctx context.Context, name string) error {
 func (r *modelRuntime) Load(ctx context.Context, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	_, err := backend.PreloadModelByName(ctx, r.app.ModelConfigLoader(), r.app.ModelLoader(), r.app.ApplicationConfig(), name)
+	_, err := backend.PreloadModelByName(ctx, r.app.ModelConfigLoader(), r.app.ModelLoader(), r.app.ApplicationConfig(), r.app.FailoverManager(), name)
 	return err
 }
 

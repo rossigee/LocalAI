@@ -35,8 +35,11 @@ type Options struct {
 	CacheDir string
 
 	// CacheTTL is how long an unpacked copy is served without asking the
-	// registry again.
+	// registry again. Zero or less means that every fetch asks the registry.
 	CacheTTL time.Duration
+
+	// Keep, when set, decides after verification whether these bytes may enter the reusable disk cache.
+	Keep func() bool
 
 	// MaxLayers and MaxBytes cap what a hostile or mistaken publisher can
 	// make a machine write to disk. Zero means the puller's own defaults.
@@ -135,6 +138,14 @@ func Fetch(ctx context.Context, ref string, o Options) ([]byte, error) {
 		return nil, fmt.Errorf("artifact %q has an %s that is not a usable index", ref, o.IndexFile)
 	}
 
+	if o.Keep != nil && !o.Keep() {
+		// Do not let a previous public TTL hit undo this newer decision.
+		if err := os.RemoveAll(o.CacheDir); err != nil {
+			return nil, fmt.Errorf("invalidating previous index: %w", err)
+		}
+		return body, nil
+	}
+
 	// The bytes are already in hand, so a rename that loses a race with
 	// another fetch, or fails on a read-only cache, costs nothing but the next
 	// fetch pulling again. The caller still gets this index.
@@ -159,7 +170,9 @@ func readCached(o Options) ([]byte, bool) {
 	if err != nil || !info.IsDir() {
 		return nil, false
 	}
-	if time.Since(info.ModTime()) > o.CacheTTL {
+	// A zero TTL is checked on its own: with a coarse clock (Windows), a
+	// copy written in the same tick is zero seconds old, and 0 > 0 is false.
+	if o.CacheTTL <= 0 || time.Since(info.ModTime()) > o.CacheTTL {
 		return nil, false
 	}
 	// #nosec G304 -- CacheDir is the caller's own construction and the file

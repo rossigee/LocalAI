@@ -1,7 +1,7 @@
 // What the Activity tab of the notification inbox says about long-running
 // operations, as pure functions so the unit tests can check them without a
 // browser. The words come from two language files: `operate` (the verbs, the
-// phases and the add-on stages, shared with the Activity page so the two never
+// phases and the add-on stages, shared with the Changes page so the two never
 // word one operation differently) and `chats` (the few strings that exist only
 // in the inbox). `t` is a translator that can reach both.
 import { formatBytes } from './format.js'
@@ -75,6 +75,7 @@ export function verbOf(op) {
   if (op?.isDeletion) return 'removing'
   if (op?.taskType === 'staging') return 'staging'
   if (op?.taskType === 'upgrade') return 'upgrading'
+  if (op?.taskType === 'rollback') return 'rollingBack'
   return 'installing'
 }
 
@@ -101,11 +102,31 @@ export function reasonOf(op, t) {
   return op?.error || ''
 }
 
+// The server can omit the phase or report an add-on stage newer than the UI.
+export function phaseOf(op, t) {
+  if (op?.isQueued) return ''
+  if (op?.isAddon) {
+    const stage = op.stage || op.phase
+    return stage ? t(`activity.addonStage.${stage}`, { ...OP, defaultValue: '' }) : ''
+  }
+  const key = PHASE_KEYS[op?.phase]
+  return key ? t(key, OP) : ''
+}
+
 // The one line under the title:
 //   "Node 3 of 5 · Downloading · 1.2 / 1.9 GB · 48 MB/s"
 // A queued operation says it waits. The pieces a job does not report are left
 // out: a legacy install has no phase and no bytes, a single-node install no
 // node count.
+// The file a download is on, for a model with several files: "File 2 of 3:
+// name.gguf", or "File: name.gguf" when the operation does not know how many
+// files it has. Empty when the server names no file.
+export function fileOf(op, t) {
+  if (!op?.fileName || op.isQueued) return ''
+  if (op.fileIndex > 0 && op.fileCount > 1) return t('activity.fileOf', { ...OP, index: op.fileIndex, count: op.fileCount, name: op.fileName })
+  return t('activity.file', { ...OP, name: op.fileName })
+}
+
 export function detailOf(op, t) {
   if (op?.isQueued) return t('inbox.ops.waiting')
   const parts = []
@@ -119,14 +140,14 @@ export function detailOf(op, t) {
   if (op?.isAddon && op.fromVersion && op.toVersion) {
     parts.push(t('activity.upgradeVersions', { ...OP, from: op.fromVersion, to: op.toVersion }))
   }
-  const stage = op?.stage || op?.phase
-  let phaseText = ''
-  if (op?.isAddon) phaseText = stage ? t(`activity.addonStage.${stage}`, OP) : ''
-  else if (PHASE_KEYS[op?.phase]) phaseText = t(PHASE_KEYS[op.phase], OP)
+  const phaseText = phaseOf(op, t)
   // Only the managed-artifact path reports phases, so the server's own message
   // is all a legacy install has to say.
+  const file = fileOf(op, t)
   if (phaseText) parts.push(phaseText)
-  else if (op?.message && !op?.isAddon) parts.push(op.message)
+  // The file line says what the raw message says, without the server path.
+  if (file) parts.push(file)
+  else if (!phaseText && op?.message && !op?.isAddon) parts.push(op.message)
   if (Number.isFinite(op?.currentBytes) && Number.isFinite(op?.totalBytes) && op.totalBytes > 0) {
     parts.push(`${formatBytes(op.currentBytes)} / ${formatBytes(op.totalBytes)}`)
   }
@@ -144,7 +165,7 @@ export function canRetryOp(op) {
   // An upgrade of another tab or of before a reload has no entry in this
   // browser's store, which is what a retry of an add-on goes through.
   if (op?.isAddon && !String(op.jobID).startsWith('addon:')) return false
-  return Boolean(op?.error) && !op.isDeletion && op.taskType !== 'staging'
+  return Boolean(op?.error) && !op.isDeletion && !['staging', 'rollback'].includes(op.taskType)
 }
 
 // Cancel is offered while the operation can still be called off. An
@@ -156,7 +177,7 @@ export function canCancel(op, cancelling = false) {
 // The finished operations "Recent" lists: the ones that completed, newest
 // first, within the last day, at most `max`. A cancelled operation is not a
 // result and a failed one that was dismissed was already read, so neither is
-// listed (the Activity page keeps both in its record). Add-on records have no
+// listed (the Changes page keeps both in its record). Add-on records have no
 // outcome of their own in this list beyond completed.
 export function recentRecords(history, { now = Date.now(), max = RECENT_MAX, maxAgeMs = RECENT_MAX_AGE_MS } = {}) {
   const seen = new Set()
@@ -180,6 +201,7 @@ export function recentTitle(rec, t) {
   if (rec?.taskType === 'deletion') kind = 'removed'
   else if (rec?.taskType === 'staging') kind = 'staged'
   else if (rec?.taskType === 'upgrade') kind = 'upgraded'
+  else if (rec?.taskType === 'rollback') kind = 'rolledBack'
   return t(`inbox.ops.recent.${kind}`, { name: nameOf(rec) })
 }
 

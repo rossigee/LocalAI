@@ -3,6 +3,7 @@ package localaitools
 import (
 	"context"
 	"errors"
+	"github.com/mudler/LocalAI/pkg/enginesettings"
 	"github.com/mudler/LocalAI/pkg/modelsearch"
 	"sync"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/mudler/LocalAI/core/services/backendupdates"
 	"github.com/mudler/LocalAI/core/services/modeladmin"
 	"github.com/mudler/LocalAI/core/services/modelupdates"
+	"github.com/mudler/LocalAI/core/services/previousversions"
 	"github.com/mudler/LocalAI/pkg/vram"
 )
 
@@ -69,6 +71,9 @@ type fakeClient struct {
 	listFailoverChains    func() ([]FailoverChainInfo, error)
 	pinFailoverTarget     func(string, string) error
 	unpinFailoverTarget   func(string) error
+	installPlugin         func(string, string) (*PluginInstallResult, error)
+	listPluginInstalls    func(bool) ([]PluginInstall, error)
+	browsePlugins         func(PluginBrowseQuery) (*PluginCatalog, error)
 }
 
 type fakeCall struct {
@@ -177,6 +182,11 @@ func (f *fakeClient) ImportModelURI(_ context.Context, req ImportModelURIRequest
 	return &ImportModelURIResponse{JobID: "fake-import-job"}, nil
 }
 
+func (f *fakeClient) InstallModelFile(_ context.Context, req InstallModelFileRequest) (*InstallModelFileResponse, error) {
+	f.record("InstallModelFile", req)
+	return &InstallModelFileResponse{Path: req.Path, Bytes: 10, SHA256: "abc"}, nil
+}
+
 func (f *fakeClient) EditModelConfig(_ context.Context, name string, patch map[string]any) error {
 	f.record("EditModelConfig", []any{name, patch})
 	if f.editModelConfig != nil {
@@ -272,6 +282,21 @@ func (f *fakeClient) UpgradeBackend(_ context.Context, name string) (string, err
 	return "", errNotConfigured
 }
 
+func (f *fakeClient) StartUpgradeRun(_ context.Context, req UpgradeRunStartRequest) (*UpgradeRun, error) {
+	f.record("StartUpgradeRun", req)
+	return &UpgradeRun{ID: "run-1", State: "running", Items: []UpgradeRunItem{}}, nil
+}
+
+func (f *fakeClient) UpgradeRuns(_ context.Context, id string) ([]UpgradeRun, error) {
+	f.record("UpgradeRuns", id)
+	return []UpgradeRun{}, nil
+}
+
+func (f *fakeClient) CancelUpgradeRun(_ context.Context, id, key string) (*UpgradeRun, error) {
+	f.record("CancelUpgradeRun", map[string]string{"id": id, "key": key})
+	return &UpgradeRun{ID: id, State: "running", Items: []UpgradeRunItem{}}, nil
+}
+
 func (f *fakeClient) ModelUpdates(_ context.Context) (*modelupdates.Snapshot, error) {
 	f.record("ModelUpdates", nil)
 	return &modelupdates.Snapshot{Items: []modelupdates.Item{}}, nil
@@ -297,6 +322,26 @@ func (f *fakeClient) RemoveOldModelVersion(_ context.Context, name string) (*Mod
 	return &ModelRemoveOldResult{Name: name, Removed: []string{}}, nil
 }
 
+func (f *fakeClient) ListPreviousVersions(context.Context) (*previousversions.List, error) {
+	f.record("ListPreviousVersions", nil)
+	return &previousversions.List{}, nil
+}
+
+func (f *fakeClient) RollBack(_ context.Context, kind, name string) (string, error) {
+	f.record("RollBack", kind+"/"+name)
+	return "job", nil
+}
+
+func (f *fakeClient) DeletePreviousVersion(_ context.Context, kind, name string) error {
+	f.record("DeletePreviousVersion", kind+"/"+name)
+	return nil
+}
+
+func (f *fakeClient) ReleaseBackendHold(_ context.Context, name string) error {
+	f.record("ReleaseBackendHold", name)
+	return nil
+}
+
 func (f *fakeClient) SetModelHold(_ context.Context, name string, hold bool) (*ModelHoldResult, error) {
 	f.record("SetModelHold", map[string]any{"name": name, "hold": hold})
 	return &ModelHoldResult{Name: name, Hold: hold}, nil
@@ -313,6 +358,11 @@ func (f *fakeClient) SystemInfo(_ context.Context) (*SystemInfo, error) {
 		return f.systemInfo()
 	}
 	return &SystemInfo{Version: "test"}, nil
+}
+
+func (f *fakeClient) GetWorkerHistory(_ context.Context, q WorkerHistoryQuery) (*WorkerHistory, error) {
+	f.record("GetWorkerHistory", q)
+	return &WorkerHistory{}, nil
 }
 
 func (f *fakeClient) ListNodes(_ context.Context) ([]Node, error) {
@@ -355,12 +405,37 @@ func (f *fakeClient) DeleteScheduling(_ context.Context, modelName string) error
 	return nil
 }
 
+func (f *fakeClient) DrainNode(_ context.Context, req DrainNodeRequest) (*NodeDrain, error) {
+	f.record("DrainNode", req)
+	return &NodeDrain{NodeID: req.NodeID, Status: "draining"}, nil
+}
+
+func (f *fakeClient) SetNodeLimits(_ context.Context, req SetNodeLimitsRequest) (*NodeLimits, error) {
+	f.record("SetNodeLimits", req)
+	return &NodeLimits{NodeID: req.NodeID}, nil
+}
+
+func (f *fakeClient) SetModelMemoryPolicy(_ context.Context, req ModelMemoryPolicy) error {
+	f.record("SetModelMemoryPolicy", req)
+	return nil
+}
+
 func (f *fakeClient) SetNodeVRAMBudget(_ context.Context, nodeID, budget string) error {
 	f.record("SetNodeVRAMBudget", []any{nodeID, budget})
 	if f.setNodeVRAMBudget != nil {
 		return f.setNodeVRAMBudget(nodeID, budget)
 	}
 	return nil
+}
+
+func (f *fakeClient) ParseEngineCommand(_ context.Context, engine, command string) (*enginesettings.ParseResult, error) {
+	f.record("ParseEngineCommand", engine+" "+command)
+	return &enginesettings.ParseResult{}, nil
+}
+
+func (f *fakeClient) PreviewEngineCommand(_ context.Context, engine string, config enginesettings.Config) (*enginesettings.BuildResult, error) {
+	f.record("PreviewEngineCommand", config)
+	return &enginesettings.BuildResult{Command: engine}, nil
 }
 
 func (f *fakeClient) VRAMEstimate(_ context.Context, req VRAMEstimateRequest) (*vram.EstimateResult, error) {
@@ -393,6 +468,26 @@ func (f *fakeClient) GetBranding(_ context.Context) (*Branding, error) {
 		return f.getBranding()
 	}
 	return &Branding{InstanceName: "LocalAI"}, nil
+}
+
+func (f *fakeClient) GetPromptCache(_ context.Context) (*PromptCacheStatus, error) {
+	f.record("GetPromptCache", nil)
+	return &PromptCacheStatus{Enabled: true}, nil
+}
+
+func (f *fakeClient) StorageStatus(_ context.Context) (*StorageStatus, error) {
+	f.record("StorageStatus", nil)
+	return &StorageStatus{}, nil
+}
+
+func (f *fakeClient) StorageReclaim(_ context.Context, category string, dryRun bool, _ int64) (*StoragePlan, error) {
+	f.record("StorageReclaim", []any{category, dryRun})
+	return &StoragePlan{Category: category, DryRun: dryRun}, nil
+}
+
+func (f *fakeClient) ClearPromptCache(_ context.Context, model string) (*PromptCacheClearResult, error) {
+	f.record("ClearPromptCache", model)
+	return &PromptCacheClearResult{}, nil
 }
 
 func (f *fakeClient) SetBranding(_ context.Context, req SetBrandingRequest) (*Branding, error) {
@@ -531,6 +626,16 @@ func (f *fakeClient) SetP2PRelayLimits(_ context.Context, id string, req SetP2PR
 	return &P2PRelayLimitsInfo{CanChange: true}, nil
 }
 
+func (f *fakeClient) GetP2PUserPairing(_ context.Context) (*P2PUserPairingInfo, error) {
+	f.record("GetP2PUserPairing", nil)
+	return &P2PUserPairingInfo{Relays: "auto", MaxDevices: 5}, nil
+}
+
+func (f *fakeClient) SetP2PUserPairing(_ context.Context, req SetP2PUserPairingRequest) (*P2PUserPairingInfo, error) {
+	f.record("SetP2PUserPairing", req)
+	return &P2PUserPairingInfo{Relays: "auto", MaxDevices: 5}, nil
+}
+
 func (f *fakeClient) RevokeP2PDevice(_ context.Context, id string) error {
 	f.record("RevokeP2PDevice", id)
 	return nil
@@ -661,4 +766,29 @@ func (f *fakeClient) ListEgressEvents(_ context.Context, q EgressEventsQuery) ([
 func (f *fakeClient) SetChatEgressCeiling(_ context.Context, ceiling string) (*ChatEgress, error) {
 	f.record("SetChatEgressCeiling", ceiling)
 	return &ChatEgress{Ceiling: ceiling}, nil
+}
+
+func (f *fakeClient) ListUserAddons(_ context.Context) (*UserAddonAccessList, error) {
+	f.record("ListUserAddons", nil)
+	return &UserAddonAccessList{}, nil
+}
+
+func (f *fakeClient) SetUserAddons(_ context.Context, req SetUserAddonsRequest) (*SetUserAddonsResult, error) {
+	f.record("SetUserAddons", req)
+	return &SetUserAddonsResult{UserID: req.UserID}, nil
+}
+
+func (f *fakeClient) NodeStorageStatus(_ context.Context, nodeID string) (*NodeStorage, error) {
+	f.record("NodeStorageStatus", nodeID)
+	return &NodeStorage{NodeID: nodeID}, nil
+}
+
+func (f *fakeClient) SetNodeStorageLimits(_ context.Context, req SetNodeStorageLimitsRequest) (*NodeStorage, error) {
+	f.record("SetNodeStorageLimits", req)
+	return &NodeStorage{NodeID: req.NodeID}, nil
+}
+
+func (f *fakeClient) ReclaimNodeStorage(_ context.Context, nodeID, category string, dryRun bool) (*NodeStoragePlan, error) {
+	f.record("ReclaimNodeStorage", []any{nodeID, category, dryRun})
+	return &NodeStoragePlan{NodeID: nodeID}, nil
 }

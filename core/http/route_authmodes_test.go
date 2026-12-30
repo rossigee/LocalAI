@@ -51,6 +51,12 @@ func (s *authModesServer) routesUnderTest() []*echo.Route {
 			continue
 		}
 		key := r.Method + " " + r.Path
+		// The hook of an event trigger is public by design: its caller has no
+		// login, and the secret of the trigger is the credential. Its own specs
+		// (routes/studio_triggerhook_test.go) cover it.
+		if r.Method == http.MethodPost && r.Path == "/api/chats/triggers/:id/hook" {
+			continue
+		}
 		if seen[key] || r.Method == http.MethodOptions || r.Method == http.MethodHead {
 			continue
 		}
@@ -78,6 +84,7 @@ func isNotificationsRoute(p string) bool { return strings.HasPrefix(p, "/api/not
 var modelUpdatesRoutes = []string{
 	"GET /api/models/updates",
 	"POST /api/models/updates/check",
+	"POST /api/models/updates/dismiss",
 	"POST /api/models/upgrade/:name",
 	"POST /api/models/:name/upgrade/retry",
 	"POST /api/models/:name/remove-old",
@@ -163,11 +170,17 @@ func newAuthModesServer(ownership string, opts ...config.AppOption) (*applicatio
 var adminOnlyAddonRoutes = []string{
 	"GET /api/addons/apps",
 	"GET /api/addons/:id/recovery",
+	"GET /api/addons/recovery/retained",
 	"POST /api/addons/apps/:id/start",
 	"POST /api/addons/apps/:id/stop",
 	"POST /api/addons/:id/upgrade",
 	"POST /api/addons/:id/purge",
 	"POST /api/addons/:id/update/check",
+	"POST /api/addons/recovery/portable/inventory",
+	"POST /api/addons/recovery/portable/export",
+	"POST /api/addons/recovery/portable/preview",
+	"POST /api/addons/recovery/portable/restore",
+	"POST /api/addons/recovery/portable/handoff",
 	"POST /api/addons/:id/recovery/backup",
 	"POST /api/addons/:id/recovery/restore",
 	"POST /api/addons/:id/recovery/verify",
@@ -200,6 +213,19 @@ var humanOnlyChatsRoutes = map[string]bool{
 	"GET /api/chats/pages/:name/shares":               true,
 	"PUT /api/chats/pages/:name/shares":               true,
 	"DELETE /api/chats/pages/:name/shares/:principal": true,
+	// The choice of an action on an add-on message is the person's: no model
+	// or add-on may answer for them.
+	"POST /api/chats/:id/addon-actions": true,
+	// So is the decision of a change that a sub-agent's job asks to make.
+	"POST /api/chats/:id/agents/:agent_id/approve": true,
+}
+
+// Publisher trust belongs to a named account, not the synthetic local owner.
+var namedPublisherRoutes = map[string]bool{
+	"GET /api/addons/trusted-publishers":          true,
+	"POST /api/addons/trusted-publishers/preview": true,
+	"POST /api/addons/trusted-publishers":         true,
+	"DELETE /api/addons/trusted-publishers/:id":   true,
 }
 
 // A route's answer in each mode. The expectations below do not depend on what
@@ -225,24 +251,25 @@ var _ = Describe("Route auth modes", func() {
 		for _, r := range s.routesUnderTest() {
 			paths[r.Method+" "+r.Path] = true
 		}
+		for route := range namedPublisherRoutes {
+			Expect(paths).To(HaveKey(route))
+		}
 		Expect(len(paths)).To(BeNumerically(">", 100))
 		for _, want := range append(append([]string{"GET /api/chats", "POST /api/chats", "GET /api/addons/builtin", "GET /api/notifications", "GET /api/notifications/events", "POST /api/notifications/read"}, adminOnlyAddonRoutes...), modelUpdatesRoutes...) {
 			Expect(paths).To(HaveKey(want))
 		}
 	})
 
-	It("lets the local owner reach every route and refuses nothing at the door", func() {
+	It("lets the local owner reach routes except those requiring a named account", func() {
 		_, s := newAuthModesServer("local-owner")
-		denied := []string{}
 		for _, r := range s.routesUnderTest() {
-			if code := s.status(r, ""); code == http.StatusUnauthorized {
-				denied = append(denied, r.Method+" "+r.Path)
-			}
+			name := r.Method + " " + r.Path
+			code := s.status(r, "")
+			Expect(code == http.StatusUnauthorized).To(Equal(namedPublisherRoutes[name]), "%s returned %d", name, code)
 		}
-		Expect(denied).To(BeEmpty(), "routes that ask the local owner to sign in")
 	})
 
-	It("refuses an anonymous caller on every route when shared API keys are configured, and accepts the key", func() {
+	It("refuses an anonymous caller on every route when shared API keys are configured, and applies local-owner rules to the valid key", func() {
 		_, s := newAuthModesServer("local-owner", config.WithApiKeys([]string{authModesLegacyKey}))
 		s.creds["key"] = authModesCredential{header: func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+authModesLegacyKey) }}
 		s.creds["wrong"] = authModesCredential{header: func(r *http.Request) { r.Header.Set("Authorization", "Bearer not-the-key") }}
@@ -255,8 +282,8 @@ var _ = Describe("Route auth modes", func() {
 			if code := s.status(r, "wrong"); code != http.StatusUnauthorized {
 				problems = append(problems, name+": a wrong key got "+http.StatusText(code))
 			}
-			if code := s.status(r, "key"); code == http.StatusUnauthorized {
-				problems = append(problems, name+": the key was refused")
+			if code := s.status(r, "key"); (code == http.StatusUnauthorized) != namedPublisherRoutes[name] {
+				problems = append(problems, fmt.Sprintf("%s: valid key got %d", name, code))
 			}
 		}
 		Expect(problems).To(BeEmpty())

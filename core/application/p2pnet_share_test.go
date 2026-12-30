@@ -21,6 +21,7 @@ import (
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/http/auth"
 	p2papi "github.com/mudler/LocalAI/core/http/endpoints/p2p"
+	"github.com/mudler/LocalAI/core/services/p2pgroups"
 	"github.com/mudler/LocalAI/core/services/p2pnet"
 	"github.com/mudler/LocalAI/core/services/p2ppair"
 	"github.com/mudler/LocalAI/core/services/p2ppair/pairclient"
@@ -29,14 +30,24 @@ import (
 // shareServer is an application in mode share with an auth database, serving
 // a main handler that answers "main" and the real redeem handler over P2P.
 func shareServer() (*Application, *p2pRuntime) {
+	return shareServerWith(func(*Application) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "main")
+		})
+	})
+}
+
+// shareServerWith is shareServer with the main handler that main returns.
+func shareServerWith(main func(*Application) http.Handler) (*Application, *p2pRuntime) {
 	db, err := auth.InitDB(filepath.Join(GinkgoT().TempDir(), "auth.db"))
 	Expect(err).ToNot(HaveOccurred())
 	a := newP2PTestApp("share", GinkgoT().TempDir(), db)
-	redeem := echo.New()
-	redeem.POST(redeemPath, p2papi.RedeemEndpoint(a.P2P()))
-	a.ServeP2PHTTP(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "main")
-	}), redeem)
+	only := echo.New()
+	only.POST(redeemPath, p2papi.RedeemEndpoint(a.P2P()))
+	only.GET(routesPath, p2papi.RoutesEndpoint(a.P2P()))
+	only.POST(deviceSessionPath, p2papi.DeviceSessionEndpoint(a.P2PUsers()))
+	only.GET(groupSharesPath, p2papi.MyGroupSharesEndpoint(a.P2PGroups()))
+	a.ServeP2PHTTP(main(a), only)
 	Expect(a.StartP2PNet()).To(Succeed())
 	rt, _ := a.p2p().runtime()
 	Expect(rt).ToNot(BeNil())
@@ -125,7 +136,7 @@ var _ = Describe("P2P layer in mode share", func() {
 		Expect(body).To(Equal("main"))
 
 		By("listing the device with its path")
-		devs, err := svc.ListDevices(ctx)
+		devs, err := svc.ListDevices(ctx, "")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(devs).To(HaveLen(1))
 		Expect(devs[0].Online).To(BeTrue())
@@ -180,6 +191,50 @@ var _ = Describe("P2P layer in mode share", func() {
 		Expect(res.Server.PeerID).To(Equal(server.host.ID().String()))
 	})
 
+	It("gives the routes of a link to a paired device only, over P2P", func() {
+		a, server := shareServer()
+		a.p2p().isLANAddr = func(m p2pnet.Multiaddr) bool {
+			ip, err := p2pnet.AddrIP(m)
+			return err == nil && ip.IsLoopback()
+		}
+		ctx := context.Background()
+		m, err := a.P2P().MintInvite(ctx, "admin", p2papi.MintRequest{Kind: "device", Label: "laptop", Relays: p2papi.RelayChoice{Mode: "none"}})
+		Expect(err).ToNot(HaveOccurred())
+		link, err := p2ppair.ParseLink(m.Link)
+		Expect(err).ToNot(HaveOccurred())
+		_, client := device(server)
+
+		By("refusing a peer that is admitted only to redeem")
+		code, _, err := get(client, server, routesPath)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(code).To(Equal(http.StatusForbidden))
+
+		status, _ := redeemCode(client, server, codeOf(m.Link))
+		Expect(status).To(Equal(http.StatusOK))
+
+		By("answering the paired device with the lists of a link, without code or pass")
+		code, body, err := get(client, server, routesPath)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(code).To(Equal(http.StatusOK), body)
+		var r p2papi.Routes
+		Expect(json.Unmarshal([]byte(body), &r)).To(Succeed())
+		Expect(r.Server).To(Equal(server.host.ID().String()))
+		Expect(r.Addrs).To(Equal(link.AddrStrings()))
+		Expect(r.Relays).To(BeEmpty())
+		Expect(r.Hints).To(BeEmpty(), "the public DHT is off: no public relay")
+		Expect(body).ToNot(ContainSubstring(link.Code))
+
+		By("refusing another method")
+		resp, err := client.Post("http://"+server.host.ID().String()+routesPath, "application/json", nil)
+		Expect(err).ToNot(HaveOccurred())
+		_ = resp.Body.Close()
+		Expect(resp.StatusCode).To(Equal(http.StatusMethodNotAllowed))
+
+		By("refusing the service call for a peer that is not paired")
+		_, err = a.P2P().Routes(ctx, hintPeer().String())
+		Expect(err).To(MatchError(p2papi.ErrForbidden))
+	})
+
 	It("leaves the local addresses out of an invite that asks for it", func() {
 		a, _ := shareServer()
 		a.p2p().isLANAddr = func(p2pnet.Multiaddr) bool { return true }
@@ -215,7 +270,7 @@ var _ = Describe("P2P layer in mode share", func() {
 		Expect(key.Models).To(BeEmpty())
 		Expect(key.AllowsModel("added-later")).To(BeTrue())
 
-		devs, err := svc.ListDevices(ctx)
+		devs, err := svc.ListDevices(ctx, "")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(svc.RevokeDevice(ctx, devs[0].ID, owner.ID)).To(Succeed())
 		Expect(auth.ClientKeyActive(a.AuthDB(), keyID, owner.ID)).To(BeFalse())
@@ -299,7 +354,7 @@ var _ = Describe("P2P layer in mode share", func() {
 		Expect(byID[dev.ID].Models).To(BeEmpty())
 
 		By("listing the device of the redeemed invite with the same grant")
-		devs, err := svc.ListDevices(ctx)
+		devs, err := svc.ListDevices(ctx, "")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(devs).To(HaveLen(1))
 		Expect(devs[0].AllModels).To(BeTrue())
@@ -371,7 +426,7 @@ var _ = Describe("P2P layer in mode share", func() {
 		Expect(a.RestartP2PNet()).To(Succeed())
 		rt, _ := a.p2p().runtime()
 		Expect(rt.srv).To(BeNil())
-		Expect(transportListenAddrs(rt)).To(BeEmpty())
+		Expect(rt.pair).To(BeNil())
 	})
 })
 
@@ -463,7 +518,7 @@ var _ = Describe("P2P layer with a relay manager", func() {
 		added, _ := relays.seen()
 		Expect(added).To(Equal([]string{h.ID().String()}))
 
-		devs, err := a.P2P().ListDevices(ctx)
+		devs, err := a.P2P().ListDevices(ctx, "")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(a.P2P().RevokeDevice(ctx, devs[0].ID, "admin")).To(Succeed())
 		_, removed := relays.seen()
@@ -482,5 +537,69 @@ var _ = Describe("P2P layer with a relay manager", func() {
 		Expect(a.StartP2PNet()).To(Succeed())
 		_, err = a.P2P().CheckRelay(context.Background(), "r1")
 		Expect(err).To(MatchError(p2papi.ErrUnavailable))
+	})
+})
+
+type groupTestKind struct{ res []p2pgroups.Resource }
+
+func (groupTestKind) Kind() p2pgroups.Kind { return p2pgroups.KindFolder }
+func (k groupTestKind) List(context.Context) ([]p2pgroups.Resource, error) {
+	return k.res, nil
+}
+
+var _ = Describe("sharing groups over P2P", func() {
+	It("shows a paired member the shares of its groups, and nobody else", func() {
+		a, server := shareServer()
+		ctx := context.Background()
+		groups := a.P2PGroups()
+		svc, ok := groups.(*p2pgroups.Service)
+		Expect(ok).To(BeTrue(), "the groups are stored: there is a data path")
+		svc.RegisterKind(groupTestKind{res: []p2pgroups.Resource{{ID: "docs", Name: "Documents"}}})
+
+		pair := func(label string) (*p2pnet.Host, *http.Client) {
+			h, client := device(server)
+			m, err := a.P2P().MintInvite(ctx, "admin", p2papi.MintRequest{Kind: "device", Label: label, Relays: p2papi.RelayChoice{Mode: "none"}})
+			Expect(err).ToNot(HaveOccurred())
+			status, _ := redeemCode(client, server, codeOf(m.Link))
+			Expect(status).To(Equal(http.StatusOK))
+			return h, client
+		}
+		anna, annaClient := pair("anna")
+		_, lucaClient := pair("luca")
+
+		By("refusing a peer that is not paired")
+		_, stranger := device(server)
+		code, _, _ := get(stranger, server, groupSharesPath)
+		Expect(code).ToNot(Equal(http.StatusOK))
+
+		By("refusing a peer that is not a paired device as a member")
+		_, err := groups.Create(ctx, p2pgroups.CreateRequest{Name: "Ghosts", Members: []string{"12D3KooWnobody"}})
+		Expect(err).To(MatchError(p2pgroups.ErrInvalid))
+
+		By("showing nothing before a group exists")
+		code, body, err := get(annaClient, server, groupSharesPath)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(code).To(Equal(http.StatusOK))
+		Expect(body).To(MatchJSON(`{"shares":[]}`))
+
+		By("sharing a resource with a group that has Anna and not Luca")
+		g, err := groups.Create(ctx, p2pgroups.CreateRequest{Name: "Famiglia", Members: []string{anna.ID().String()}})
+		Expect(err).ToNot(HaveOccurred())
+		_, err = groups.Assign(ctx, g.ID, p2pgroups.ShareRef{Kind: p2pgroups.KindFolder, ID: "docs"})
+		Expect(err).ToNot(HaveOccurred())
+
+		code, body, err = get(annaClient, server, groupSharesPath)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(code).To(Equal(http.StatusOK))
+		var got p2papi.GroupShares
+		Expect(json.Unmarshal([]byte(body), &got)).To(Succeed())
+		Expect(got.Shares).To(HaveLen(1))
+		Expect(got.Shares[0].Name).To(Equal("Documents"))
+		Expect(got.Shares[0].Groups).To(ConsistOf(p2pgroups.GroupRef{ID: g.ID, Name: "Famiglia"}))
+
+		code, body, err = get(lucaClient, server, groupSharesPath)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(code).To(Equal(http.StatusOK))
+		Expect(body).To(MatchJSON(`{"shares":[]}`))
 	})
 })

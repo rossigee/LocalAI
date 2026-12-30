@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/mudler/LocalAI/core/services/studio/provider"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,12 +29,15 @@ import (
 	"github.com/mudler/LocalAI/core/services/routing/router"
 	"github.com/mudler/LocalAI/core/services/storage"
 	coreStartup "github.com/mudler/LocalAI/core/startup"
+	"github.com/mudler/LocalAI/core/telemetry"
 	"github.com/mudler/LocalAI/core/trace"
 	"github.com/mudler/LocalAI/internal"
 	"github.com/mudler/LocalAI/pkg/downloader"
 	"github.com/mudler/LocalAI/pkg/fsperm"
 	"github.com/mudler/LocalAI/pkg/modelartifacts"
+	"github.com/mudler/LocalAI/pkg/oci/cosignverify"
 	"github.com/mudler/LocalAI/pkg/signals"
+	"github.com/mudler/LocalAI/pkg/system"
 	"github.com/mudler/LocalAI/pkg/vram"
 
 	"github.com/mudler/LocalAI/pkg/model"
@@ -51,6 +56,14 @@ func New(opts ...config.AppOption) (*Application, error) {
 	// loading): the settings endpoint uses it to tell env-provided API
 	// keys apart from runtime-managed ones.
 	startupConfigCopy := *options
+	// The copy shares state behind pointers (the chat selection) with the
+	// live configuration, so take the env values of the cluster settings
+	// now, before the file or the cluster changes them.
+	startupClusterEnv := config.EnvClusterSettings(options)
+	startupClusterValues, _ := config.SplitClusterSettings(options.ToRuntimeSettings())
+	// The runtime API keys start empty; the keys of the environment are a
+	// source of their own.
+	startupClusterValues.ApiKeys = &[]string{}
 
 	// Merge persisted runtime settings BEFORE anything consumes options:
 	// model-config defaults (ToConfigLoaderOptions), gallery services, the
@@ -68,11 +81,14 @@ func New(opts ...config.AppOption) (*Application, error) {
 	// had their say.
 	if options.Threads == 0 {
 		options.Threads = xsysinfo.DefaultThreads()
+		options.ThreadsAutoDetected = true
 	}
 
 	trace.ConfigureBackendTracePersistence(options.DataPath)
 	application := newApplication(options)
 	application.startupConfig = &startupConfigCopy
+	application.startupClusterEnv = startupClusterEnv
+	application.startupClusterValues = startupClusterValues
 	startupComplete := false
 	defer func() {
 		if !startupComplete {
@@ -103,6 +119,8 @@ func New(opts ...config.AppOption) (*Application, error) {
 		}
 		application.authDB = authDB
 	}
+
+	sweepInterruptedUpdates(options)
 
 	if err := application.start(); err != nil {
 		if application.authDB != nil {
@@ -154,15 +172,22 @@ func New(opts ...config.AppOption) (*Application, error) {
 		xlog.Info("Reaped abandoned artifact partials", "count", removed)
 	}
 	recoverModelJournals(options)
+	// Name the folders this user cannot write before creating the optional
+	// ones, so that the warning shows even when a creation fails below.
+	warnUnwritableFolders(options)
+	// Without the generated content and upload folders LocalAI can still
+	// serve the models it has; only the requests that write files fail. A
+	// folder that this user may not create is named by the warning above, so
+	// it does not stop the start. Any other error still does.
 	if options.GeneratedContentDir != "" {
 		err := os.MkdirAll(options.GeneratedContentDir, 0o750)
-		if err != nil {
+		if err != nil && !errors.Is(err, fs.ErrPermission) {
 			return nil, fmt.Errorf("unable to create ImageDir: %q", err)
 		}
 	}
 	if options.UploadDir != "" {
 		err := os.MkdirAll(options.UploadDir, 0o750)
-		if err != nil {
+		if err != nil && !errors.Is(err, fs.ErrPermission) {
 			return nil, fmt.Errorf("unable to create UploadDir: %q", err)
 		}
 	}
@@ -176,6 +201,11 @@ func New(opts ...config.AppOption) (*Application, error) {
 		if options.DynamicConfigsDir != "" && options.DataPath != options.DynamicConfigsDir {
 			migrateDataFiles(options.DynamicConfigsDir, options.DataPath)
 		}
+		// Keep the Sigstore trust data that verifies signed add-ons and
+		// backends with the other persistent data. The default is under
+		// $HOME, which a container may not be able to write and loses when
+		// it is recreated.
+		cosignverify.SetDefaultTUFCachePath(filepath.Join(options.DataPath, "cache", "sigstore"))
 	}
 	// Initialize auth database if auth is enabled
 	if options.Auth.Enabled {
@@ -213,6 +243,7 @@ func New(opts ...config.AppOption) (*Application, error) {
 	}
 	application.initStudioStore()
 	application.studioProvider = provider.New()
+	application.studioProvider.Transport().SetLoadWait(options.ChatsModelLoadWait)
 
 	// Initialize the OTel + Prometheus metric pipeline before any
 	// counter is created. monitoring.NewLocalAIMetricsService calls
@@ -234,6 +265,16 @@ func New(opts ...config.AppOption) (*Application, error) {
 			// resolve via the OTel global and never reach /metrics.
 			billing.SetMeter(ms.Meter)
 		}
+	}
+
+	// Trace export is independent of metrics: an operator may want spans
+	// without Prometheus, or the other way round. Setup is a no-op unless
+	// OTEL_TRACES_EXPORTER enables OTLP. A broken exporter configuration is
+	// logged and skipped — telemetry must not keep LocalAI from serving.
+	if ts, terr := telemetry.Setup(options.Context); terr != nil {
+		xlog.Error("failed to initialize trace exporter", "error", terr)
+	} else {
+		application.telemetryService = ts
 	}
 
 	// Wire the routing-module billing recorder. The recorder runs in
@@ -304,6 +345,7 @@ func New(opts ...config.AppOption) (*Application, error) {
 	// pin_failover_target / unpin_failover_target see real chains.
 	if application.assistantClient != nil {
 		application.assistantClient.Failover = application.failoverManager
+		application.assistantClient.Chains = application.failoverManager
 		application.assistantClient.P2P = application.P2P()
 		application.assistantClient.P2PSplit = application.P2PSplit()
 		application.assistantClient.SplitDetacher = application
@@ -330,14 +372,32 @@ func New(opts ...config.AppOption) (*Application, error) {
 	}
 	if distSvc != nil {
 		application.distributed = distSvc
+		// Before the cluster settings attach: they can start the P2P layer.
+		if err := application.startP2PCluster(); err != nil {
+			return nil, err
+		}
 		// Before failoverManager.Run starts below: the gate and sync must be
 		// in place for its first tick.
 		application.startFailoverDistributed(options.Context)
+		// Before the watchdog starts: in distributed mode the stored memory
+		// settings win over env and the file.
+		application.startClusterSettings(options.Context)
 		// Wire remote model unloader so ShutdownModel works for remote nodes
 		// Uses NATS to tell serve-backend nodes to Free + kill their backend process
 		application.modelLoader.SetRemoteUnloader(distSvc.Unloader)
 		// Wire ModelRouter so grpcModel() delegates to SmartRouter in distributed mode
-		application.modelLoader.SetModelRouter(distSvc.ModelAdapter.AsModelRouter())
+		// The placement is read on every load from the live config, so the
+		// local_inference setting needs no restart. The default is disabled:
+		// the frontend never runs a model itself.
+		placement := func() model.Placement {
+			p, err := model.ParsePlacement(application.ApplicationConfig().EffectiveLocalInference())
+			if err != nil {
+				return model.PlacementDisabled
+			}
+			return p
+		}
+		application.modelLoader.SetModelRouter(nodes.NewFusedRouter(
+			distSvc.ModelAdapter.AsModelRouter(), placement, nodes.NoWorkerCanServe(distSvc.Registry)))
 		// Wire DistributedModelStore so shutdown/list/watchdog can find remote models
 		distStore := nodes.NewDistributedModelStore(
 			model.NewInMemoryModelStore(),
@@ -438,15 +498,45 @@ func New(opts ...config.AppOption) (*Application, error) {
 		}
 	}
 
+	// The worker pool of a single-machine instance (--accept-workers). Nil by
+	// default, built at start with true, built at the first call that needs it
+	// with auto, and never built in distributed mode.
+	if distSvc == nil {
+		if err := application.startWorkerPool(); err != nil {
+			return nil, fmt.Errorf("worker pool initialization failed: %w", err)
+		}
+	}
+
+	// The join of this instance to another one as a worker, after the pool:
+	// its loop check reads the workers of the pool.
+	application.startInstanceJoin()
+
+	// Before anything installs or deletes.
+	application.startChangeLog()
+
+	// Storage reclaim deletes through the gallery service, whose model manager
+	// the distributed wiring above may have replaced.
+	application.startStorageReclaim()
+
 	// The notification center needs the cluster message bus for its fan-out, so
 	// it starts after distributed wiring. It does not depend on the chats.
 	application.initNotifications()
+	// Before the first load, so every process gets a stored record.
+	application.configureBackendLogs()
+	// Before the first load, and after the router and the message bus exist.
+	if err := application.recordLoadOutcomes(options.Context); err != nil {
+		return nil, fmt.Errorf("load outcomes initialization failed: %w", err)
+	}
 	application.announceOperations()
+	application.announceMemoryEvictions()
 	// The chats service needs the cluster message bus, so it starts after distributed wiring.
 	if err := application.initStudioFiles(); err != nil {
 		return nil, err
 	}
 	application.initStudioService()
+	if err := application.initPlugins(); err != nil {
+		return nil, err
+	}
 
 	if err := coreStartup.InstallModels(options.Context, application.GalleryService(), options.Galleries, options.BackendGalleries, options.SystemState, application.ModelLoader(), options.EnforcePredownloadScans, options.AutoloadBackendGalleries, options.RequireBackendIntegrity, nil, options.ModelsURL...); err != nil {
 		xlog.Error("error installing models", "error", err)
@@ -474,18 +564,6 @@ func New(opts ...config.AppOption) (*Application, error) {
 		xlog.Error("error loading config files", "error", err)
 	}
 
-	// Bring the controller's stored revisions back in line with the
-	// configuration just loaded. An inference request may only establish a
-	// revision, never replace one, so a model whose stored value has drifted
-	// stays unroutable until something republishes it. This has to run after
-	// the load above: the loader is empty until then, and a resync against an
-	// empty loader silently reconciles nothing.
-	if revisionStore != nil {
-		if err := modeladmin.ResyncModelConfigRevisions(options.Context, application.ModelConfigLoader(), options, revisionStore); err != nil {
-			xlog.Warn("Failed to resync model config revisions", "error", err)
-		}
-	}
-
 	if err := gallery.RegisterBackends(options.SystemState, application.ModelLoader()); err != nil {
 		xlog.Error("error registering external backends", "error", err)
 	}
@@ -510,6 +588,7 @@ func New(opts ...config.AppOption) (*Application, error) {
 		})
 		uc.SetLibraryRefresh(application.refreshBackendLibraries)
 		uc.SetLoadedModels(application.loadedModels)
+		uc.SetAutoLocked(application.backendSwitchLocked)
 		// A request that proves a backend is older than the server marks it
 		// stale; refresh the upgrade cache so /backends/upgrades shows it.
 		gallery.SetStaleBackendNotifier(uc.TriggerCheck)
@@ -520,6 +599,7 @@ func New(opts ...config.AppOption) (*Application, error) {
 			gs.OnBackendOpCompleted = uc.TriggerCheck
 		}
 		uc.SetAnnouncer(application.updateEmitter())
+		uc.SetAutoRuns(application.autoRunner())
 		go uc.Run(options.Context)
 	}
 
@@ -527,6 +607,10 @@ func New(opts ...config.AppOption) (*Application, error) {
 	if len(options.Galleries) > 0 {
 		application.startModelUpdates()
 	}
+
+	// The server-owned upgrade runs, fed by the two checks above and the
+	// add-on owner's check.
+	application.startUpgradeRuns()
 
 	// Wire gallery generation counter into VRAM caches so they invalidate
 	// when gallery data refreshes instead of using a fixed TTL.
@@ -555,6 +639,17 @@ func New(opts ...config.AppOption) (*Application, error) {
 	if err := application.ModelConfigLoader().PreloadWithContext(options.Context, options.SystemState.Model.ModelsPath); err != nil {
 		xlog.Error("error downloading models", "error", err)
 	}
+
+	// Reconcile stored revisions after both config sources are loaded and
+	// preloading has finalized artifact bindings. Inference can establish a
+	// revision but cannot replace one that is stale after an offline edit.
+	if revisionStore != nil {
+		if err := modeladmin.ResyncModelConfigRevisions(options.Context, application.ModelConfigLoader(), options, revisionStore); err != nil {
+			xlog.Warn("Failed to resync model config revisions", "error", err)
+		}
+	}
+
+	application.resyncPoolRevisions(options.Context, application.Workers())
 
 	// Catch up on model config changes whose invalidation this frontend
 	// missed. NATS keeps no history, so a change published while this
@@ -601,6 +696,9 @@ func New(opts ...config.AppOption) (*Application, error) {
 	startMITMIfConfigured(application, options)
 
 	application.ModelLoader().SetBackendLoggingEnabled(options.EnableBackendLogging)
+	application.startPromptCache(options)
+	application.startLocalTelemetry(options)
+	application.startWorkerHistory()
 
 	// Safety-net cleanup if the application context is cancelled without
 	// the caller invoking Shutdown directly. This is fire-and-forget — it
@@ -617,6 +715,7 @@ func New(opts ...config.AppOption) (*Application, error) {
 
 	// Initialize watchdog with current settings (after loading from file)
 	initializeWatchdog(application, options)
+	application.watchdogReady.Store(true)
 
 	if options.LoadToMemory != nil && !options.SingleBackend {
 		for _, m := range options.LoadToMemory {
@@ -624,7 +723,7 @@ func New(opts ...config.AppOption) (*Application, error) {
 			// Same path as POST /backend/load: a realtime pipeline model expands
 			// to its sub-models, and load failures are recorded as model_load
 			// traces.
-			if _, err := backend.PreloadModelByName(options.Context, application.ModelConfigLoader(), application.ModelLoader(), options, m); err != nil {
+			if _, err := backend.PreloadModelByName(options.Context, application.ModelConfigLoader(), application.ModelLoader(), options, application.FailoverManager(), m); err != nil {
 				return nil, err
 			}
 		}
@@ -695,7 +794,7 @@ func loadRuntimeSettingsFromFile(options *config.ApplicationConfig) {
 	// ReadPersistedSettings treats a missing file as zero settings, so probe
 	// for it here only to keep the log honest: "loaded" must mean a file was
 	// actually read, not that we merged an all-nil struct.
-	if _, err := os.Stat(filepath.Join(options.DynamicConfigsDir, "runtime_settings.json")); os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(options.DynamicConfigsDir, "runtime_settings.json")); os.IsNotExist(err) && !options.Distributed.Enabled {
 		xlog.Debug("runtime_settings.json not found, using defaults")
 		return
 	}
@@ -703,6 +802,46 @@ func loadRuntimeSettingsFromFile(options *config.ApplicationConfig) {
 	if err != nil {
 		xlog.Warn("failed to read runtime_settings.json", "error", err)
 		return
+	}
+	if options.Distributed.Enabled {
+		// The cluster store owns the memory settings in distributed mode. A
+		// copy in this frontend's file would make it differ from the others
+		// until the cluster document is applied, and for every setting the
+		// document does not hold.
+		var memory config.RuntimeSettings
+		memory, settings = config.SplitMemorySettings(settings)
+		if keys := memory.SetKeys(); len(keys) > 0 {
+			xlog.Warn("Ignoring the memory settings in runtime_settings.json: in distributed mode they are cluster settings. Change them in Settings.", "keys", keys)
+		}
+		// Once the frontend has joined the cluster (it holds a cache of the
+		// cluster document), the cluster-wide settings of the file are
+		// ignored too: the file keeps them only for a rollback. Until the
+		// cluster settings are applied, and if the database cannot be
+		// reached, run with the last cluster runtime document this frontend
+		// applied. Before the first join the file's values apply until
+		// then, as before the upgrade: the defaults could be looser (no API
+		// keys, for one).
+		if options.HasClusterSettingsCache() {
+			var cluster config.RuntimeSettings
+			cluster, settings = config.SplitClusterSettings(settings)
+			if keys := cluster.SetKeys(); len(keys) > 0 {
+				xlog.Info("Ignoring the cluster-wide settings in runtime_settings.json: in distributed mode they are cluster settings. Change them in Settings.", "keys", keys)
+			}
+		}
+		cached, err := options.ReadClusterSettingsCache()
+		if err != nil {
+			xlog.Warn("failed to read the cached cluster settings", "error", err)
+		}
+		// The env and flags of this frontend are a floor the cached
+		// document cannot lower, as for the live one (a value given
+		// explicitly at its default included).
+		if floor := config.StricterSettings(config.EnvClusterSettings(options), cached); !floor.IsEmpty() {
+			cached.MergeNonNil(floor)
+		}
+		settings.MergeNonNil(cached)
+		if settings.ApiKeys != nil {
+			options.SetAPIKeys(config.APIKeysFromRuntime, *settings.ApiKeys)
+		}
 	}
 	options.ApplyRuntimeSettingsAtStartup(&settings)
 	xlog.Debug("Runtime settings loaded from runtime_settings.json")
@@ -712,6 +851,7 @@ func loadRuntimeSettingsFromFile(options *config.ApplicationConfig) {
 func initializeWatchdog(application *Application, options *config.ApplicationConfig) {
 	// Get effective max active backends (considers both MaxActiveBackends and deprecated SingleBackend)
 	lruLimit := options.GetEffectiveMaxActiveBackends()
+	application.ModelLoader().SetModelSwap(options.ModelSwapEnabled())
 
 	// Create watchdog if enabled OR if LRU limit is set OR if memory reclaimer is enabled
 	if options.WatchDog || lruLimit > 0 || options.MemoryReclaimerEnabled {
@@ -887,6 +1027,12 @@ func workspaceStartupCleanup(ctx context.Context, options *config.ApplicationCon
 				_ = a.studioFilesIndex.Close()
 				a.studioFilesIndex = nil
 			}
+			// The upgrade runs keep a SQLite file of their own under the data
+			// path, opened before the later steps that can still fail. Left
+			// open, Windows cannot remove it.
+			a.stopUpgradeRuns()
+			a.stopChangeLog()
+			a.stopWorkerHistory()
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -899,4 +1045,34 @@ func workspaceStartupCleanup(ctx context.Context, options *config.ApplicationCon
 			}
 		}
 	}
+}
+
+// containerPermissionsDocs is the docs section on the user a container runs
+// as and the folders it must be able to write.
+const containerPermissionsDocs = "https://localai.io/docs/start/install/containers/#container-user-and-permissions"
+
+// warnUnwritableFolders logs one warning that names every folder LocalAI
+// writes to but cannot. A folder that exists passes MkdirAll even when this
+// user cannot write it, so without this check the failure shows only at the
+// first install or upload. It never stops the start: a server that cannot
+// install can still serve the models it has.
+func warnUnwritableFolders(options *config.ApplicationConfig) {
+	home, _ := os.UserHomeDir()
+	folders := []system.Folder{
+		{Name: "models", Path: options.SystemState.Model.ModelsPath},
+		{Name: "backends", Path: options.SystemState.Backend.BackendsPath},
+		{Name: "data", Path: options.DataPath},
+		{Name: "config", Path: options.DynamicConfigsDir},
+		{Name: "generated", Path: options.GeneratedContentDir},
+		{Name: "upload", Path: options.UploadDir},
+		{Name: "staging", Path: options.SystemState.StagingPath},
+		{Name: "home", Path: home},
+		{Name: "temp", Path: os.TempDir()},
+	}
+	bad := system.CheckWritable(folders)
+	if len(bad) == 0 {
+		return
+	}
+	xlog.Warn("LocalAI cannot write to some of its folders; installs, uploads and caches that use them will fail. Give the folders to the user LocalAI runs as, or run it as their owner. See "+containerPermissionsDocs,
+		"folders", system.FormatUnwritable(bad), "uid", os.Getuid(), "gid", os.Getgid())
 }

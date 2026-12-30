@@ -8,6 +8,8 @@
     "web": ["workspace."],
     "home-assistant": ["workspace."],
     "pikvm": ["workspace."],
+    "ssh": ["workspace."],
+    "kubernetes": ["workspace."],
     "telegram": ["connector."],
     "slack": ["connector."],
     "discord": ["connector."]

@@ -9,6 +9,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/gallery"
+	"github.com/mudler/LocalAI/core/http/changeorigin"
 	"github.com/mudler/LocalAI/core/http/middleware"
 	"github.com/mudler/LocalAI/core/schema"
 	"github.com/mudler/LocalAI/core/services/galleryop"
@@ -43,6 +44,24 @@ func RefuseModelWithoutBackend(c echo.Context, appConfig *config.ApplicationConf
 		"error":   fmt.Sprintf("Model %q needs backend %q, which is not installed, and backend installation is disabled on this server.", name, backend),
 		"code":    "backend_not_installed",
 		"backend": backend,
+	})
+}
+
+// RefuseUnknownModel answers 404 when no configured gallery has an entry named
+// `name`. Such an install can only fail, and queueing it leaves a failed
+// operation whose Retry replays the same name forever: a model imported from a
+// URI (online search, Hugging Face) is installed under a name the importer
+// derived, and that name is not a gallery entry. It reports whether it wrote
+// the refusal. A gallery that cannot be listed is not a refusal; the install
+// path reports that in its own words.
+func RefuseUnknownModel(c echo.Context, galleries []config.Gallery, systemState *system.SystemState, name string) (bool, error) {
+	models, err := gallery.AvailableGalleryModelsComplete(galleries, systemState)
+	if err != nil || gallery.FindGalleryElement(models, name) != nil {
+		return false, nil
+	}
+	return true, c.JSON(http.StatusNotFound, map[string]any{
+		"error": fmt.Sprintf("Model %q is not in any configured gallery, so it cannot be installed by name. If it came from an online search or a URI import, start that import again instead of retrying; if the gallery entry was renamed or removed, pick the model again from the list.", name),
+		"code":  "model_not_in_gallery",
 	})
 }
 
@@ -117,6 +136,7 @@ func (mgs *ModelGalleryEndpointService) ApplyModelGalleryEndpoint() echo.Handler
 			return err
 		}
 		mgs.galleryApplier.EnqueueModelOp(galleryop.ManagementOp[gallery.GalleryModel, gallery.ModelConfig]{
+			Origin:             changeorigin.Of(c),
 			Req:                input.GalleryModel,
 			ID:                 uuid.String(),
 			GalleryElementName: input.ID,
@@ -148,6 +168,7 @@ func (mgs *ModelGalleryEndpointService) DeleteModelGalleryEndpoint() echo.Handle
 		// deletion ran under an empty ID and StatusURL pointed at a job that
 		// could never have a status.
 		mgs.galleryApplier.EnqueueModelOp(galleryop.ManagementOp[gallery.GalleryModel, gallery.ModelConfig]{
+			Origin:             changeorigin.Of(c),
 			ID:                 uuid.String(),
 			Delete:             true,
 			GalleryElementName: modelName,
@@ -167,11 +188,12 @@ func (mgs *ModelGalleryEndpointService) DeleteModelGalleryEndpoint() echo.Handle
 func (mgs *ModelGalleryEndpointService) ListModelFromGalleryEndpoint(systemState *system.SystemState) echo.HandlerFunc {
 	return func(c echo.Context) error {
 
-		models, err := gallery.AvailableGalleryModels(mgs.galleries, systemState)
+		models, failures, err := gallery.AvailableGalleryModels(mgs.galleries, systemState)
 		if err != nil {
 			xlog.Error("could not list models from galleries", "error", err)
 			return err
 		}
+		setGalleryWarnings(c, failures)
 
 		xlog.Debug("Available models from galleries", "modelCount", len(models), "galleryCount", len(mgs.galleries))
 

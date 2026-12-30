@@ -48,6 +48,10 @@ type AddonTool struct {
 	// enabled for the chat (see Connectors.ConnectionsOf); until then a chat
 	// does not offer it.
 	Credentialed bool
+	// Effects are what the tool declares it does (contract.EffectSends and
+	// the others). A tool that acts and declares none counts as one that may
+	// send or delete.
+	Effects []string
 	// OwnerData is true for a tool of an add-on that keeps the owner's own
 	// data. Its write tools are held to tools.write, which the owner and the
 	// paired senders of a messaging chat have without a tick.
@@ -61,11 +65,18 @@ type AddonTool struct {
 	// per-agent resources: a chat of a saved agent reaches only the resources
 	// on the list of the agent (see Agent.Resources).
 	ResourceScoped bool
+	// ResourceDefaultAll is true when an agent with no list of this add-on may
+	// use every resource (capabilities.resources.agentDefault).
+	ResourceDefaultAll bool
 	// Deferred is true for a tool the add-on marked deferred: a chat offers it
 	// through the tool search instead of as a typed tool (see
 	// contract.ToolDefinition.Deferred). A tool that shadows a built-in one is
 	// never deferred.
 	Deferred bool
+	// ChatFiles is true for a write tool that saves files into the chat's
+	// folder (see contract.ToolDefinition.ChatFiles): the chat lists the
+	// files a call saved on its card, as it does for a command.
+	ChatFiles bool
 }
 
 // AddonTools is the add-on broker as the chats see it. Both calls run as the
@@ -91,6 +102,10 @@ type AddonGate interface {
 	// when the broker cannot tell, it answers "".
 	Unavailable(ctx context.Context, user, addonID string, workspace bool) string
 }
+
+// withListMemo lets the listings of one build of tools share the apps list of
+// the add-on owner (see addontools.WithListMemo).
+func withListMemo(ctx context.Context) (context.Context, func()) { return addontools.WithListMemo(ctx) }
 
 // holdForPerson marks a call whose write must wait for the person, even in a
 // chat that applies the writes of an add-on at once.
@@ -158,7 +173,9 @@ type AddonListing struct {
 // singular, the plural, and the translations by language tag.
 type ResourceLabel struct {
 	Noun, NounPlural string
-	Translations     map[string]contract.ResourceText
+	// DefaultAll is true when an agent with no list may use every resource.
+	DefaultAll   bool
+	Translations map[string]contract.ResourceText
 }
 
 // AddonResourceChooser is implemented by a broker that can list the resources
@@ -363,23 +380,24 @@ func (s *Service) addonTools(ctx context.Context, a workspace.Actor, rec session
 // would use but must not have, and why, so a messaging chat can tell the model
 // (see deniedToolsNote). Only a tool the agent and the chat switches let in is
 // reported: a tool the owner never gave to the agent is not "held back".
-func (s *Service) addonToolsHeld(ctx context.Context, a workspace.Actor, rec session.ChatRecord, sc *scope) ([]session.Tool, []string, []builtins.Built, error) {
+func (s *Service) addonToolsHeld(ctx context.Context, a workspace.Actor, rec session.ChatRecord, sc *scope) ([]session.Tool, []string, *heldTools, error) {
+	held := &heldTools{}
 	pins, err := s.toolPins(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if s.d.AddonTools == nil {
 		if sc != nil {
-			return nil, prefixed("add-on", sc.addonNames), nil, nil
+			return nil, prefixed("add-on", sc.addonNames), held, nil
 		}
-		return nil, nil, nil, nil
+		return nil, nil, held, nil
 	}
 	// The cap on add-on tools applies to the add-ons this chat uses, so a
 	// switched-off add-on frees room for the others.
 	defs, _, err := s.addonToolsScoped(ctx, a.Principal, addonExcluder(rec, sc))
 	if err != nil {
 		s.log.Warn("studio: add-on tools unavailable", "chat", a.ChatID, "error", err)
-		return nil, nil, nil, nil
+		return nil, nil, held, nil
 	}
 	off := make(map[string]bool, len(rec.AddonsOff))
 	for _, id := range rec.AddonsOff {
@@ -403,7 +421,6 @@ func (s *Service) addonToolsHeld(ctx context.Context, a workspace.Actor, rec ses
 	// The writes of a provider count against the same limit of a turn as the
 	// notes the built-in provider saves at once.
 	writes := &autoTurn{}
-	held := &heldTools{}
 	for _, d := range defs {
 		have[d.AddonID] = true
 		// The tools a provider fills a role with are offered only while it is
@@ -487,6 +504,9 @@ func (s *Service) addonToolsHeld(ctx context.Context, a workspace.Actor, rec ses
 		run := func(ctx context.Context, args json.RawMessage) (string, error) {
 			return s.d.AddonTools.Call(ctx, a.Principal, a.ChatID, name, args)
 		}
+		if d.ChatFiles {
+			run = s.withSavedFiles(a, run)
+		}
 		if d.ResourceScoped {
 			run = s.agentResourceRun(a, run)
 		}
@@ -518,12 +538,10 @@ func (s *Service) addonToolsHeld(ctx context.Context, a workspace.Actor, rec ses
 			var ok bool
 			var why string
 			var connected bool
-			if d.Permission == contract.CapToolsWrite && d.Credentialed {
-				connected = s.agentConnectedForWrite(ctx, a.Principal, d.AddonID, conns)
-			} else if d.Permission == contract.CapToolsWrite && d.OwnerData {
-				// The data is the owner's and the agent was given the add-on:
-				// the owner and paired senders write, every other sender reads.
-				connected = true
+			if d.Permission == contract.CapToolsWrite {
+				// For data that is the owner's, the agent was given the add-on:
+				// the owner and paired senders write without a connection.
+				connected = writeConnected(d.Credentialed, d.OwnerData, func() bool { return s.agentConnectedForWrite(ctx, a.Principal, d.AddonID, conns) })
 			}
 			if tool, ok, why = s.gateAddonToolFor(tool, d.Permission, a.ChatID, connected, d.OwnerData); !ok {
 				held.add(d, strings.TrimSuffix(why, "."))
@@ -549,7 +567,7 @@ func (s *Service) addonToolsHeld(ctx context.Context, a workspace.Actor, rec ses
 			}
 		}
 	}
-	return tools, missing, held.built(), nil
+	return tools, missing, held, nil
 }
 
 // unavailableTool is the one tool a chat gets for an add-on that cannot work:
@@ -558,6 +576,7 @@ func (s *Service) addonToolsHeld(ctx context.Context, a workspace.Actor, rec ses
 func unavailableTool(addonID, reason string) session.Tool {
 	msg := "The " + addonID + " add-on cannot be used in this chat: " + reason + ". Tell the user this instead of trying."
 	return session.Tool{
+		StandIn:     true,
 		Name:        unavailableToolName(addonID),
 		Description: msg,
 		Schema:      json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
@@ -587,46 +606,80 @@ func (s *Service) gateAddonTool(t session.Tool, permission, chat string, connect
 // bot, every sender the bot let in passes for such a tool (see everyoneWrite);
 // without the tick nothing changes.
 func (s *Service) gateAddonToolFor(t session.Tool, permission, chat string, connected, ownerData bool) (session.Tool, bool, string) {
-	allow, audit := s.turnAllow(chat)
-	if ownerData && permission == contract.CapToolsWrite {
-		plain := allow
-		allow = func(capability string) (bool, string) {
-			ok, why := plain(capability)
-			if ok || capability != contract.CapToolsWrite {
-				return ok, why
-			}
-			if g, found := s.access.get(chat); found && g.EveryoneWrite {
-				return true, ""
-			}
-			return false, why
-		}
-	}
-	if connected && permission == contract.CapToolsWrite {
-		plain := allow
-		allow = func(capability string) (bool, string) {
-			ok, why := plain(capability)
-			if ok || capability != contract.CapToolsWrite {
-				return ok, why
-			}
-			if g, found := s.access.get(chat); found && g.ImpliedWrite {
-				return true, ""
-			}
-			return false, why
-		}
-	}
-	c := builtins.Chat{Allow: allow, Audit: audit}
+	return s.gateTool(t, permission, chat, func(chat string) func(string) (bool, string) {
+		return s.senderAllow(chat, connected, ownerData)
+	})
+}
+
+// gateTool is gateAddonToolFor with the check of the caller: allowOf gives the
+// check of what the turn of a chat holds.
+func (s *Service) gateTool(t session.Tool, permission, chat string, allowOf func(chat string) func(string) (bool, string)) (session.Tool, bool, string) {
+	_, audit := s.turnAllow(chat)
+	c := builtins.Chat{Allow: allowOf(chat), Audit: audit}
 	if held, why := c.Holds(permission); !held {
 		return t, false, why
 	}
 	run := t.Run
 	t.Run = func(ctx context.Context, args json.RawMessage) (string, error) {
+		// A check of a wait runs on its own: a grant that the chat holds at
+		// that moment is the grant of a turn, not of the check.
+		if isProbe(ctx) {
+			addontools.OutcomeFrom(ctx).Deny("no_grant")
+			return "", fmt.Errorf("no sender of this conversation is authorized for %s: a check of a wait runs with no sender", permission)
+		}
 		if err := c.Require(permission); err != nil {
 			addontools.OutcomeFrom(ctx).Deny(s.deniedCode(chat, permission))
 			return "", err
 		}
+		// A sub-agent runs on the tools of its parent chat: chat is that of
+		// the parent, whose running turn may be another sender's by now.
+		if child, ok := ctx.Value(subCallKey{}).(string); ok {
+			if held, why := allowOf(child)(permission); !held {
+				addontools.OutcomeFrom(ctx).Deny(s.deniedCode(child, permission))
+				return "", fmt.Errorf("%s: %s", permission, why)
+			}
+		}
 		return run(ctx, args)
 	}
 	return t, true, ""
+}
+
+// senderAllow is the check of a tool of an add-on or of MCP against what the
+// turn of chat holds, with the implied-write rule of gateAddonToolFor.
+func (s *Service) senderAllow(chat string, connected, ownerData bool) func(string) (bool, string) {
+	plain, _ := s.turnAllow(chat)
+	return func(capability string) (bool, string) {
+		ok, why := plain(capability)
+		if ok {
+			return true, ""
+		}
+		if g, found := s.access.get(chat); found {
+			if open, _ := addonGate(g, capability, connected, ownerData); open {
+				return true, ""
+			}
+		}
+		return false, why
+	}
+}
+
+// subCallKey marks the context of a tool call of a sub-agent that runs on the
+// tools of its parent chat. Its value is the chat of the sub-agent.
+type subCallKey struct{}
+
+// asSubAgent gives the tools of a parent chat to the sub-agent child: a call
+// says who makes it, so that it is held to what the sub-agent holds.
+func asSubAgent(tools []session.Tool, child string) []session.Tool {
+	out := slices.Clone(tools)
+	for i := range out {
+		run := out[i].Run
+		if run == nil {
+			continue
+		}
+		out[i].Run = func(ctx context.Context, args json.RawMessage) (string, error) {
+			return run(context.WithValue(ctx, subCallKey{}, child), args)
+		}
+	}
+	return out
 }
 
 // deniedCode is the code of the link that refuses a capability to the sender of
@@ -635,7 +688,7 @@ func (s *Service) gateAddonToolFor(t session.Tool, permission, chat string, conn
 func (s *Service) deniedCode(chat, capability string) string {
 	g, ok := s.access.get(chat)
 	switch {
-	case !ok:
+	case !ok || g.Typed:
 		return "no_grant"
 	case g.DeniedCodes[capability] != "":
 		return g.DeniedCodes[capability]
@@ -654,58 +707,92 @@ func (s *Service) agentConnectedForWrite(ctx context.Context, user, addonID stri
 	return len(writeModeOn(s.connectors.agentConnections(ctx, user, addonID, set))) > 0
 }
 
-// heldTools collects, for one turn, the tools of an add-on that the chat would
-// use but was refused, grouped by add-on and reason.
+// heldTools collects, for one turn, the tools that the chat would use but was
+// refused, grouped by reason and then by who serves them. One reason is said
+// once: the note that carries it is short.
 type heldTools struct {
 	order []string
 	by    map[string]*heldGroup
 }
 
 type heldGroup struct {
-	addon, why string
-	tools      []string
+	why  string
+	from []heldSource
 }
 
-// maxHeldNames bounds the tool names one reason lists: the note is short.
+// heldSource is the tools of one server of tools that one reason holds back:
+// an add-on, the MCP servers and connectors of the chat, or the LocalAI client
+// group.
+type heldSource struct {
+	id, label string
+	tools     []string
+}
+
+// maxHeldNames bounds the tool names one reason lists for one source.
 const maxHeldNames = 3
 
+// heldMCP is the source of the MCP tools that a messaging chat holds back.
+const heldMCP = "mcp"
+
 func (h *heldTools) add(d AddonTool, why string) {
+	name := d.Tool
+	if name == "" {
+		name = d.Name
+	}
+	h.addFrom(d.AddonID, d.AddonID+" add-on", name, why)
+}
+
+// addFrom records a tool of the source id, which the note calls label.
+func (h *heldTools) addFrom(id, label, name, why string) {
 	if why == "" {
 		return
 	}
 	if h.by == nil {
 		h.by = map[string]*heldGroup{}
 	}
-	k := d.AddonID + "\x00" + why
-	g := h.by[k]
+	g := h.by[why]
 	if g == nil {
-		g = &heldGroup{addon: d.AddonID, why: why}
-		h.by[k] = g
-		h.order = append(h.order, k)
+		g = &heldGroup{why: why}
+		h.by[why] = g
+		h.order = append(h.order, why)
 	}
-	name := d.Tool
-	if name == "" {
-		name = d.Name
+	i := slices.IndexFunc(g.from, func(s heldSource) bool { return s.id == id })
+	if i < 0 {
+		i = len(g.from)
+		g.from = append(g.from, heldSource{id: id, label: label})
 	}
-	g.tools = append(g.tools, name)
+	g.from[i].tools = append(g.from[i].tools, name)
 }
 
-// built turns the groups into the entries deniedToolsNote reads: one reason per
-// add-on and cause, naming the tools it holds back.
+// built turns the groups into the entries deniedToolsNote reads: one per
+// reason, naming the tools it holds back. The note is short, so a list that
+// does not fit it names fewer tools of each source and keeps every source.
 func (h *heldTools) built() []builtins.Built {
 	var out []builtins.Built
 	for _, k := range h.order {
 		g := h.by[k]
-		names := g.tools
-		more := ""
-		if len(names) > maxHeldNames {
-			more = fmt.Sprintf(", and %d more", len(names)-maxHeldNames)
-			names = names[:maxHeldNames]
+		reason := g.reason(maxHeldNames)
+		for names := maxHeldNames - 1; names > 0 && len(reason) > deniedNoteBudget; names-- {
+			reason = g.reason(names)
 		}
-		out = append(out, builtins.Built{ID: g.addon, Reason: builtins.ReasonNotPermitted + ": " + g.why +
-			" " + heldMark + g.addon + " add-on: " + strings.Join(names, ", ") + more + ")"})
+		out = append(out, builtins.Built{ID: g.from[0].id, Reason: builtins.ReasonNotPermitted + ": " + reason})
 	}
 	return out
+}
+
+// reason says why the group is held back and names up to limit tools of each
+// source.
+func (g *heldGroup) reason(limit int) string {
+	parts := make([]string, len(g.from))
+	for i, src := range g.from {
+		names, more := src.tools, ""
+		if len(names) > limit {
+			more = fmt.Sprintf(", and %d more", len(names)-limit)
+			names = names[:limit]
+		}
+		parts[i] = src.label + ": " + strings.Join(names, ", ") + more
+	}
+	return g.why + " " + heldMark + strings.Join(parts, "; ") + ")"
 }
 
 // enabledConnections is the set of connections the chat rec may use for the
@@ -783,9 +870,10 @@ func (s *Service) connectionRun(a workspace.Actor, addonID string, offered Conne
 const maxAgentChain = 8
 
 // limitOf turns the resources of an agent into the limit the add-on tools
-// read.
-func limitOf(r resourcesets.Sets) addontools.ResourceLimit {
-	out := make(addontools.ResourceLimit, len(r))
+// read. An add-on in open defaults to every resource: when the agent lists
+// none of it, the layer says so instead of leaving it empty.
+func limitOf(r resourcesets.Sets, open map[string]bool) addontools.ResourceLimit {
+	out := make(addontools.ResourceLimit, len(r)+len(open))
 	for addon, entries := range r {
 		m := make(map[string]string, len(entries))
 		for _, e := range entries {
@@ -793,7 +881,69 @@ func limitOf(r resourcesets.Sets) addontools.ResourceLimit {
 		}
 		out[addon] = m
 	}
+	for addon := range open {
+		if len(out[addon]) == 0 {
+			out[addon] = map[string]string{addontools.AllResources: resourcesets.ModeWrite}
+		}
+	}
 	return out
+}
+
+// scopedAddons returns the add-ons of the user whose manifest opts in to
+// per-agent resources, and among them the ones that give an agent with no list
+// every resource. A tool listing that cannot be read gives neither, so the
+// rule stays "no list means no resource".
+func (s *Service) scopedAddons(ctx context.Context, user string) (scoped, open map[string]bool, err error) {
+	scoped, open = map[string]bool{}, map[string]bool{}
+	if s.d.AddonTools == nil {
+		return scoped, open, nil
+	}
+	defs, err := s.d.AddonTools.Tools(ctx, principal(user))
+	if err != nil {
+		return map[string]bool{}, map[string]bool{}, err
+	}
+	for _, d := range defs {
+		if d.ResourceScoped {
+			scoped[d.AddonID] = true
+			if d.ResourceDefaultAll {
+				open[d.AddonID] = true
+			}
+		}
+	}
+	return scoped, open, nil
+}
+
+// AgentLimitFor is the limit that a run of the saved agent has for one add-on:
+// the list of the agent, or nil when the add-on is not scoped per agent, the
+// agent has no list and the add-on defaults to every resource, or the agent is
+// gone. It is what an add-on is told in the envelope of a call, so it is
+// computed from the same layers (see agentResourceLayers), here for the agent
+// alone: a run is a chat with no parent.
+func (s *Service) AgentLimitFor(ctx context.Context, user, agentID, addonID string) (*contract.AgentLimit, error) {
+	if s.d.Agents == nil {
+		return nil, nil
+	}
+	scoped, open, err := s.scopedAddons(ctx, user)
+	if err != nil {
+		// Not "no limit": the add-on must not take a failure to ask as leave.
+		return nil, err
+	}
+	if !scoped[addonID] {
+		return nil, nil
+	}
+	ag, err := s.chatAgent(ctx, principal(user), agentID)
+	if errors.Is(err, agents.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	lim := addontools.ResourceLimits{Layers: []addontools.ResourceLimit{limitOf(ag.Resources, open)}}.Effective(addonID)
+	if !contract.ValidAgentLimit(lim) {
+		// Not "no limit" either: the add-on must not take it as leave.
+		return nil, contract.ErrAgentLimitInvalid
+	}
+	return lim, nil
 }
 
 // agentResourceLayers returns one limit for each saved agent that a chat works
@@ -805,6 +955,7 @@ func limitOf(r resourcesets.Sets) addontools.ResourceLimit {
 // of the list holds at once.
 func (s *Service) agentResourceLayers(ctx context.Context, user, chatID string) ([]addontools.ResourceLimit, error) {
 	var layers []addontools.ResourceLimit
+	var open map[string]bool
 	id := chatID
 	for range maxAgentChain {
 		rec, err := s.getChatEffective(ctx, user, id)
@@ -818,7 +969,14 @@ func (s *Service) agentResourceLayers(ctx context.Context, user, chatID string) 
 			var layer addontools.ResourceLimit
 			if s.d.Agents != nil {
 				if ag, aerr := s.chatAgent(ctx, rec.Principal, rec.AgentID); aerr == nil {
-					layer = limitOf(ag.Resources)
+					if open == nil {
+						var serr error
+						if _, open, serr = s.scopedAddons(ctx, user); serr != nil {
+							// The rule stays "no list means no resource".
+							s.log.Warn("studio: add-on defaults unavailable", "error", serr)
+						}
+					}
+					layer = limitOf(ag.Resources, open)
 				} else if !errors.Is(aerr, agents.ErrNotFound) {
 					s.log.Warn("studio: agent resources unavailable", "chat", rec.ID, "agent", rec.AgentID, "error", aerr)
 				}

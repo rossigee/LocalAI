@@ -100,6 +100,11 @@ type Options struct {
 	// the policy refuses a tool it does not list.
 	Tools gateway.ToolSource
 	Users UserDirectory
+	// Access is the per-user add-on check of a named account. The user picker
+	// of an add-on resource leaves out the people it refuses (an error that
+	// wraps gateway.ErrForbidden); any other error makes the search
+	// unavailable. Without it every account passes.
+	Access func(ctx context.Context, userID, addonID string) error
 	// Selections holds the conversation selections. Without it the selection
 	// calls are unavailable.
 	Selections *SelectionStore
@@ -381,6 +386,17 @@ func (s *Service) inspect(ctx context.Context, actor contract.Actor, key policy.
 		return nil
 	})
 	return out, err
+}
+
+// Name is the display name of a resource as the actor may read it now, "" for
+// an add-on that has no names.
+func (s *Service) Name(ctx context.Context, actor contract.Actor, key policy.ResourceKey) (string, error) {
+	inst, caps, err := s.session(ctx, key.AddonID, 0)
+	if err != nil || caps.Resources == nil || caps.Resources.Inspect == "" {
+		return "", err
+	}
+	v, err := s.inspect(ctx, actor, key, inst, caps.Resources.Inspect)
+	return v.Name, err
 }
 
 // listWidth is how many name reads one listing runs at once: half of the
@@ -718,7 +734,20 @@ func (s *Service) SearchUsers(ctx context.Context, actor contract.Actor, resourc
 		find = s.o.Users.Search
 	}
 	owner, _ := s.o.Policy.OwnerOfRef(policy.AddonRef(key))
-	return pickUsers(ctx, actor.UserID, owner, query, MinQueryRunes, limit, find, nil, nil)
+	var keep func(string) (bool, error)
+	if s.o.Access != nil {
+		keep = func(id string) (bool, error) {
+			switch err := gateway.ClassifyCheck(s.o.Access(ctx, id, key.AddonID)); {
+			case err == nil:
+				return true, nil
+			case errors.Is(err, gateway.ErrForbidden):
+				return false, nil
+			default:
+				return false, err
+			}
+		}
+	}
+	return pickUsers(ctx, actor.UserID, owner, query, MinQueryRunes, limit, find, keep, nil)
 }
 
 // Rename renames a resource through the add-on's rename tool, as the owner's
@@ -959,6 +988,11 @@ func (s *Service) typedApply(ctx context.Context, actor contract.Actor, key poli
 		if errors.Is(err, contract.ErrRefused) {
 			return gateway.ApplyResult{}, gateway.Refused(err)
 		}
+		if errors.Is(err, addonruntime.ErrNotSent) {
+			// The add-on had no free call slot. An earlier try of this ID
+			// may have committed, and the same call is the recovery.
+			return gateway.ApplyResult{}, &gateway.OutcomeUnknown{OperationID: original}
+		}
 		return gateway.ApplyResult{}, s.previewFailure(ctx, actor, key, cur, err)
 	}
 	if preview.Revision != seen {
@@ -1011,6 +1045,11 @@ func (s *Service) typedApply(ctx context.Context, actor contract.Actor, key poli
 // client reports any non-success the same way, so an add-on that still
 // answers a read made the refusal.
 func (s *Service) previewFailure(ctx context.Context, actor contract.Actor, key policy.ResourceKey, inst addonruntime.Instance, cause error) error {
+	// Nothing reached the add-on, so it refused nothing. The read below would
+	// find a free slot again and call a busy add-on an invalid request.
+	if errors.Is(cause, addonruntime.ErrNotSent) {
+		return unavailable(cause)
+	}
 	args, _ := json.Marshal(map[string]string{gateway.ToolKey: "resource-exists"})
 	env := contract.Envelope{
 		Request:   contract.Request{AddonID: key.AddonID, ResourceID: key.ResourceID, OperationID: randomID("p"), Generation: inst.Generation, Action: "read", Arguments: args},
