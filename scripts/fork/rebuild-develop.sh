@@ -65,7 +65,14 @@ rm -f "$PRS_FILE"
 # 2. develop-ci overlay: every commit it adds above upstream, cherry-picked in order.
 OVERLAY_BASE=$(git merge-base "$OVERLAY" "$UP")
 OVERLAY_COMMITS=$(git rev-list --reverse "$OVERLAY_BASE..$OVERLAY" --no-merges)
+LANDED=$(manifest_get "' '.join(d.get('overlay_landed') or [])")
 for c in $OVERLAY_COMMITS; do
+    case " $LANDED " in
+        *" $c "*)
+            echo "skip  $(git log -1 --format='%h %s' "$c") (already in upstream)"
+            continue
+            ;;
+    esac
     echo "pick  $(git log -1 --format='%h %s' "$c")"
     if ! git cherry-pick --allow-empty "$c" >/dev/null 2>&1; then
         echo "CONFLICT cherry-picking $c:" >&2
