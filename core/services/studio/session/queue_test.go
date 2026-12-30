@@ -71,8 +71,12 @@ var _ = Describe("messages that wait for the next turn", func() {
 				}()
 				// Wait until Stop has marked the turn. The turn winds down slowly,
 				// so it still runs when Send looks at it again.
+				// A probe that arrives just before the mark waits for the turn to end,
+				// and the turn ends only after this check, so bound each probe.
 				Eventually(func() error {
-					return chat.Send(context.Background(), session.Message{Text: "probe"})
+					probeCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+					defer cancel()
+					return chat.Send(probeCtx, session.Message{Text: "probe"})
 				}).Should(MatchError(ContainSubstring("stopping")))
 				time.AfterFunc(100*time.Millisecond, release)
 			}
