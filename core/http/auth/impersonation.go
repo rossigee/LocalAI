@@ -55,5 +55,10 @@ func EffectiveStorageUserID(c echo.Context) string {
 	if c.QueryParam(UserIDQueryParam) == "" {
 		return GetStorageUserID(c)
 	}
-	return EffectiveUserID(c)
+	target := EffectiveUserID(c)
+	// Naming yourself is not impersonation: keep your own storage area.
+	if user := GetUser(c); user != nil && user.ID == target {
+		return GetStorageUserID(c)
+	}
+	return target
 }
