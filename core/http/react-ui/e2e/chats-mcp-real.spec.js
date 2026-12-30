@@ -108,6 +108,8 @@ test('two connectors that offer a tool of the same name still let the model call
 // A connector marked agents only is for saved agents: every form that builds
 // an agent's list offers it by name, and a chat with no agent does not.
 test('a connector for agents only can be given to an agent, and a new chat does not offer it', async ({ page, request }) => {
+  // It loads four pages, which takes more than 30 seconds on a slow runner.
+  test.setTimeout(90_000)
   await setAllowPrivate(request, true)
   const stamp = Date.now().toString(36)
   const add = async (name, agentsOnly) => {

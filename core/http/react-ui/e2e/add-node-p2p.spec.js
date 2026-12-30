@@ -22,6 +22,8 @@ function routedNodes() {
 
 test.describe('The connections of each worker', () => {
   test('the page of each worker says NATS, WebSocket or P2P with its path, or that nothing is reported', async ({ page }) => {
+    // It loads five pages, which takes more than 30 seconds on a slow runner.
+    test.setTimeout(90_000)
     await mockSwarm(page, { nodes: routedNodes() })
     const connections = async id => {
       await page.goto(`/app/nodes/${id}?tab=settings`)
