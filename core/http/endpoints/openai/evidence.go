@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/schema"
@@ -226,12 +227,13 @@ func newEvidenceGate(cfg *config.ModelConfig, messages []schema.Message) *eviden
 		return nil
 	}
 	g := &evidenceGate{sources: check.Sources, sourcesLabel: check.SourcesHeading()}
+	systemPrompt := cfg.RenderedSystemPrompt(time.Now())
 	if check.Numbers {
 		g.note = check.EvidenceNote()
-		g.evidence = evidenceNumbers(cfg.SystemPrompt, messages)
+		g.evidence = evidenceNumbers(systemPrompt, messages)
 	}
 	if check.URLs {
-		g.requestURLs = evidenceURLs(cfg.SystemPrompt, messages)
+		g.requestURLs = evidenceURLs(systemPrompt, messages)
 		g.urlsNote = check.UnverifiedURLsNote
 	}
 	return g
@@ -255,6 +257,11 @@ func (g *evidenceGate) suffix(answer string) string {
 	if g == nil {
 		return ""
 	}
+	// An empty answer gets nothing appended: a source line or a note alone would
+	// read as an answer and hide that the model said nothing.
+	if strings.TrimSpace(answer) == "" {
+		return ""
+	}
 	var suffix string
 	// An answer that links anything is left alone: it cites in its own way,
 	// and a second list would contradict or repeat it.
@@ -270,11 +277,56 @@ func (g *evidenceGate) suffix(answer string) string {
 			suffix += "\n\n" + g.urlsNote(urls)
 		}
 	}
-	if g.evidence != nil && hasUnsupportedNumber(answer, g.evidence, g.toolExecuted) {
+	if g.evidence != nil && !strings.Contains(answer, g.note) && hasUnsupportedNumber(answer, g.evidence, g.toolExecuted) {
 		xlog.Debug("Evidence check: answer has numbers without evidence in the request, appending note")
 		suffix += "\n\n" + g.note
 	}
 	return suffix
+}
+
+// stripEvidenceNotes removes the notes of earlier turns from the assistant
+// messages before the model sees them. A client sends an answer back with the
+// note it received; a model that reads its own turns ending in a note writes
+// the note itself, and the check then appends another one, so a chat gains one
+// more per turn. The source line stays: its links are content.
+func stripEvidenceNotes(check config.EvidenceCheckConfig, messages []schema.Message) {
+	var notes []*regexp.Regexp
+	if check.Numbers {
+		notes = append(notes, regexp.MustCompile(`\n\n`+regexp.QuoteMeta(check.EvidenceNote())))
+	}
+	if check.URLs {
+		const links = "LINKS"
+		pattern := regexp.QuoteMeta(check.UnverifiedURLsNote([]string{links}))
+		notes = append(notes, regexp.MustCompile(`\n\n`+strings.ReplaceAll(pattern, links, `https?://[^\n]*`)))
+	}
+	if len(notes) == 0 {
+		return
+	}
+	strip := func(text string) string {
+		for _, note := range notes {
+			text = note.ReplaceAllLiteralString(text, "")
+		}
+		return text
+	}
+	for i := range messages {
+		m := &messages[i]
+		if m.Role != "assistant" {
+			continue
+		}
+		m.StringContent = strip(m.StringContent)
+		switch content := m.Content.(type) {
+		case string:
+			m.Content = strip(content)
+		case []any:
+			for _, part := range content {
+				if p, ok := part.(map[string]any); ok {
+					if text, ok := p["text"].(string); ok {
+						p["text"] = strip(text)
+					}
+				}
+			}
+		}
+	}
 }
 
 // apply appends the suffix to every final answer choice. Choices that hand tool

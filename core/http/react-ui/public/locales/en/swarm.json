@@ -123,7 +123,8 @@
       "refused": "Relay: refused",
       "pending": "Relay: pending",
       "notNeeded": "Relay: not needed"
-    }
+    },
+    "dismiss": "Dismiss"
   },
   "state": {
     "healthy": "Healthy",
@@ -171,7 +172,9 @@
     "downFilter": "Not answering",
     "lowVramFilter": "Low GPU memory",
     "lowRamFilter": "Low system memory",
-    "lowDiskFilter": "Low models disk"
+    "lowDiskFilter": "Low models disk",
+    "connection": "Connection problem",
+    "connectionFilter": "Connection problem"
   },
   "nodes": {
     "title": "Workers",
@@ -193,7 +196,8 @@
   },
   "first": {
     "title": "No workers registered yet",
-    "sub": "Run one command on a machine to add compute. It registers with this instance and appears here by itself."
+    "sub": "Run one command on a machine to add compute. It registers with this instance and appears here by itself.",
+    "poolSub": "This machine runs your models until a worker joins. Add a worker to run models on another machine: it joins with a one-time token and waits for your approval."
   },
   "table": {
     "caption": "Nodes with their state, memory and models",
@@ -203,15 +207,14 @@
     "models": "Models",
     "lastSeen": "Last seen",
     "version": "Version",
-    "open": "Open node",
     "selectPage": "Select page",
     "selectPageTitle": "Select nodes on this page",
     "select": "Select {{name}}",
     "selectGroup": "Select {{name}} group",
     "noMatch": "No nodes match the current view.",
     "approve": "Approve {{name}}",
-    "noReading": "No reading",
-    "memoryAria": "{{used}} of {{total}} used, {{percent}} percent"
+    "memoryAria": "{{used}} of {{total}} used, {{percent}} percent",
+    "memoryShort": "Memory"
   },
   "bulk": {
     "label": "Selected nodes",
@@ -238,8 +241,8 @@
     "named_other": "Update {{backend}} on {{count}} nodes",
     "many_one": "Update backends on {{count}} node",
     "many_other": "Update backends on {{count}} nodes",
-    "started_one": "Updating backends on {{count}} node. Progress is in Activity.",
-    "started_other": "Updating backends on {{count}} nodes. Progress is in Activity.",
+    "started_one": "Updating backends on {{count}} node. Progress is in Changes.",
+    "started_other": "Updating backends on {{count}} nodes. Progress is in Changes.",
     "partial": "{{failed}} of {{total}} updates could not be started."
   },
   "map": {
@@ -310,11 +313,6 @@
     "backendDeleted": "Backend \"{{name}}\" deleted",
     "loadFailed": "Failed to load node: {{message}}"
   },
-  "scale": {
-    "title": "Distributed mode is not enabled",
-    "sub": "Distributed mode spreads models across worker machines and routes requests across them. Start LocalAI with it turned on, then register a worker.",
-    "next": "Set up a worker"
-  },
   "command": {
     "copy": "Copy",
     "done": "Copied",
@@ -335,10 +333,13 @@
     "reload": "loads again on the next request on another healthy node that fits. Free memory is not compared here.",
     "reloadNone": "has no other healthy node to move to, so it stops until this node returns.",
     "unavailable": "The cluster did not return the loaded replicas or the rules, so this cannot be worked out now.",
-    "how": "Worked out in this browser from the node list, the loaded replicas and the placement rules. The server does not compute it, and the scheduler also weighs free memory and disk when it loads a model."
+    "how": "Worked out in this browser from the node list, the loaded replicas and the placement rules. The server does not compute it, and the scheduler also weighs free memory and disk when it loads a model.",
+    "reloadDrain": "loads on another healthy node that fits while this one keeps serving it, then leaves this node. If it has no rule and is idle (not pinned, not used recently), it is removed instead. Free memory is not compared here.",
+    "reloadNoneDrain": "has no other healthy node to move to, so it keeps serving here until the drain deadline, then stops. If it has no rule and is idle (not pinned, not used recently), it is removed instead.",
+    "blockedDrain": "keeps serving here until the drain deadline, then stops: its rule only allows {{selector}} and no other healthy node has those labels."
   },
   "detail": {
-    "back": "All nodes",
+    "back": "All workers",
     "notFound": "Node not found",
     "notFoundSub": "It may have been removed from the cluster.",
     "loadFailed": "Could not load this node",
@@ -353,18 +354,20 @@
     "pending": "Waiting for approval.",
     "pendingSub": "It gets no requests until you approve it.",
     "draining": "Draining.",
-    "drainingSub": "It takes no new requests and finishes the ones running. Resume to return it to service.",
+    "drainingSub": "It takes no new models. Each model on it keeps serving until it runs on another node, then leaves. Resume to return it to service.",
     "resources": "Node resources",
     "disk": "Models disk free",
     "noData": "No data",
+    "vramBudgetOf": "Budget, {{detected}} detected",
     "load": "{{load}} load (1m)",
     "inFlight": "In flight",
     "tabs": "Node sections",
     "tab": {
-      "models": "Models",
       "backends": "Backends",
       "logs": "Logs",
-      "config": "Capacity and labels"
+      "settings": "Settings",
+      "history": "History",
+      "storage": "Storage"
     },
     "runningModels": "Running models",
     "noModels": "No models loaded yet. Replicas appear here when they are scheduled to this node.",
@@ -372,8 +375,6 @@
     "state": "State",
     "actions": "Actions",
     "replicaTitle": "Replica {{n}} on this node",
-    "viewLogs": "View logs",
-    "unload": "Unload model…",
     "placementNote": "Where models go is decided by the scheduler and by",
     "placementLink": "placement rules",
     "installedBackends": "Installed backends",
@@ -395,11 +396,13 @@
     "replicaCap": "Replica capacity",
     "replicaCapSub": "Limit how many replicas of one model may run here.",
     "labels": "Labels",
-    "labelsSub": "Labels describe this worker and decide which placement rules may use it."
+    "labelsSub": "Labels describe this worker and decide which placement rules may use it.",
+    "drainingLeaving": "Models still here: {{count}}. Anything left at {{time}} is removed.",
+    "drainingEmpty": "Nothing is left on it. You can stop the worker now."
   },
   "drain": {
     "title": "Drain {{name}}?",
-    "desc": "A draining node takes no new requests. What is running finishes.",
+    "desc": "A draining node takes no new models. The models on it keep serving until they run on another node, then leave. Anything still here at the deadline is removed. An unhealthy or offline node drains at once: its models are removed now.",
     "confirm": "Drain node",
     "pending": "Draining…",
     "undo": "You can resume the node at any time."
@@ -458,7 +461,7 @@
     "unsatisfiable": "Unsatisfiable until {{time}}",
     "unsatisfiableTitle": "The reconciler could not satisfy this rule (capacity exhausted). It retries by {{when}}, or sooner when a node joins or leaves.",
     "edit": "Edit rule",
-    "delete": "Delete rule",
+    "delete": "Delete rule…",
     "saved": "Placement rule saved",
     "saveFailed": "Failed to save rule: {{message}}",
     "removed": "Placement rule removed",
@@ -481,6 +484,19 @@
         "betweenAny": "{{model}} keeps {{min}} to {{max}} replicas on any healthy node.",
         "betweenLabels": "{{model}} keeps {{min}} to {{max}} replicas on nodes with {{labels}}."
       }
+    },
+    "loadFailed": "Could not load the placement rules.",
+    "editNamed": "Edit {{name}}",
+    "deleteNamed": "Delete {{name}}",
+    "filter": {
+      "all": "All",
+      "search": "Search rules by model",
+      "kind": "Filter rules by kind",
+      "attention": "Needs attention ({{n}})",
+      "showing": "Showing {{shown}} of {{total}}",
+      "noneTitle": "No rules match",
+      "none": "No rule matches this search and these filters.",
+      "clear": "Clear filters"
     }
   },
   "matrix": {
@@ -496,6 +512,9 @@
     "more": "Showing {{shown}} of {{total}} nodes."
   },
   "sheet": {
+    "replace": "Replace rule",
+    "editExisting": "Edit that rule",
+    "exists": "{{name}} already has a rule. Saving replaces its labels, replica counts and routing.",
     "newTitle": "New rule",
     "editTitle": "Edit rule",
     "desc": "Choose the model, how many replicas, and where.",
@@ -552,7 +571,11 @@
       "shortfall": "{{count}} more replicas than these nodes can hold under their replica cap.",
       "placement": "would load on demand on one of {{count}} matching nodes: {{nodes}}.",
       "how": "Worked out in this browser from the node list and labels. The scheduler also checks free memory and disk when it loads a model."
-    }
+    },
+    "selectorAria": "Node selector",
+    "selectorKeyAria": "Selector key",
+    "selectorValueAria": "Selector value",
+    "selectorAdd": "Add selector"
   },
   "failover": {
     "lede": "A failover chain serves one model name from an ordered list of targets and moves requests to the next healthy one. When a worker stops answering, the router and the health monitor already reroute around it.",
@@ -588,7 +611,8 @@
     "singleSub": "If its node goes away, it stops until that node returns or a load lands elsewhere.",
     "addRule": "Run 2 replicas",
     "singleMore": "and {{count}} more.",
-    "lostConnection": "Connection:"
+    "lostConnection": "Connection:",
+    "chainsFailed": "Could not load the failover chains."
   },
   "add": {
     "distributed": {
@@ -608,49 +632,22 @@
     "noneTitle": "No node or model selected",
     "noneBefore": "Open the logs of a replica from the",
     "noneLink": "Nodes page",
-    "backNode": "Node",
-    "replica": "replica {{n}}",
-    "merged": "merged · {{count}} replicas",
-    "supporting": "Backend logs from node {{node}}",
-    "scope": "Replica scope",
-    "replicaN": "Replica {{n}}",
-    "allMerged": "All merged",
-    "mergedTitle": "An interleaved timeline of every replica, to compare them side by side"
+    "supporting": "Backend logs from node {{node}}"
   },
   "row": {
     "noHeartbeat": "No heartbeat",
     "idle": "No models loaded",
     "agent": "Agent worker",
-    "cpuNode": "CPU · {{ram}} RAM",
-    "vram": "VRAM {{percent}}%",
-    "ram": "RAM {{percent}}%",
     "selectAll": "Select all on this page",
     "groupNodes_one": "{{count}} node",
     "groupNodes_other": "{{count}} nodes",
     "groupAttention_one": "{{count}} needs attention",
     "groupAttention_other": "{{count}} need attention",
-    "groupSelected": "{{count}} selected"
+    "groupSelected": "{{count}} selected",
+    "modelCount_one": "{{count}} model",
+    "modelCount_other": "{{count}} models"
   },
   "inspector": {
-    "label": "Selected node",
-    "empty": "Choose a node to see its details.",
-    "vram": "VRAM",
-    "ram": "RAM",
-    "cpu": "CPU",
-    "cores_one": "{{count}} core busy",
-    "cores_other": "{{count}} cores busy",
-    "models": "Running models",
-    "noModels": "No models loaded.",
-    "inFlight_one": "{{count}} request",
-    "inFlight_other": "{{count}} requests",
-    "details": "Details",
-    "gpu": "GPU",
-    "version": "Version",
-    "heartbeat": "Last heartbeat",
-    "labels": "Labels",
-    "logs": "Logs",
-    "open": "Open full page",
-    "close": "Close details",
     "peer": "Peer ID"
   },
   "splitServer": {
@@ -693,6 +690,115 @@
       "label": "Placement views",
       "rules": "Rules",
       "failover": "Failover"
+    },
+    "loading": "Loading",
+    "retry": "Try again",
+    "rosterFailed": "Could not read the node list",
+    "rosterFailedWhy": "Where models run now and the placement preview are not shown until the nodes load.",
+    "single": "This is a single install",
+    "singleWhy": "There are no other nodes to place models on, so the placement preview is not shown."
+  },
+  "limits": {
+    "title": "Limits",
+    "sub": "Memory settings of this node. A value set here wins over the worker's environment and the cluster settings (Settings, Models in memory).",
+    "maxActive": "Models kept loaded",
+    "vramBudget": "GPU memory budget",
+    "vramBudgetPlaceholder": "e.g. 80% or 12GB",
+    "threshold": "Memory threshold",
+    "thresholdOff": "Off ({{pct}}% when on)",
+    "swap": "Swap models when memory is full",
+    "memoryEviction": "Unload idle models for new ones",
+    "noLimit": "No limit",
+    "none": "None",
+    "on": "On",
+    "off": "Off",
+    "edit": "Edit",
+    "save": "Save",
+    "cancel": "Cancel",
+    "reset": "Reset all",
+    "saved": "Limits saved on {{name}}",
+    "resetDone": "Overrides cleared on {{name}}",
+    "failed": "Could not change the limits: {{error}}",
+    "loadFailed": "Could not read the limits of this node",
+    "source": {
+      "override": "Set here",
+      "worker": "Worker environment",
+      "cluster": "Cluster",
+      "default": "Default"
     }
+  },
+  "eviction": {
+    "column": "Make room",
+    "title": "Unload idle models to make room",
+    "intro": "Choose what this node does when a new model needs space. Saved as soon as you choose.",
+    "readOnly": "Only an administrator can change this. The value in effect is shown below.",
+    "inEffect": "In effect",
+    "inherit": "Inherit",
+    "allow": "Allow",
+    "never": "Never",
+    "chosen": "(chosen)",
+    "saved": "Saved for {{node}}: {{value}}.",
+    "failed": "Could not save for {{node}}: {{error}}",
+    "value": {
+      "allowedCluster": "Allowed · cluster",
+      "allowedNode": "Allowed · this worker",
+      "neverNode": "Never · this worker",
+      "neverCluster": "Never · cluster"
+    },
+    "why": {
+      "inheritOn": "This node follows the cluster setting, which is on.",
+      "inheritOff": "This node follows the cluster setting, which is off.",
+      "inheritUnknown": "This node follows the cluster setting.",
+      "allowOn": "This node unloads idle models to make room.",
+      "allowOff": "This node unloads idle models to make room, although the cluster setting is off.",
+      "allowUnknown": "This node unloads idle models to make room.",
+      "neverOn": "This node never unloads a model to make room, although the cluster setting is on.",
+      "neverOff": "This node never unloads a model to make room.",
+      "neverUnknown": "This node never unloads a model to make room.",
+      "workerAllow": "The node itself is set to unload idle models to make room.",
+      "workerNever": "The node itself is set never to unload a model to make room."
+    },
+    "what": {
+      "allowed": "When it is full, it unloads a model that is idle to make room for the new one.",
+      "never": "When it is full, a model that does not fit fails to load."
+    },
+    "note": "A model that is in use is never unloaded. An unloaded model loads again on its next request.",
+    "clusterSetting": "Cluster setting:",
+    "on": "On",
+    "off": "Off",
+    "change": "Change in Settings",
+    "help": {
+      "summary": "What do Inherit, Allow and Never mean?",
+      "inherit": "Follow the cluster setting. This is the default, and it changes when the cluster setting changes.",
+      "allow": "Unload idle models here when space is needed, even if the cluster setting is off.",
+      "never": "Never unload a model here to make room for a new one, even if the cluster setting is on. The Models kept loaded settings still apply on this node. Use it for a node that must keep its models loaded."
+    },
+    "lineLead": "Unloading idle models to make room:",
+    "clusterOn": "On for the cluster.",
+    "clusterOff": "Off for the cluster.",
+    "overrides_one": "{{count}} node overrides it.",
+    "overrides_other": "{{count}} nodes override it.",
+    "overridesNone": "No node overrides it.",
+    "settings": {
+      "default": "Default: off",
+      "follow_one": "{{count}} node follows this",
+      "follow_other": "{{count}} nodes follow this",
+      "allow_one": "{{count}} always allows it",
+      "allow_other": "{{count}} always allow it",
+      "never_one": "{{count}} never does",
+      "never_other": "{{count}} never do",
+      "review": "Review per node"
+    }
+  },
+  "localMachine": {
+    "name": "This machine",
+    "chip": "In this process",
+    "rule": "It loads a model only when no worker can serve it.",
+    "workers_one": "{{healthy}} of {{count}} worker healthy",
+    "workers_other": "{{healthy}} of {{count}} workers healthy",
+    "noWorkers": "No worker is connected",
+    "openWorkers": "Open workers",
+    "addWorker": "Add a worker",
+    "host": "Runs inside the LocalAI process. It is not a worker."
   }
 }

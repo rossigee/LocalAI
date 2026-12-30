@@ -1,5 +1,4 @@
 /* eslint-disable no-unused-vars -- components used only inside JSX look unused to this config, which has no eslint-plugin-react */
-import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Button, Callout } from '../ui'
 import Icon from '../Icon'
@@ -64,10 +63,9 @@ export default function UpdateStrip({ headline, breakdown, lastChecked, checking
   )
 }
 
-// One line per source (a dot, the name, what happened) and the automatic
-// settings as read-only facts with a link to Settings. A failed source also
+// One line per source (a dot, the name, what happened). A failed source also
 // gets a callout that says what is missing from the list.
-export function UpdateSources({ sources, auto, onCheck, checking, installsDisabled }) {
+export function UpdateSources({ sources, onCheck, checking, installsDisabled }) {
   const { t } = useTranslation('updates')
   const { t: ta } = useTranslation('addons')
   const when = useWhen()
@@ -94,11 +92,6 @@ export function UpdateSources({ sources, auto, onCheck, checking, installsDisabl
           )
         })}
       </ul>
-      <p className="uc-auto" data-testid="updates-auto">
-        <span>{t('auto.backends')} <strong data-testid="auto-backends">{auto.backends ? t('auto.on') : t('auto.off')}</strong></span>
-        <span>{t('auto.addons')} <strong data-testid="auto-addons">{auto.addons ? t('auto.on') : t('auto.off')}</strong></span>
-        <Link className="uc-auto__link" to="/app/settings">{t('auto.settings')}</Link>
-      </p>
       {installsDisabled && (
         <Callout tone="warn" testId="updates-installs-disabled" title={t('disabled.title')}>
           {t('disabled.body')}

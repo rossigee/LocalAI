@@ -172,7 +172,8 @@ following links and requires a regular file of 1 byte to 256 KiB whose first byt
 are the signature of the declared type (PNG, WebP or JPEG). A missing, empty,
 oversize, linked or mistyped icon fails staging. The receipt records the icon's path,
 SHA-256 digest, size and media type; the host serves the icon only if the bytes still
-match that digest.
+match that digest. A declared `ui.glyph` is checked and recorded the same way, with
+PNG and WebP as the only types.
 
 HTTPS package URLs distribute uncompressed tar archives with a required catalog
 SHA256. HTTP is rejected unless an administrator explicitly sets the source's
@@ -295,12 +296,24 @@ unfinished intent rather than repeating a download or publication. Prepared and
 applied operations finish from their recorded generation without resolving a new
 catalog release. Persistence errors block further commands until reconciliation.
 
-Uninstall clears installed and enabled intent. It retains immutable generations,
-addon identity, data paths, and grant metadata. Mutable data lives under `data/`;
+Uninstall clears installed and enabled intent. It retains the generation
+history, addon identity, data paths, and grant metadata. Mutable data lives under `data/`;
 owner metadata lives under `metadata/`; immutable packages live under `packages/`.
-Reconciliation removes abandoned `stage-*` directories but retains published
-packages, including packages published just before a crash. Operators must inspect
-unreferenced published packages before removing them. No automatic purge runs.
+Reconciliation removes abandoned `stage-*` directories. It then removes the
+published `package-*` directories that nothing needs. The same sweep runs after
+each completed install or upgrade. A failed upgrade publishes its candidate
+before it starts it, so each failed attempt leaves one. The journal keeps the
+receipt of every generation, but only two packages of each add-on stay on disk:
+the current generation and the one before it, which a failed upgrade starts
+again (installed or not). A package is also kept when it is one of those two
+generations in the pending state of an operation, the package of a running
+process, the canceled upgrade that the same operation ID can continue, or when
+an unfinished data recovery upgrade names its digest. A
+package published just before a crash, whose operation recovery marks failed,
+is removed. When a recovery journal or state file cannot be read, or the journal
+names a package outside `packages/`, the sweep removes nothing and logs why.
+Links are never followed. Each removed directory is logged with its add-on ID
+and size, followed by the total freed.
 
 Drain, backup, and migration hooks are interfaces only. The lifecycle library does
 not claim to execute those operations. Later runtime integration must implement
@@ -429,9 +442,18 @@ Every local HTTP request requires the bearer credential and
 `X-LocalAI-Incarnation`. The authenticated `/health` response must exactly match
 the supplied registration, including protocol 1, endpoint, generation, incarnation,
 and manifest capabilities. Capabilities are visible only after readiness and are
-withdrawn on stop, exit, or failed health. Health is checked periodically. A restart
-uses a fresh credential and incarnation, bounded exponential backoff, and the
-configured attempt budget; sustained authenticated health resets that budget.
+withdrawn on stop, on exit, and when the supervisor stops a process that fails its
+health probes. Health is checked every second, and one probe waits up to 5 seconds for
+its answer. Late or missing answers alone do not withdraw an add-on: a busy host can
+delay them. The supervisor stops the process only when the probes fail without a break
+for 30 seconds. A process that exits is restarted without that wait.
+
+A restart uses a fresh credential and incarnation. The first restarts follow a bounded
+exponential backoff, up to the configured number of attempts. After those, the
+supervisor tries again every 3 minutes until the add-on runs, is turned off or is
+removed. Sustained authenticated health resets the count. The owner log has a line for
+each stop by the supervisor (with the last probe error and how long the probes failed)
+and for each restart (with the reason).
 
 The protocol uses POST with JSON on `/read`, `/preview`, `/apply`, `/receipt`, and
 `/output`, and on `/act`, `/connector`, `/client` and `/client/stream` for the add-ons that
@@ -464,8 +486,8 @@ rejects calls after withdrawal. No stale mutation is transparently replayed on a
 replacement; callers must use the existing operation/receipt recovery protocol.
 
 Default shutdown is 10 seconds;
-readiness is 30 seconds, restart delays range from 250 milliseconds to 30 seconds,
-and the restart budget is five attempts. Runtime startup failure leaves durable
+readiness is 30 seconds, and the delays of the first five restarts range from
+250 milliseconds to 30 seconds. Runtime startup failure leaves durable
 enabled intent intact for explicit reconciliation; it does not claim healthy service.
 
 Shutdown withdraws admission and starts cleanup for **all** managed addons before

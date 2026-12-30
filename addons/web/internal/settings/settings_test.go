@@ -27,7 +27,7 @@ var _ = Describe("Store", func() {
 	var dir string
 	BeforeEach(func() { dir = GinkgoT().TempDir() })
 
-	It("starts with every provider but Keenable in order and only the keyless ones ready", func() {
+	It("keeps opt-in providers out of the default order", func() {
 		s, err := settings.Open(dir)
 		Expect(err).NotTo(HaveOccurred())
 		v := s.View()
@@ -47,6 +47,72 @@ var _ = Describe("Store", func() {
 		got, _ := s.Get()
 		Expect(got.Keys).To(BeEmpty())
 		Expect(got.Order).To(Equal([]string{"keenable", "duckduckgo"}))
+	})
+
+	It("skips Sofya until its key is set, and takes and clears the key", func() {
+		const sofyaKey = "sofya_live_test"
+		s, _ := settings.Open(dir)
+		Expect(s.Apply(settings.Change{Order: []string{"sofya", "duckduckgo"}})).To(Succeed())
+		Expect(s.View().Providers[4]).To(Equal(settings.ProviderView{Name: "sofya", Keyed: true, Missing: "no key"}))
+		Expect(s.Apply(settings.Change{Keys: map[string]string{"sofya": sofyaKey}})).To(Succeed())
+		Expect(s.View().Providers[4]).To(Equal(settings.ProviderView{Name: "sofya", Keyed: true, KeySet: true, Ready: true}))
+		raw, _ := json.Marshal(s.View())
+		Expect(string(raw)).NotTo(ContainSubstring(sofyaKey))
+
+		again, err := settings.Open(dir)
+		Expect(err).NotTo(HaveOccurred())
+		got, _ := again.Get()
+		Expect(got.Keys["sofya"]).To(Equal(sofyaKey))
+		Expect(got.Order).To(Equal([]string{"sofya", "duckduckgo"}))
+
+		Expect(s.Apply(settings.Change{Clear: []string{"sofya"}})).To(Succeed())
+		got, _ = s.Get()
+		Expect(got.Keys).To(BeEmpty())
+		Expect(s.View().Providers[4].Ready).To(BeFalse())
+	})
+
+	It("skips SearchApi until its key is set, and takes and clears the key", func() {
+		const searchAPIKey = "searchapi_live_test"
+		s, _ := settings.Open(dir)
+		Expect(s.Apply(settings.Change{Order: []string{"searchapi", "duckduckgo"}})).To(Succeed())
+		Expect(s.View().Providers[6]).To(Equal(settings.ProviderView{Name: "searchapi", Keyed: true, Missing: "no key"}))
+		Expect(s.Apply(settings.Change{Keys: map[string]string{"searchapi": searchAPIKey}})).To(Succeed())
+		Expect(s.View().Providers[6]).To(Equal(settings.ProviderView{Name: "searchapi", Keyed: true, KeySet: true, Ready: true}))
+		raw, _ := json.Marshal(s.View())
+		Expect(string(raw)).NotTo(ContainSubstring(searchAPIKey))
+
+		again, err := settings.Open(dir)
+		Expect(err).NotTo(HaveOccurred())
+		got, _ := again.Get()
+		Expect(got.Keys["searchapi"]).To(Equal(searchAPIKey))
+		Expect(got.Order).To(Equal([]string{"searchapi", "duckduckgo"}))
+
+		Expect(s.Apply(settings.Change{Clear: []string{"searchapi"}})).To(Succeed())
+		got, _ = s.Get()
+		Expect(got.Keys).To(BeEmpty())
+		Expect(s.View().Providers[6].Ready).To(BeFalse())
+	})
+
+	It("skips Exa until its key is set, and takes and clears the key", func() {
+		const exaKey = "exa-test-key-0123"
+		s, _ := settings.Open(dir)
+		Expect(s.Apply(settings.Change{Order: []string{"exa", "duckduckgo"}})).To(Succeed())
+		Expect(s.View().Providers[7]).To(Equal(settings.ProviderView{Name: "exa", Keyed: true, Missing: "no key"}))
+		Expect(s.Apply(settings.Change{Keys: map[string]string{"exa": exaKey}})).To(Succeed())
+		Expect(s.View().Providers[7]).To(Equal(settings.ProviderView{Name: "exa", Keyed: true, KeySet: true, Ready: true}))
+		raw, _ := json.Marshal(s.View())
+		Expect(string(raw)).NotTo(ContainSubstring(exaKey))
+
+		again, err := settings.Open(dir)
+		Expect(err).NotTo(HaveOccurred())
+		got, _ := again.Get()
+		Expect(got.Keys["exa"]).To(Equal(exaKey))
+		Expect(got.Order).To(Equal([]string{"exa", "duckduckgo"}))
+
+		Expect(s.Apply(settings.Change{Clear: []string{"exa"}})).To(Succeed())
+		got, _ = s.Get()
+		Expect(got.Keys).To(BeEmpty())
+		Expect(s.View().Providers[7].Ready).To(BeFalse())
 	})
 
 	It("saves a key in a private file and never shows it", func() {
@@ -84,7 +150,26 @@ var _ = Describe("Store", func() {
 		Expect(s.Apply(settings.Change{GoogleEngine: ptr("abc:123"), SearXNGURL: ptr("https://searx.example.org")})).To(Succeed())
 		v := s.View()
 		Expect(v.Providers[2].Ready).To(BeTrue())
-		Expect(v.Providers[4].Ready).To(BeTrue())
+		Expect(v.Providers).To(ContainElement(settings.ProviderView{Name: "searxng", Ready: true}))
+	})
+
+	It("persists the SerpApi engine without exposing its key, and resets it when cleared", func() {
+		s, err := settings.Open(dir)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s.Apply(settings.Change{Order: []string{"serpapi"}, Keys: map[string]string{"serpapi": key}, SerpAPIEngine: ptr(" search_index ")})).To(Succeed())
+		got, err := settings.Open(dir)
+		Expect(err).NotTo(HaveOccurred())
+		view := got.View()
+		Expect(view.SerpAPIEngine).To(Equal("search_index"))
+		Expect(view.Providers).To(ContainElement(settings.ProviderView{Name: "serpapi", Keyed: true, KeySet: true, Ready: true}))
+		raw, err := json.Marshal(view)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(raw)).NotTo(ContainSubstring(key))
+
+		Expect(got.Apply(settings.Change{SerpAPIEngine: ptr("")})).To(Succeed())
+		Expect(got.View().SerpAPIEngine).To(BeEmpty())
+		Expect(got.Apply(settings.Change{Clear: []string{"serpapi"}})).To(Succeed())
+		Expect(got.View().Providers).To(ContainElement(settings.ProviderView{Name: "serpapi", Keyed: true, Missing: "no key"}))
 	})
 
 	It("counts the revisions", func() {
@@ -112,6 +197,7 @@ var _ = Describe("Store", func() {
 		Entry("a malformed key", settings.Change{Keys: map[string]string{"brave": "bad key with spaces"}}),
 		Entry("clearing a keyless provider", settings.Change{Clear: []string{"searxng"}}),
 		Entry("a malformed engine ID", settings.Change{GoogleEngine: ptr("a b")}),
+		Entry("a malformed SerpApi engine name", settings.Change{SerpAPIEngine: ptr("google&source=override")}),
 		Entry("a SearXNG address that is not http(s)", settings.Change{SearXNGURL: ptr("file:///etc")}),
 		Entry("a SearXNG address with credentials", settings.Change{SearXNGURL: ptr("https://u:p@searx.example.org")}),
 	)

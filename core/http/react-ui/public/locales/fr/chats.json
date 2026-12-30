@@ -10,9 +10,7 @@
     "folder": "Dossier à surveiller",
     "saveEdit": "Enregistrer",
     "cancelEdit": "Annuler",
-    "create": "Créer le déclencheur",
     "edit": "Modifier",
-    "dismiss": "Refuser",
     "receipt": {
       "scheduled": "Planifié :",
       "watching": "Surveille :",
@@ -67,8 +65,17 @@
       "stop": "Désactivez-le ou supprimez-le dans Déclencheurs",
       "actsLabel": "Permissions",
       "limitLabel": "Durée maximale",
-      "limitClamped": "{{limit}}, ramené à {{ceiling}} par l'administrateur"
-    }
+      "limitClamped": "{{limit}}, ramené à {{ceiling}} par l'administrateur",
+      "doesLabel": "Fait",
+      "tellsYouLabel": "Vous prévient",
+      "doesWatch": "Garde des rappels pour {{source}}, {{offset}} par défaut.",
+      "tellsWatch": "Seulement quand c'est utile : un changement fait par quelqu'un d'autre, une synthèse prévue ou un conflit.",
+      "tellsEvery": "Après chaque exécution.",
+      "tellsOnChange": "Quand la réponse diffère de l'exécution précédente.",
+      "tellsOnProblem": "Seulement quand une exécution échoue."
+    },
+    "approve": "Approuver",
+    "notNow": "Pas maintenant"
   },
   "mcpPage": {
     "title": "Connecteurs MCP",
@@ -192,6 +199,8 @@
       "basics": "Connexion",
       "name": "Nom",
       "nameHelp": "Affiché dans le menu Outils d'un chat.",
+      "agentsOnly": "Réservé aux agents",
+      "agentsOnlyHelp": "Non proposé dans les chats sans agent. Un agent enregistré qui le nomme l'utilise toujours.",
       "url": "Adresse",
       "urlHelp": "Les serveurs d'un réseau privé sont refusés, sauf si un administrateur les autorise.",
       "command": "Commande",
@@ -199,6 +208,9 @@
       "args": "Arguments",
       "argsHelp": "Un argument par ligne.",
       "signIn": "Connexion",
+      "oauthScopes": "Autorisations OAuth",
+      "oauthHint": "Laissez les deux champs vides pour la configuration automatique. La connexion enregistre le serveur et ouvre la page de connexion du fournisseur.",
+      "oauthReplace": "Enregistrer avec OAuth remplace le jeton et les en-têtes enregistrés.",
       "signInHelp": "Seulement si le serveur demande une clé.",
       "envIntro": "Les variables que reçoit la commande, par exemple une clé d'API.",
       "token": "Jeton bearer",
@@ -275,6 +287,13 @@
       "done": "{{count}} importés. Ils sont désactivés : testez-les et activez-les ci-dessous.",
       "failed": "{{name}} n'a pas été importé : {{error}}",
       "left": "Les serveurs non importés restent dans ce navigateur."
+    },
+    "plugin": {
+      "tag": "Plugin : {{name}}",
+      "switch": "{{name}} s'active et se désactive avec le plugin {{plugin}}",
+      "title": "Géré par le plugin {{name}}",
+      "body": "Le plugin a créé ce connecteur et le supprime quand vous désactivez le plugin. Vous ne pouvez pas le modifier ici.",
+      "manage": "Ouvrir le plugin"
     }
   },
   "connectorsPage": {
@@ -382,7 +401,25 @@
     "noAddonAccounts": "Aucun module de comptes n’est installé.",
     "noAddonAccountsHint": "Un module de comptes relie un service à vos chats et à vos agents. Installez-en un depuis la galerie de modules pour ajouter une connexion.",
     "noAddonMessaging": "Aucun module de messagerie n’est installé.",
-    "noAddonMessagingHint": "Un module de messagerie transporte les messages d’une plateforme de discussion. Installez-en un depuis la galerie de modules pour ajouter une liaison."
+    "noAddonMessagingHint": "Un module de messagerie transporte les messages d’une plateforme de discussion. Installez-en un depuis la galerie de modules pour ajouter une liaison.",
+    "empty": "Pas encore de connecteurs.",
+    "agentOf": "Agent : {{name}}",
+    "accepts": "Accepte : {{who}}",
+    "modes": {
+      "anyone": "tout le monde",
+      "nobody": "personne encore",
+      "listed_one": "1 expéditeur listé",
+      "listed_other": "{{count}} expéditeurs listés"
+    },
+    "on": "Activé",
+    "onFor": "{{name}} sur",
+    "intro": "Un connecteur relie une plateforme de messagerie à vos discussions, afin que les gens puissent parler à l'un de vos agents depuis celle-ci. Chaque plateforme provient d'un module de connecteur.",
+    "manage": "Ajouter ou modifier les liaisons",
+    "noAddon": "Aucun module de connecteur n'est installé.",
+    "noAddonHint": "Un module de connecteur transporte les messages d'une plateforme telle que Telegram. Installez-en un depuis la galerie de modules pour ajouter une liaison.",
+    "gallery": "Ouvrir la galerie de modules",
+    "inactive": "Non actif : {{reason}}.",
+    "bindingsOf": "Liaisons de {{name}}"
   },
   "tools": {
     "commands": {
@@ -418,7 +455,7 @@
     },
     "consent": {
       "title": "Exécuter cette commande sur cette machine ?",
-      "body": "Les commandes s'exécutent sur cette machine sans isolation. Elles peuvent lire les fichiers que LocalAI peut lire et joindre Internet et votre réseau.",
+      "body": "Les commandes s'exécutent sur cette machine sans isolation. Elles peuvent lire les fichiers que {{appName}} peut lire et joindre Internet et votre réseau.",
       "once": "Exécuter une fois",
       "always": "Toujours sur cette instance",
       "deny": "Ne pas exécuter",
@@ -448,11 +485,13 @@
       "changes": "Modifications suggérées",
       "memory": "Mémoire",
       "history": "Anciens chats",
-      "localai_client": "Client LocalAI",
-      "localai_admin": "Administration LocalAI"
+      "localai_client": "Client {{appName}}",
+      "localai_admin": "Administration {{appName}}"
     },
     "builtinBy": "{{tools}} · intégrés",
     "onDemand": "Chargé à la demande",
+    "bySender": "Dépend de qui écrit",
+    "bySenderHelp": "Cette conversation est dans une application de messagerie. Les outils MCP et {{appName}} (images, vidéo, parole, voix enregistrées) fonctionnent pour ce que vous tapez ici. Pour les autres, ils dépendent de ce que chaque personne a le droit de faire.",
     "builtinByAddon": "{{tools}} · fournis par {{provider}}",
     "servedBy": "Fourni par l'extension {{provider}}",
     "servedByTool": "{{tool}}: {{provider}}",
@@ -605,7 +644,13 @@
       }
     },
     "fromProject": "Du projet",
-    "fromProjectTitle": "Le projet associe cet outil, il est donc toujours actif ici. Pour le désactiver, dissociez-le dans le projet."
+    "fromProjectTitle": "Le projet associe cet outil, il est donc toujours actif ici. Pour le désactiver, dissociez-le dans le projet.",
+    "summary": "Outils ({{on}} sur {{total}} activés)",
+    "addons": "Modules complémentaires",
+    "servers": "Serveurs MCP du modèle",
+    "connectors": "Vos connecteurs",
+    "manage": "Gérer les connecteurs",
+    "tools": "{{count}} outils"
   },
   "vision": {
     "describedBy": "Ce modèle ne peut pas regarder les images. Choisissez un autre modèle, sinon l'image sera décrite par {{model}}.",
@@ -631,6 +676,8 @@
     "rules": "Règles de ce chat",
     "cards": "Demandes de ce chat",
     "ruleAllow": "Autorisé pour ce chat",
+    "removeSandboxLabel": "Lever le blocage de {{host}} pour les commandes isolées",
+    "ruleSandboxDeny": "Bloqué pour les commandes isolées dans ce chat",
     "ruleDeny": "Refusé pour ce chat",
     "aboveLimit": "au-dessus de la limite, ne s’applique pas",
     "remove": "Retirer",
@@ -667,9 +714,10 @@
       "rowOff": "Désactivé : l’administrateur n’a pas autorisé l’accès au réseau.",
       "runner": "l’extension qui exécute les commandes"
     },
-    "allowedHostsOff": "Ils s’appliquent quand le réseau est activé.",
+    "allowedHostsOff": "Ils sont autorisés sans demander, sauf si vous désactivez le réseau pour ce chat.",
     "allowedHostsNote": "Domaines ajoutés par votre administrateur : {{count}}.",
     "customDomains": "Personnalisé atteint les registres de paquets et ces domaines, définis par votre administrateur :",
+    "denyDestination": "Bloquer {{host}} dans ce chat",
     "customEmpty": "Personnalisé atteint seulement les registres de paquets. Votre administrateur n’a pas ajouté d’autres domaines.",
     "customLabel": "Domaines personnalisés",
     "customEdit": "Modifier les domaines",
@@ -726,7 +774,8 @@
     "source": {
       "trigger": "Déclencheur",
       "connector": "Connecteur",
-      "system": "LocalAI"
+      "system": "LocalAI",
+      "addon": "Extension : {{name}}"
     },
     "itemUnread": "{{title}}, non lue",
     "arrived": "Nouvelle notification : {{title}}",
@@ -772,22 +821,26 @@
         "kind": {
           "model": "Modèle",
           "backend": "Backend",
-          "addon": "Module"
+          "addon": "Module",
+          "plugin": "Plugin"
         },
         "done": {
           "install": "{{kind}} {{name}} installé",
           "delete": "{{kind}} {{name}} supprimé",
-          "upgrade": "{{kind}} {{name}} mis à jour"
+          "upgrade": "{{kind}} {{name}} mis à jour",
+          "rollback": "{{kind}} {{name}} : revenu à la version précédente"
         },
         "failed": {
           "install": "{{kind}} {{name}}: échec de l'installation",
           "delete": "{{kind}} {{name}}: échec de la suppression",
-          "upgrade": "{{kind}} {{name}}: échec de la mise à jour"
+          "upgrade": "{{kind}} {{name}}: échec de la mise à jour",
+          "rollback": "{{kind}} {{name}}: échec du retour en arrière"
         },
         "cancelled": {
           "install": "{{kind}} {{name}}: installation annulée",
           "delete": "{{kind}} {{name}}: suppression annulée",
-          "upgrade": "{{kind}} {{name}}: mise à jour annulée"
+          "upgrade": "{{kind}} {{name}}: mise à jour annulée",
+          "rollback": "{{kind}} {{name}}: retour en arrière annulé"
         },
         "needsReview": {
           "install": "Le module {{name}} doit être vérifié pour être installé"
@@ -813,7 +866,68 @@
           "title": "Modèle {{name}} : ancienne version supprimée",
           "body_one": "{{count}} ancien fichier supprimé.",
           "body_other": "{{count}} anciens fichiers supprimés."
+        },
+        "evicted": {
+          "title": "{{names}} déchargé sur {{node}} pour charger {{model}}"
         }
+      },
+      "run": {
+        "title_one": "Mise à jour de {{count}} élément",
+        "title_other": "Mise à jour de {{count}} éléments",
+        "titleAuto_one": "Mise à jour automatique : {{count}} élément",
+        "titleAuto_other": "Mise à jour automatique : {{count}} éléments",
+        "updated_one": "{{count}} mis à jour",
+        "updated_other": "{{count}} mis à jour",
+        "running_one": "{{count}} en cours",
+        "running_other": "{{count}} en cours",
+        "waiting_one": "{{count}} en attente",
+        "waiting_other": "{{count}} en attente",
+        "done": "{{done}} sur {{total}} terminées",
+        "end": {
+          "attention_one": "{{updated}} mis à jour, {{count}} demande votre attention",
+          "attention_other": "{{updated}} mis à jour, {{count}} demandent votre attention",
+          "done_one": "{{count}} mis à jour",
+          "done_other": "{{count}} mis à jour",
+          "auto": "Automatique : {{text}}",
+          "first": "{{name}} reste en {{version}}.",
+          "firstWhy": "{{name}} reste en {{version}} : {{reason}}.",
+          "cancelled_one": "Série annulée : {{count}} mis à jour",
+          "cancelled_other": "Série annulée : {{count}} mis à jour",
+          "cancelledAttention_one": "Série annulée : {{updated}} mis à jour, {{count}} demande votre attention",
+          "cancelledAttention_other": "Série annulée : {{updated}} mis à jour, {{count}} demandent votre attention",
+          "firstStart": "{{name}} reste en {{version}} : la nouvelle version n’a pas démarré : {{reason}}."
+        }
+      },
+      "watch": {
+        "set": "Rappel de « {{title}} » mis : {{when}}.",
+        "changed": "Rappel de « {{title}} » changé : {{when}}.",
+        "cancelled": "Rappel de « {{title}} » annulé.",
+        "snoozed": "Rappel de « {{title}} » reporté à {{when}}.",
+        "snoozeUndone": "Report du rappel de « {{title}} » retiré.",
+        "skipped": "Rappel de « {{title}} » sauté.",
+        "skipUndone": "Saut du rappel de « {{title}} » retiré.",
+        "taskChanged": "Tâche du rappel de « {{title}} » changée.",
+        "restored": "Rappel de « {{title}} » rétabli : {{when}}.",
+        "next": "Rappel du prochain « {{title}} » mis : {{when}}.",
+        "moved": "Rappel de « {{title}} » déplacé à {{when}}.",
+        "movedStarted": "« {{title}} » a été déplacé et a déjà commencé, donc pas de rappel.",
+        "removed": "Rappel de « {{title}} » annulé : il a été supprimé.",
+        "woken": "« {{title}} » a changé. Je vérifie son rappel.",
+        "movedBy": "« {{title}} » a été déplacé. Je vous le rappelle à {{when}}.",
+        "movedByStarted": "« {{title}} » a été déplacé et a déjà commencé.",
+        "removedBy": "« {{title}} » a été supprimé, donc j'ai annulé son rappel.",
+        "wokenBy": "« {{title}} » a changé. Je vérifie si son rappel convient encore.",
+        "missed": "Manqué : {{title}}. Le serveur était arrêté à l'heure du rappel.",
+        "onHold": "Le rappel de « {{title}} » attend tant que cette veille est en pause.",
+        "dropped": "Le rappel de « {{title}} » a été supprimé avec sa veille.",
+        "lastKnown": "Rappel du prochain « {{title}} » mis : {{when}}. C'est la dernière date connue ; une modification de l'élément met les suivantes.",
+        "seriesEnded": "Aucune date suivante de « {{title}} » n'est connue, il n'a donc pas de rappel. Une modification de l'élément met le prochain."
+      },
+      "approval": {
+        "title": "{{workflow}} vous attend",
+        "step": "{{step}} : approuvez-la ou refusez-la avant qu’elle s’exécute.",
+        "agentCall": "{{step}} : l’agent veut faire un appel qui envoie ou supprime.",
+        "message": "{{step}} : {{message}}"
       }
     },
     "tabs": {
@@ -824,7 +938,7 @@
     "ops": {
       "needsAttention": "À traiter",
       "inProgress": "En cours",
-      "seeAll": "Voir toute l'activité",
+      "seeAll": "Voir toutes les modifications",
       "waiting": "En attente",
       "node": "Nœud {{current}} sur {{total}}",
       "emptyTitle": "Rien en cours",
@@ -833,7 +947,8 @@
         "installing": "Installation de {{name}}",
         "upgrading": "Mise à jour de {{name}}",
         "removing": "Suppression de {{name}}",
-        "staging": "Transfert de {{name}}"
+        "staging": "Transfert de {{name}}",
+        "rollingBack": "Retour en arrière de {{name}}"
       },
       "failedTitle": {
         "installing": "Impossible d'installer {{name}}",
@@ -846,11 +961,40 @@
         "installed": "{{name}} installé",
         "upgraded": "{{name}} mis à jour",
         "removed": "{{name}} supprimé",
-        "staged": "{{name}} transféré"
+        "staged": "{{name}} transféré",
+        "rolledBack": "{{name}} revenu à la version précédente"
       }
     },
     "chatsOff": "Les chats sont désactivés",
-    "emptyBodyNoChats": "Les mises à jour et les opérations terminées apparaissent ici."
+    "emptyBodyNoChats": "Les mises à jour et les opérations terminées apparaissent ici.",
+    "runProgress": "Progression : {{title}}",
+    "runStarted": "Lancée {{when}}",
+    "viewProgress": "Voir la progression",
+    "seeRun": "Voir la série",
+    "openUpdates": "Ouvrir Modifications",
+    "updatesPending_one": "{{count}} mise à jour disponible",
+    "updatesPending_other": "{{count}} mises à jour disponibles",
+    "updatesNone": "Tout est à jour",
+    "approvals": {
+      "title": "En attente de votre réponse",
+      "stepTitle": "{{workflow}} : {{step}}",
+      "callTitle": "{{workflow}} veut utiliser {{tool}}",
+      "ofOwner": "Partagé par {{name}}",
+      "until": "Se ferme {{when}}",
+      "readOnly": "Vous voyez cette demande, mais seules les personnes qui peuvent modifier le projet peuvent y répondre.",
+      "approve": "Approuver",
+      "approveEdited": "Approuver avec les modifications",
+      "reject": "Refuser",
+      "edit": "Modifier d'abord",
+      "badJson": "{{field}} n'est pas écrit correctement. Vérifiez les crochets et les guillemets.",
+      "offTitle": "Les approbations sont désactivées sur ce serveur.",
+      "offBody": "Un administrateur les a désactivées : les automatisations envoient et suppriment sans demander à personne.",
+      "receipt": {
+        "approved": "Approuvé. L'automatisation continue.",
+        "rejected": "Refusé. L'étape ne s'exécute pas.",
+        "closed": "Quelqu'un a déjà répondu, ou la demande est fermée."
+      }
+    }
   },
   "change": {
     "loading": "Lecture de la modification du déclencheur...",
@@ -922,7 +1066,6 @@
     }
   },
   "loops": {
-    "region": "Boucles de ce chat",
     "unit": {
       "seconds_one": "{{count}} seconde",
       "seconds_other": "{{count}} secondes",
@@ -946,7 +1089,6 @@
       "cancel": "Annuler"
     },
     "chip": {
-      "name": "Boucle",
       "every": "toutes les {{every}}",
       "selfPaced": "au rythme du modèle",
       "run_one": "exécution {{count}}",
@@ -987,12 +1129,8 @@
       "stopped_other": "{{count}} boucles arrêtées."
     },
     "wait": {
-      "name": "En attente de",
       "kind": "Attente",
-      "pending": "Attend votre accord",
       "paused": "Attente en pause",
-      "stop": "Arrêter l'attente",
-      "details": "Détails de l'attente",
       "watching": "Surveille {{source}}",
       "until": "Jusqu'à ce que {{condition}}",
       "notChecked": "Pas encore vérifié",
@@ -1003,7 +1141,9 @@
       "outcome": {
         "unchanged": "aucun changement",
         "changed": "changé",
-        "error": "échec"
+        "error": "échec",
+        "baseline": "référence enregistrée",
+        "not_yet": "pas encore"
       },
       "ago": "il y a {{span}}",
       "justNow": "à l'instant",
@@ -1027,12 +1167,14 @@
         "failing_other": "Arrêtée : la source a échoué {{count}} fois de suite",
         "timedOut": "Délai dépassé, la condition n'a pas été remplie",
         "stopped": "Attente arrêtée",
-        "jobGone": "Arrêtée : le job a disparu avec son nœud"
+        "jobGone": "Arrêtée : le job a disparu avec son nœud",
+        "notMet": "Terminée : la condition n'a pas été remplie"
       },
       "waking": {
         "met": "La condition est remplie. Le modèle est sollicité pour la suite.",
         "failing": "La source a échoué. Le modèle est sollicité pour la suite.",
-        "timedOut": "Délai dépassé, la condition n'a pas été remplie. Le modèle est sollicité pour la suite."
+        "timedOut": "Délai dépassé, la condition n'a pas été remplie. Le modèle est sollicité pour la suite.",
+        "notMet": "La condition n'a pas été remplie. Demande au modèle quoi faire."
       },
       "phase": {
         "waiting": "en attente",
@@ -1045,25 +1187,13 @@
         "condition_met": "condition remplie",
         "source_failing": "source en échec",
         "timed_out": "délai dépassé",
-        "stopped": "arrêtée"
+        "stopped": "arrêtée",
+        "condition_not_met": "condition non remplie"
       },
-      "group": {
-        "collapse": "Masquer les attentes",
-        "deadline": "Prochaine échéance {{time}} ({{when}})",
-        "expand": "Afficher les attentes",
-        "lastCheck": "Dernière vérification {{ago}}",
-        "paused_one": "{{count}} en pause",
-        "paused_other": "{{count}} en pause",
-        "stopAll": "Tout arrêter",
-        "title_one": "{{count}} attente",
-        "title_other": "{{count}} attentes"
-      }
+      "progress": "{{matched}} sur {{total}} terminés"
     },
     "job": {
       "stop": "Arrêter",
-      "details": "Détails du job",
-      "done_one": "{{count}} job terminé",
-      "done_other": "{{count}} jobs terminés",
       "runTime": "en cours depuis {{span}}",
       "ranFor": "a duré {{span}}",
       "lastOutput": "dernière sortie il y a {{ago}}",
@@ -1098,6 +1228,45 @@
         "shutdown": "Terminé : le serveur s'est arrêté",
         "start_failed": "Impossible à démarrer"
       }
+    },
+    "tray": {
+      "region": "Activité de ce chat",
+      "active": "En cours",
+      "done": "Terminé",
+      "count_one": "{{count}} tâche",
+      "count_other": "{{count}} tâches",
+      "attention_one": "{{count}} à regarder",
+      "attention_other": "{{count}} à regarder",
+      "next": "prochaine vérification {{when}}",
+      "soon": "la prochaine {{when}}",
+      "earlier_one": "{{count}} vérification précédente",
+      "earlier_other": "{{count}} vérifications précédentes",
+      "finished_one": "{{count}} terminée",
+      "finished_other": "{{count}} terminées",
+      "stopWaits": "Arrêter toutes les attentes",
+      "clear": "Tout effacer",
+      "data": "Données complètes",
+      "waitedFor": "En attente de : {{reason}}",
+      "again": "de nouveau en attente depuis {{time}}",
+      "name": {
+        "tool": "En attente d'un changement",
+        "url": "Surveille une page web",
+        "script": "En attente d'une commande",
+        "job": "En attente d'un job en arrière-plan",
+        "agent": "En attente d'un sous-agent"
+      },
+      "until": {
+        "change": "Jusqu'à ce que la sortie change",
+        "match": "Jusqu'à ce que la sortie corresponde à {{pattern}}",
+        "equals": "Jusqu'à ce que {{field}} soit {{value}}",
+        "exitZero": "Jusqu'à ce que la commande réussisse",
+        "jobExit": "Jusqu'à la fin du job",
+        "jobStall": "Jusqu'à ce que le job n'écrive rien pendant {{span}}",
+        "agentExit": "Jusqu'à ce que le sous-agent termine",
+        "agentStall": "Jusqu'à ce que le sous-agent n'avance plus pendant {{span}}",
+        "all": "Jusqu'à ce que tous les éléments aient {{field}} : {{value}}",
+        "allSelected": "Jusqu'à ce que tous les éléments sélectionnés aient {{field}} : {{value}}"
+      }
     }
   },
   "changes": {
@@ -1111,7 +1280,9 @@
       "page": "Page",
       "dashboard": "Tableau de bord",
       "knowledge": "Connaissance",
-      "voice_profile": "Profil vocal"
+      "voice_profile": "Profil vocal",
+      "plugin": "Plugin",
+      "delivery": "Destination"
     },
     "scope": {
       "user": "Toutes vos conversations",
@@ -1168,10 +1339,12 @@
     },
     "why": {
       "expired": "Elle a attendu plus d'un jour. Rien n'a été enregistré.",
-      "stale": "Le fichier a changé après la proposition : rien n'a été enregistré."
+      "stale": "Le fichier a changé après la proposition : rien n'a été enregistré.",
+      "staleDelivery": "Les destinations ont changé depuis cette proposition, rien n’a donc été enregistré."
     },
     "askAgain": "Redemander",
     "askAgainText": "Merci de proposer à nouveau cette modification, le fichier a changé entre-temps : {{summary}} ({{target}})",
+    "askAgainDeliveryText": "Propose à nouveau ce changement : {{summary}}",
     "announce": {
       "applied": "Modification appliquée.",
       "dismissed": "Modification refusée.",
@@ -1214,6 +1387,56 @@
       "thisProject": "ce projet",
       "why": "Partagez de nouveau le projet avec le droit de modifier, puis redemandez la note si vous la voulez encore.",
       "nameHint": "Nom du projet tiré de son dossier"
+    },
+    "plugin": {
+      "label": "L'action sur le plugin",
+      "help": "L'assistant l'a demandé. L'action s'exécute en votre nom quand vous confirmez. Vérifiez que vous la voulez : l'assistant lit du texte de marketplaces de plugins, que tout le monde peut publier.",
+      "action": "Action",
+      "plugin": "Plugin",
+      "scope": "Pour",
+      "install": "Installation",
+      "source": "Source",
+      "ref": "Branche ou tag",
+      "marketplace": "ID du marketplace"
+    },
+    "delivery": {
+      "help": "Rien ne change tant que vous n'avez pas confirmé.",
+      "title": {
+        "add": "Envoyer les messages de {{addon}} à {{place}} ?",
+        "remove": "Ne plus envoyer les messages de {{addon}} à {{place}} ?",
+        "answer": "Changer qui peut répondre à {{addon}} dans {{place}} : de {{old}} à {{new}} ?"
+      },
+      "addon": "Module",
+      "place": "Destination",
+      "before": "Actuellement",
+      "after": "Ensuite",
+      "answer": "Qui peut répondre",
+      "none": "Aucune destination",
+      "another": "En choisir une autre",
+      "cancel": "Annuler",
+      "answers": {
+        "me": "Vous seulement",
+        "verified": "Personnes vérifiées",
+        "everyone": "Tout le monde dans la conversation"
+      },
+      "type": {
+        "own": "Votre conversation",
+        "direct": "Une conversation directe",
+        "chat": "Un canal",
+        "inbox": "Notifications LocalAI"
+      },
+      "who": {
+        "me": "vous seulement",
+        "verified": "les personnes vérifiées",
+        "everyone": "tout le monde dans la conversation"
+      },
+      "warn": {
+        "readers": "Tout le monde dans cette conversation peut les lire, y compris des personnes que vous n'avez pas vérifiées.",
+        "any": "{{addon}} peut y envoyer n'importe lequel de ses messages.",
+        "everyone": "Avec « Tout le monde », tout membre pourra approuver un travail en votre nom.",
+        "still": "Les réglages propres à {{addon}} peuvent encore envoyer là ou ailleurs.",
+        "stillDefault": "{{bots}} est une connexion par défaut de {{addon}} et reçoit toujours ses messages. Ses réglages propres peuvent encore envoyer là ou ailleurs."
+      }
     }
   },
   "proposalsPage": {
@@ -1230,6 +1453,8 @@
     "emptyTitle": "Pas encore de notes",
     "emptyBody": "Quand vous demandez à un assistant de retenir quelque chose et que vous confirmez, les notes apparaissent ici.",
     "loadError": "Impossible de charger vos notes.",
+    "readError": "Impossible de lire ce fichier.",
+    "tooLarge": "Ce fichier est trop volumineux pour être modifié ici. Seul son début est affiché.",
     "use": "{{size}} sur {{max}} · {{lines}} sur {{maxLines}} lignes",
     "useBytes": "{{size}} sur {{max}}",
     "useLabel": "Taille de l'index par rapport à sa limite",
@@ -1508,7 +1733,33 @@
   },
   "subAgents": {
     "waiting": "En attente de : {{what}}",
-    "looping": "En boucle"
+    "looping": "En boucle",
+    "waitingForYou": "En attente de vous",
+    "question": "Question #{{code}}",
+    "change": "Modification à approuver #{{code}}",
+    "answerLabel": "Votre réponse",
+    "send": "Répondre",
+    "approve": "Approuver",
+    "deny": "Refuser",
+    "summaryOnly": "Ceci est un résumé. Consultez la page des modules pour voir la modification complète.",
+    "connection": "Connexion : {{name}}",
+    "ended": {
+      "stopped": "Arrêté",
+      "failed": "Échec",
+      "expired": "Expiré"
+    },
+    "label": "Sous-agents",
+    "title": "Les sous-agents de cette conversation",
+    "heading": "{{running}} en cours d'exécution, au maximum {{limit}} en arrière-plan",
+    "running": "En cours",
+    "untitled": "Sous-agent",
+    "show": "Afficher",
+    "hide": "Masquer",
+    "stop": "Arrêter",
+    "loading": "Lecture en cours…",
+    "empty": "Rien pour l'instant.",
+    "task": "Tâche",
+    "answer": "Réponse"
   },
   "connectionsTabs": {
     "label": "Sections des connexions",
@@ -1517,13 +1768,78 @@
     "mcp": "Serveurs MCP"
   },
   "triggersPage": {
-    "runLimit": "Durée maximale d'une exécution"
+    "runLimit": "Durée maximale d'une exécution",
+    "presets": {
+      "event": "Quand un événement arrive",
+      "daily": "Tous les jours",
+      "weekdays": "Tous les jours ouvrables",
+      "weekly": "Certains jours de la semaine",
+      "monthly": "Une fois par mois",
+      "hourly": "Toutes les heures",
+      "everyHours": "Toutes les quelques heures",
+      "everyMinutes": "Toutes les quelques minutes",
+      "once": "Une fois",
+      "cron": "Avancé (cron)",
+      "file": "Quand un fichier arrive"
+    },
+    "title": "Déclencheurs",
+    "new": "Nouveau déclencheur",
+    "edit": "Modifier le déclencheur",
+    "intro": "Un déclencheur démarre une discussion en votre nom, par lui-même : à une heure, ou quand un fichier arrive dans un dossier. Chaque exécution est une discussion ordinaire que vous pouvez ouvrir et annuler.",
+    "name": "Nom",
+    "when": "Quand",
+    "time": "Heure",
+    "dayOfMonth": "Jour du mois",
+    "date": "Date",
+    "minute": "Minute passée",
+    "everyHours": "Toutes les (heures)",
+    "everyMinutes": "Toutes les (minutes)",
+    "cron": "Cron (cinq champs)",
+    "zone": "Fuseau horaire",
+    "days": "Jours",
+    "folder": "Dossier dans vos fichiers",
+    "quiet": "Période d'inactivité (secondes)",
+    "prompt": "Que faire",
+    "agent": "Agent",
+    "dailyCap": "Exécutions par jour",
+    "on": "Activé",
+    "onFor": "{{name}} sur",
+    "runNow": "Exécuter maintenant",
+    "runs": "Exécutions",
+    "noRuns": "Pas encore d'exécutions.",
+    "neverRan": "Jamais exécuté",
+    "openChat": "Ouvrir le chat",
+    "next": "prochain {{time}}",
+    "nextRuns": "Prochain : {{times}}",
+    "empty": "Pas encore de déclencheurs.",
+    "noAgentNote": "Sans agent, une exécution utilise le modèle et les outils de la discussion qui l'a créée, et aucun outil qui agit en même temps. Choisissez un agent pour lui en donner plus.",
+    "proposals": "Proposé par une discussion",
+    "proposalsNote": "Une proposition ne fait rien tant que vous ne la confirmez pas.",
+    "confirm": "Confirmer",
+    "dismiss": "Ignorer",
+    "status": {
+      "queued": "En attente",
+      "running": "En cours",
+      "done": "Terminé",
+      "failed": "Échoué",
+      "skipped": "Ignoré"
+    },
+    "day": {
+      "mon": "Lun",
+      "tue": "Mar",
+      "wed": "Mer",
+      "thu": "Jeu",
+      "fri": "Ven",
+      "sat": "Sam",
+      "sun": "Dim"
+    }
   },
   "sandboxProfile": {
     "label": "Profil de sandbox",
     "tools": "Programmes : {{tools}}",
     "notAllowed": "Votre administrateur ne vous a pas donné ce profil",
     "absent": "Cette version n'a pas d'image pour ce profil",
+    "customAbsent": "Cet hôte ne peut pas exécuter d'images personnalisées",
     "unavailable": "{{title}} n'est pas disponible : {{reason}}.",
     "draft": "La nouvelle conversation démarre dans {{title}}. Choisissez un profil ici, ou changez-le plus tard dans la conversation.",
     "source": {
@@ -1534,7 +1850,7 @@
     "switchWarning": "Le changement redémarre la sandbox. Vos fichiers restent. Les processus en cours et les paquets installés sont perdus.",
     "switchTo": "Passer à {{title}}",
     "cancel": "Annuler",
-    "preparing": "Préparation de l'image {{title}}, {{percent}} %",
+    "preparing": "Préparation de l'image {{title}}",
     "failed": "L'image {{title}} n'a pas pu être préparée : {{error}}",
     "fallback": "{{title}} n'a pas pu être utilisé, les commandes s'exécutent donc dans {{base}}.",
     "newerImage": "Une image plus récente est disponible. Elle s'applique au redémarrage de la sandbox.",
@@ -1568,7 +1884,50 @@
       "reload": "Recharger",
       "ownerError": "Les paramètres du propriétaire sont indisponibles ou ont changé : {{message}}",
       "save": "Enregistrer",
-      "loadError": "Les profils de sandbox n'ont pas pu être lus."
+      "loadError": "Les profils de sandbox n'ont pas pu être lus.",
+      "custom": {
+        "title": "Profils personnalisés",
+        "intro": "Des profils avec vos propres images. Seuls les administrateurs peuvent les ajouter. Chaque image doit être désignée par son digest et se trouver dans un registre qui autorise le téléchargement anonyme.",
+        "new": "Nouveau profil",
+        "providerDefault": "Valeur du fournisseur",
+        "toolsPlaceholder": "go, make",
+        "field": {
+          "id": "ID",
+          "title": "Nom",
+          "description": "Description",
+          "image": "Image (nom@sha256:…)",
+          "cpus": "CPU",
+          "memory_mib": "Mémoire, en Mio",
+          "disk_mib": "Disque, en Mio",
+          "tools": "Programmes ajoutés par l'image, séparés par des virgules"
+        },
+        "error": {
+          "id": "ID : minuscules, chiffres et -, commençant par une lettre, 32 caractères au plus. Il ne peut pas être répété ni valoir base, media ou office.",
+          "title": "Nom : de 1 à 40 caractères de texte brut.",
+          "description": "Description : de 1 à 200 caractères de texte brut.",
+          "image": "Image : utilisez nom@sha256:<digest>, 512 caractères au plus. Un tag n'est pas accepté.",
+          "cpus": "CPU : de 0 à 64.",
+          "memory_mib": "Mémoire : 0, ou de 256 à 262144 Mio.",
+          "disk_mib": "Disque : 0, ou de 64 à 1048576 Mio.",
+          "tools": "Programmes : 24 au plus, 40 caractères au plus chacun, sans répétition.",
+          "count": "Il y a trop de profils personnalisés."
+        },
+        "phase": {
+          "idle": "Pas encore préparée",
+          "ready": "Prête",
+          "pulling": "Préparation, {{percent}} %",
+          "failed": "Échec",
+          "absent": "Aucune image"
+        },
+        "notOffered": "Non proposé par le backend actuel",
+        "prepare": "Préparer maintenant",
+        "cannotPrepare": "Le backend actuel ne peut pas préparer cette image.",
+        "prepareError": "L'image n'a pas pu être préparée : {{message}}",
+        "remove": "Supprimer le profil",
+        "add": "Ajouter un profil",
+        "limit": "Vous pouvez ajouter {{max}} profils au plus.",
+        "unsupported": "Mettez à jour ce module pour ajouter des profils avec vos propres images."
+      }
     }
   },
   "harness": {
@@ -1593,5 +1952,478 @@
       "reason": "Le réglage de ce chat est de {{window}} jetons et le chat en demande au moins {{minimum}}.",
       "fix": "Utiliser la fenêtre du modèle"
     }
+  },
+  "event": {
+    "listening": "À l'écoute :",
+    "announceAccepted": "{{name}} est créé. Copiez son secret maintenant : il n'est affiché qu'une fois.",
+    "sentence": {
+      "typed": "Quand {{source}} envoie {{type}}",
+      "any": "Quand {{source}} envoie n'importe quel événement",
+      "where": " où {{matches}}",
+      "and": " et "
+    },
+    "hook": {
+      "title": "Adresse du hook et secret",
+      "urlLabel": "URL du hook",
+      "secretLabel": "Secret (affiché une fois)",
+      "curlLabel": "Appel d'exemple",
+      "copy": "Copier",
+      "copied": "Copié",
+      "copyUrl": "Copier l'URL du hook",
+      "copySecret": "Copier le secret",
+      "copyCurl": "Copier l'appel d'exemple",
+      "paste": "Collez l'URL et le secret dans les réglages webhook de l'expéditeur. Le secret n'est plus affiché ensuite.",
+      "noSecret": "Le secret n'est plus affiché. Renouvelez-le pour en obtenir un nouveau.",
+      "rotate": "Renouveler le secret",
+      "rotateTitle": "Renouveler le secret de {{name}} ?",
+      "rotateBody": "L'ancien secret cesse de fonctionner tout de suite. Mettez le nouveau chez l'expéditeur avant son prochain événement.",
+      "rotateConfirm": "Renouveler",
+      "rotated": "Nouveau secret créé.",
+      "rotateFailed": "Le secret n'a pas pu être renouvelé : {{message}}"
+    },
+    "form": {
+      "source": "Expéditeur",
+      "sourceHint": "Le nom de l'expéditeur, par exemple github.",
+      "sourceEmpty": "Indiquez l'expéditeur des événements.",
+      "type": "Type d'événement",
+      "typeHint": "Laissez vide pour accepter tous les types d'événement.",
+      "matches": "Seulement quand (un champ=valeur par ligne)",
+      "matchesHint": "Jusqu'à 8 lignes, par exemple action=opened.",
+      "createdTitle": "{{name}} est prêt",
+      "done": "Terminé"
+    }
+  },
+  "watch": {
+    "section": "Veille",
+    "new": "Nouvelle veille",
+    "titleNew": "Nouvelle veille",
+    "titleEdit": "Modifier {{name}}",
+    "source": "Surveiller",
+    "sourceHelp": "Seuls les modules qui signalent leurs changements sont listés.",
+    "sourcePick": "Choisir un module",
+    "types": "Changements à suivre",
+    "typesHelp": "Ne cochez rien pour suivre chaque changement.",
+    "typeOneHelp": "Choisissez un changement. Une automatisation en prend un seul.",
+    "typeAny": "Tous les changements",
+    "offset": "Me rappeler",
+    "none": "Pas de rappel par défaut",
+    "atTime": "À l'heure",
+    "minutesBefore_one": "{{count}} min avant",
+    "minutesBefore_other": "{{count}} min avant",
+    "hoursBefore_one": "{{count}} heure avant",
+    "hoursBefore_other": "{{count}} heures avant",
+    "daysBefore_one": "{{count}} jour avant",
+    "daysBefore_other": "{{count}} jours avant",
+    "minutesAfter_one": "{{count}} min après",
+    "minutesAfter_other": "{{count}} min après",
+    "hoursAfter_one": "{{count}} heure après",
+    "hoursAfter_other": "{{count}} heures après",
+    "daysAfter_one": "{{count}} jour après",
+    "daysAfter_other": "{{count}} jours après",
+    "allDay": "Ce qui dure toute la journée",
+    "allDayMorning": "Le matin, à 08:00",
+    "allDayNone": "Pas de rappel",
+    "quiet": "Heures calmes",
+    "quietFrom": "De",
+    "quietTo": "À",
+    "quietHelp": "Un rappel qui tombe pendant ces heures arrive la veille au soir.",
+    "tasks": "Tâches par défaut",
+    "tasksHelp": "Avec vos mots, par exemple : pour les appels avec d'autres personnes, préparer une synthèse 30 min avant.",
+    "problemSource": "Choisissez quoi surveiller.",
+    "problemQuiet": "Les heures calmes ont besoin d'un début et d'une fin.",
+    "emptyTitle": "Rien à surveiller pour l'instant",
+    "emptyBody": "Aucun module installé ne signale ses changements. Installez l'Agenda pour recevoir des rappels de vos événements.",
+    "summary": "{{source}}, {{offset}}",
+    "watches": "Surveille",
+    "state": "État",
+    "on": "Active",
+    "paused": "En pause",
+    "permissions": "Modifier les permissions",
+    "reminders": "Prochains rappels",
+    "remindersEmpty": "Pas encore de rappel. La veille en crée un quand quelque chose est ajouté.",
+    "dueLine": "{{when}}, {{offset}}",
+    "adjQuiet": "la veille au soir, hors de vos heures calmes",
+    "adjAllDay": "le matin du jour",
+    "skipped": "Ignoré",
+    "snoozed": "Reporté",
+    "started": "Déjà commencé",
+    "open": "Ouvrir",
+    "snooze": "Reporter",
+    "skip": "Ignorer",
+    "changeTime": "Changer l'heure…",
+    "newTime": "Nouvelle heure",
+    "saveTime": "Enregistrer",
+    "save": "Enregistrer la veille",
+    "cancel": "Annuler",
+    "undo": "Annuler l'action",
+    "doneSnooze": "Reporté à {{when}}.",
+    "doneSkip": "Ignoré. Il revient si l'élément est déplacé.",
+    "doneRetime": "Déplacé à {{when}}.",
+    "doneUndo": "Annulé.",
+    "loadFailed": "Impossible de lire les rappels : {{message}}",
+    "sourcesFailed": "Impossible de lire les modules qui signalent des changements : {{message}}",
+    "viewWatch": "Voir la veille",
+    "saved": "Veille enregistrée.",
+    "nameRequired": "Une veille a besoin d'un nom.",
+    "promptRequired": "Écrivez ce que la veille doit faire.",
+    "promptHint": "Ce texte démarre chaque exécution de la veille.",
+    "enabledHint": "Une veille désactivée garde ses rappels ; ils attendent qu'elle soit réactivée.",
+    "change": {
+      "title": {
+        "create": "Mettre un rappel pour {{title}}",
+        "update": "Changer le rappel de {{title}}",
+        "delete": "Annuler le rappel de {{title}}"
+      },
+      "help": "Rien ne change tant que vous n'approuvez pas.",
+      "stale": "Le rappel a changé depuis la demande. Demandez à nouveau.",
+      "watch": "Veille",
+      "when": "Quand",
+      "task": "Tâche",
+      "none": "aucun",
+      "receipt": {
+        "create": "Rappel mis :",
+        "update": "Rappel changé :",
+        "delete": "Rappel annulé :",
+        "dismissed": "Inchangé :",
+        "undone": "Annulé :"
+      },
+      "blocked": {
+        "expired": "Le délai pour annuler est passé ; changez le rappel sur la page de la veille.",
+        "edited": "Le rappel a changé depuis ; changez-le sur la page de la veille.",
+        "removed": "Le rappel ou sa veille a été supprimé depuis."
+      },
+      "announce": {
+        "applied": "Changement du rappel de {{title}} approuvé.",
+        "dismissed": "Le rappel de {{title}} reste tel quel.",
+        "undone": "Changement du rappel de {{title}} annulé."
+      }
+    }
+  },
+  "incognito": {
+    "label": "Navigation privée",
+    "stateOff": "Navigation privée : désactivée",
+    "stateOn": "Navigation privée : {{level}}",
+    "about": "Un chat privé : il n'est pas listé et se termine quand vous le quittez.",
+    "aboutLocked": "Ce chat est en navigation privée. Désactivez-la pour terminer le chat ; son niveau ne peut pas changer.",
+    "levelLabel": "Niveau de confidentialité",
+    "levels": {
+      "memory-off": "Sans mémoire",
+      "zero-retention": "Aucune conservation"
+    },
+    "describe": {
+      "memory-off": "Ce chat ne lit ni n'enregistre la mémoire. Il n'apparaît dans aucune liste et se termine quand vous le quittez. Les journaux et les traces sont conservés comme d'habitude.",
+      "zero-retention": "Le serveur ne conserve rien de ce chat, seulement les compteurs d'utilisation. Il ne lit ni n'enregistre la mémoire, n'accepte aucune pièce jointe et se termine quand vous le quittez."
+    },
+    "blocked": "Indisponible dans un chat privé",
+    "noProject": "Un chat en navigation privée n'appartient à aucun projet.",
+    "discardTitle": "Terminer le chat privé ?",
+    "discardMessage": "Le chat est supprimé et ne peut plus être rouvert.",
+    "discardConfirm": "Terminer le chat"
+  },
+  "tool": {
+    "card": {
+      "ran_one": "1 commande exécutée",
+      "ran_other": "{{count}} commandes exécutées",
+      "ranOn_one": "1 commande exécutée sur {{name}}",
+      "ranOn_other": "{{count}} commandes exécutées sur {{name}}",
+      "changed_one": "1 modification faite",
+      "changed_other": "{{count}} modifications faites",
+      "changedOn_one": "1 modification faite dans {{name}}",
+      "changedOn_other": "{{count}} modifications faites dans {{name}}",
+      "files_one": "1 fichier de sortie",
+      "files_other": "{{count}} fichiers de sortie",
+      "failed_one": "1 en échec",
+      "failed_other": "{{count}} en échec",
+      "waiting_one": "1 non appliquée",
+      "waiting_other": "{{count}} non appliquées",
+      "canUndo_one": "1 peut être annulée",
+      "canUndo_other": "{{count}} peuvent être annulées",
+      "applied_one": "{{count}} appliquée",
+      "applied_other": "{{count}} appliquées",
+      "noUndoRun_one": "La commande a été exécutée, elle ne peut donc pas être annulée.",
+      "noUndoRun_other": "Les commandes ont été exécutées, elles ne peuvent donc pas être annulées.",
+      "noUndo_one": "Cette modification ne peut pas être annulée.",
+      "noUndo_other": "Ces modifications ne peuvent pas être annulées.",
+      "noUndoWhy_one": "Cette modification ne peut pas être annulée : {{reason}}.",
+      "noUndoWhy_other": "Ces modifications ne peuvent pas être annulées : {{reason}}.",
+      "someNoUndo_one": "1 de ces modifications ne peut pas être annulée.",
+      "someNoUndo_other": "{{count}} de ces modifications ne peuvent pas être annulées.",
+      "noUndoTag": "Pas d’annulation",
+      "download": "Ici, un fichier ne montre que son début. Téléchargez-le pour tout lire.",
+      "exit": "Code de sortie {{code}}",
+      "notApplied": "Non appliquée",
+      "previewStart": "Le début du fichier.",
+      "pageNoDownload": "Une page web n’est pas proposée au téléchargement.",
+      "pageSealed": "Ce fichier ne peut être ni téléchargé ni prévisualisé.",
+      "downloadButton": "Télécharger",
+      "downloadFile": "Télécharger {{name}}",
+      "review": "Vérifier et confirmer",
+      "reviewUnavailable": "Le module est désactivé ou ne peut pas afficher son approbation ici : cette modification ne peut donc pas être ouverte depuis la discussion.",
+      "held_one": "1 modification attend votre confirmation",
+      "held_other": "{{count}} modifications attendent votre confirmation"
+    },
+    "running": "En cours",
+    "failed": "Échoué",
+    "undo": "Annuler",
+    "undoing": "Annulation.",
+    "undoDone": "Annulé.",
+    "undoAlready": "Déjà annulé.",
+    "undoStale": "Non annulé. Les données ont changé après cette modification, son annulation écraserait un travail plus récent. {{detail}}",
+    "undoNotFound": "Non annulé. Le registre de cette modification a disparu.",
+    "undoExpired": "Non annulé. Cette modification est trop ancienne pour être annulée.",
+    "undoCannot": "Non annulé. {{detail}}",
+    "undoDenied": "Non annulé. Votre rôle sur ces données ne le permet pas.",
+    "undoUnknown": "Pas sûr que l'annulation ait abouti. Appuyez sur Annuler pour vérifier ; elle ne s'exécutera pas deux fois.",
+    "undoUnavailable": "Non annulé. Le module n'a pas pu être atteint.",
+    "refused": {
+      "anAddon": "le module",
+      "not_permitted": "Vous n'avez pas l'autorisation dont {{addon}} a besoin pour cela. Rien n'a été modifié. Un administrateur peut l'accorder.",
+      "resource_unreachable": "{{addon}} n'a pas trouvé cette ressource, ou vous n'y avez pas accès. Rien n'a été modifié.",
+      "not_running": "{{addon}} démarre ou est arrêté, rien n'a été envoyé. Réessayez dans un instant.",
+      "invalid_request": "{{addon}} a refusé la demande :",
+      "said": "Il a dit : {{message}}"
+    }
+  },
+  "confirmDelete": {
+    "workflow": "Le workflow, ses exécutions et son départ sont supprimés.",
+    "title": "Supprimer {{name}} ?",
+    "chat": "Le chat et ses messages sont définitivement supprimés.",
+    "agent": "Les chats qui utilisent cet agent sont conservés. Les déclencheurs qui l'utilisent cessent de fonctionner.",
+    "trigger": "Le déclencheur s'arrête et son historique d'exécutions est supprimé.",
+    "skill": "La compétence est définitivement supprimée.",
+    "confirm": "Supprimer",
+    "pending": "Suppression",
+    "mcp": "Le connecteur est supprimé avec son token, ses en-têtes et son environnement sauvegardés. Un agent enregistré qui le nomme ne peut plus l'utiliser.",
+    "task": "La tâche est supprimée. Ses travaux restent jusqu'à l'expiration de leur rétention.",
+    "connector": "Le connecteur s'arrête et ses paramètres sont supprimés."
+  },
+  "title": "Chats",
+  "list": {
+    "new": "Nouvelle conversation",
+    "label": "Vos chats",
+    "empty": "Aucun chat pour l'instant.",
+    "untitled": "Nouvelle conversation",
+    "delete": "Supprimer le chat",
+    "deleteNamed": "Supprimer le chat {{title}}",
+    "toggle": "Chats",
+    "working": "En cours",
+    "agentPicker": "Agent",
+    "noAgent": "Aucun agent",
+    "agents": "Agents",
+    "triggers": "Déclencheurs",
+    "library": "Bibliothèque",
+    "automation": "Automatisation",
+    "files": "Fichiers",
+    "inbox": "Boîte de réception",
+    "automatic": "Lancé par un déclencheur",
+    "unread": "Non lues",
+    "connectors": "Connecteurs"
+  },
+  "empty": {
+    "title": "Commencer une conversation",
+    "body": "Choisissez un modèle et posez n'importe quelle question. Vous pouvez continuer à écrire pendant qu'il travaille."
+  },
+  "model": "Modèle",
+  "transcript": "Conversation",
+  "composer": {
+    "label": "Message",
+    "placeholder": "Message. Entrée envoie, Maj+Entrée ajoute une ligne.",
+    "send": "Envoyer",
+    "stop": "Arrêter",
+    "sendNow": "Envoyer maintenant"
+  },
+  "pending": {
+    "header_one": "1 message en attente",
+    "header_other": "{{count}} messages en attente",
+    "label": "Messages en file",
+    "next_one": "En file · part à la prochaine étape",
+    "next_other": "{{count}} en file · partent ensemble à la prochaine étape",
+    "loading_one": "En file · part dès que le modèle fonctionne",
+    "loading_other": "{{count}} en file · partent ensemble dès que le modèle fonctionne",
+    "held": "Le message en cours de modification, et ce qui le suit, attend la fin de la modification",
+    "stopped_one": "En suspens : vous avez arrêté le tour",
+    "stopped_other": "{{count}} en suspens : vous avez arrêté le tour",
+    "failed_one": "En suspens : le dernier tour a échoué",
+    "failed_other": "{{count}} en suspens : le dernier tour a échoué",
+    "lapsed_one": "En suspens : aucune exécution libre de cet agent en {{minutes}} minutes",
+    "lapsed_other": "{{count}} en suspens : aucune exécution libre de cet agent en {{minutes}} minutes",
+    "idle_one": "En suspens",
+    "idle_other": "{{count}} en suspens",
+    "also_one": "Un nouveau message l'envoie aussi.",
+    "also_other": "Un nouveau message les envoie aussi.",
+    "earlier_one": "1 message précédent",
+    "earlier_other": "{{count}} messages précédents",
+    "showAll": "Tout afficher",
+    "showLess": "Afficher moins",
+    "edit": "Modifier",
+    "editLabel": "Modifier le message en file",
+    "remove": "Retirer",
+    "removeAll": "Tout retirer",
+    "removeAllTitle": "Retirer {{count}} messages en file ?",
+    "removeAllText": "Le modèle ne les a pas lus. Vous ne pourrez pas les récupérer.",
+    "save": "Enregistrer",
+    "discard": "Abandonner",
+    "keys": "Entrée enregistre, Maj+Entrée ajoute une ligne.",
+    "filesStay": "Les fichiers restent avec le message.",
+    "elsewhere": "En cours de modification dans une autre fenêtre",
+    "elsewhereError": "Une autre fenêtre modifie ce message. Votre texte reste ici ; enregistrez-le quand cette modification sera terminée.",
+    "saveFailed": "Non enregistré : {{message}}",
+    "taken": {
+      "boxed": "Le modèle a pris ce message pendant que vous le modifiiez. Votre version est ci-dessous, prête à envoyer.",
+      "kept": "Le modèle a pris ce message pendant que vous le modifiiez. Votre version n'a pas été envoyée :",
+      "same": "Le modèle a pris ce message avant que vous ne le changiez."
+    },
+    "removed": {
+      "boxed": "Ce message a été retiré pendant que vous le modifiiez. Votre version est ci-dessous, prête à envoyer.",
+      "kept": "Ce message a été retiré pendant que vous le modifiiez. Votre version n'a pas été envoyée :",
+      "same": "Ce message a été retiré."
+    },
+    "filesWent": "Ses fichiers sont partis avec la première version.",
+    "addToBox": "Ajouter à la zone de message",
+    "jump_one": "1 en file",
+    "jump_other": "{{count}} en file",
+    "jumpHold_one": "1 en suspens",
+    "jumpHold_other": "{{count}} en suspens",
+    "placeholder": "Continuez d'écrire, ou envoyez ce qui attend.",
+    "line": {
+      "next": "Prochain dans la file depuis {{since}}",
+      "place": "Numéro {{place}} dans la file depuis {{since}}",
+      "agent": "{{going}} exécutions sur {{limit}} de cet agent sont actives",
+      "server": "{{going}} exécutions d'agents sur {{limit}} sont actives sur ce serveur",
+      "stop": "Arrêter l'attente",
+      "placeholder": "Votre message est dans la file. Vous pouvez continuer d'écrire."
+    }
+  },
+  "status": {
+    "working": "En cours…",
+    "stopped": "Arrêté",
+    "failed": "Le dernier tour a échoué.",
+    "interrupted": "Le dernier tour a été interrompu.",
+    "done": "Terminé"
+  },
+  "app": {
+    "title": "Vue interactive de {{tool}}",
+    "loading": "Chargement de la vue",
+    "unavailable": "La vue n'a pas pu être chargée ({{reason}}). Voici le résultat sous forme de texte.",
+    "notRead": "le résultat n'a pas pu être lu maintenant ; la page est réessayée quand le tour se termine",
+    "suggests": "L'application suggère ce message",
+    "send": "Envoyer",
+    "dismiss": "Ignorer",
+    "wantsLink": "L'application veut ouvrir {{host}}",
+    "open": "Ouvrir"
+  },
+  "reasoning": "Réflexion",
+  "notes": {
+    "compacted": "La conversation a été compactée pour faire de la place ({{before}} à {{after}} tokens).",
+    "subAgentDone": "Sous-agent terminé : {{title}}"
+  },
+  "errors": {
+    "send": "Le message n'a pas pu être envoyé.",
+    "delete": "Le chat n'a pas pu être supprimé.",
+    "dismiss": "Ignorer"
+  },
+  "memoryNotice": "Les chats sont conservés en mémoire uniquement. Ils sont perdus quand le serveur redémarre.",
+  "attach": {
+    "button": "Joindre un fichier",
+    "busy": "Les fichiers accompagnent un message qui démarre un tour. Attendez la fin de celui-ci ou arrêtez-le.",
+    "list": "Fichiers joints",
+    "remove": "Retirer {{name}}",
+    "off": "Les fichiers sont désactivés sur ce serveur.",
+    "queued": "Un fichier envoyé maintenant attend avec son message jusqu'à ce que le modèle le prenne à son étape suivante."
+  },
+  "skills": {
+    "summary": "Compétences ({{on}} sur {{total}} activées)",
+    "none": "Aucune compétence pour l'instant.",
+    "manage": "Gérer les compétences",
+    "off": "désactivé pour ce chat"
+  },
+  "addons": {
+    "summary": "Modules ({{on}} sur {{total}} activés)",
+    "tools": "{{count}} outils"
+  },
+  "skillsPage": {
+    "title": "Compétences",
+    "intro": "Une compétence indique au modèle comment effectuer un type de tâche. Les chats listent les compétences qu'ils peuvent utiliser, et le modèle en lit une quand une tâche correspond. Quand deux compétences portent le même nom, la plus proche l'emporte.",
+    "new": "Nouvelle compétence",
+    "edit": "Modifier la compétence",
+    "editButton": "Modifier",
+    "delete": "Supprimer",
+    "save": "Enregistrer",
+    "cancel": "Annuler",
+    "layer": "Où",
+    "name": "Nom",
+    "description": "Description",
+    "body": "Instructions",
+    "groups": {
+      "personal": "Personnelle",
+      "folder": "Dans vos dossiers",
+      "shared": "Partagé",
+      "builtin": "intégré"
+    },
+    "shadowed": "outrepassé par {{layer}}",
+    "invalid": "Ignoré : {{reason}}",
+    "empty": "Vous n'avez pas encore de compétences.",
+    "back": "Retour aux discussions"
+  },
+  "agentsPage": {
+    "title": "Agents",
+    "new": "Nouvel agent",
+    "edit": "Modifier l'agent",
+    "intro": "Un agent est un ensemble d'instructions et d'outils enregistré. Une discussion avec un agent reçoit uniquement ce que ses listes nomment, et uniquement ce que vous pouvez utiliser à ce moment.",
+    "name": "Nom",
+    "description": "Description",
+    "instructions": "Instructions",
+    "model": "Modèle",
+    "grants": "Ce qu'une discussion avec cet agent peut utiliser. Une liste vide ne donne rien.",
+    "addons": "Modules complémentaires",
+    "addonsHint": "ID du module",
+    "mcp": "Serveurs MCP du modèle",
+    "mcpHint": "Nom du serveur depuis la configuration MCP du modèle",
+    "collections": "Collections",
+    "collectionsHint": "Nom de la collection",
+    "skills": "Compétences",
+    "skillsHint": "Nom de la compétence",
+    "save": "Enregistrer",
+    "cancel": "Annuler",
+    "editButton": "Modifier",
+    "delete": "Supprimer",
+    "chat": "Discuter",
+    "empty": "Pas encore d'agents.",
+    "noGrants": "Ne donne aucun outil",
+    "fixModel": "Utilise toujours un modèle (sinon vous choisissez le modèle pour chaque discussion)",
+    "mcpConnectors": "Vos connecteurs MCP",
+    "connectorOff": "désactivée",
+    "connectorGone": "{{id}} (supprimé)",
+    "noConnectors": "Vous n'avez pas encore de connecteurs MCP.",
+    "manageConnectors": "Gérer les connecteurs"
+  },
+  "title_agent": "Agent : {{name}}",
+  "conversionPage": {
+    "title": "Converti depuis l'ancienne discussion",
+    "intro": "Les anciennes discussions, agents, tâches et compétences ont été convertis au démarrage de ce serveur. Les déclencheurs sont désactivés jusqu'à ce que vous les activiez. Les connecteurs ne sont pas convertis : ajoutez le bot à nouveau dans la page Connecteurs. Une discussion conserve ce qui a été dit, pas ce que le modèle a mémorisé.",
+    "notRun": "Aucune conversion n'a été effectuée sur ce serveur.",
+    "nothing": "Rien des vôtres n'avait besoin d'être converti.",
+    "allUsers": "Tous les utilisateurs :",
+    "count": {
+      "converted": "{{count}} convertis",
+      "skipped": "{{count}} ignorés",
+      "failed": "{{count}} échoué",
+      "dropped": "{{count}} ignorés"
+    },
+    "kind": {
+      "agent": "Agent",
+      "trigger": "Déclencheur",
+      "skill": "Compétence",
+      "chat": "Discuter",
+      "connector": "Connecteur"
+    },
+    "status": {
+      "converted": "Converti",
+      "skipped": "Ignoré",
+      "failed": "Échoué",
+      "dropped": "Ignoré"
+    },
+    "openTriggers": "Déclencheurs",
+    "openConnectors": "Connecteurs"
   }
 }

@@ -46,7 +46,7 @@
     "agents": "এজেন্টরা",
     "skills": "দক্ষতা",
     "memory": "জ্ঞান",
-    "mcpJobs": "MCP CI Jobs",
+    "mcpJobs": "MCP CI জব",
     "usage": "ব্যবহার",
     "users": "ব্যবহারকারী",
     "middleware": "মিডলওয়্যার",
@@ -59,14 +59,12 @@
     "system": "সিস্টেম",
     "settings": "সেটিংস",
     "api": "API",
-    "activity": "ক্রিয়াকলাপ",
     "overview": "অবলোকন",
     "thisMachine": "এই যন্ত্র",
     "failover": "ব্যর্থতার বিকল্প",
     "logs": "লগসমূহ",
     "p2p": "শেয়ারিং",
     "trafficModels": "মডেলসমূহ",
-    "gpuHost": "GPU and host",
     "prometheus": "প্রমিথিউস",
     "addons": "অতিরিক্ত বৈশিষ্ট্যসমূহ",
     "chats": "চ্যাটস",
@@ -77,7 +75,8 @@
     "pages": "পৃষ্ঠাগুলো",
     "allChats": "সমস্ত চ্যাট",
     "inbox": "অবহিতকরণসমূহ",
-    "apiKeys": "API কী"
+    "apiKeys": "API কী",
+    "changes": "পরিবর্তন"
   },
   "footer": {
     "github": "GitHub",
@@ -112,11 +111,12 @@
       "addons": "ইনস্টল করুন, চালু করুন এবং অ্যাড-অনগুলো খুলুন।",
       "triggers": "স্বয়ংক্রিয়ভাবে, নির্ধারিত সময় অনুযায়ী বা একটি ফাইল এলে একটি চ্যাট শুরু করুন।"
     },
-    "operateSupporting": "এই সার্ভারে কী চলে, এটি কীভাবে ব্যবহৃত হয় এবং এটি কীভাবে সেট আপ করা হয়েছে।",
-    "updates": "আপডেটসমূহ"
+    "operateSupporting": "এই সার্ভারে কী চলে, এটি কীভাবে ব্যবহৃত হয় এবং এটি কীভাবে সেট আপ করা হয়েছে।"
   },
   "pinnedPages": "পিন করা পৃষ্ঠাগুলি",
   "new": "নতুন",
+  "pinChat": "{{title}} পিন করুন",
+  "unpinChat": "{{title}} আনপিন করুন",
   "recentChats": "সাম্প্রতিক চ্যাটসমূহ",
   "newChat": "নতুন চ্যাট",
   "untitledChat": "শিরোনামহীন চ্যাট",
@@ -125,6 +125,8 @@
   "automatedRunning": "স্বয়ংক্রিয় চ্যাট চলছে: {{count}}",
   "inboxUnread_one": "অ্যালার্ট, {{count}} অপ্রাপিত",
   "inboxUnread_other": "অ্যালার্ট, {{count}} অপ্রাপিত",
+  "inboxWaiting_one": "{{count}}টি পরিবর্তন আপনার নিশ্চিতকরণের অপেক্ষায়",
+  "inboxWaiting_other": "{{count}}টি পরিবর্তন আপনার নিশ্চিতকরণের অপেক্ষায়",
   "inboxArrived": "নতুন বিজ্ঞপ্তি: {{title}}",
   "inboxArrivedMany_one": "{{count}} নতুন বিজ্ঞপ্তি",
   "inboxArrivedMany_other": "{{count}} নতুন বিজ্ঞপ্তি",
@@ -149,10 +151,9 @@
       "crumbs": "ব্রেডক্রাম্ব"
     },
     "groups": {
-      "machine": "এই মেশিন",
       "cluster": "ক্লাস্টার",
-      "runtime": "মডেল ও রানটাইম",
-      "access": "অ্যাক্সেস"
+      "access": "অ্যাক্সেস",
+      "server": "সার্ভার"
     },
     "palette": {
       "label": "অ্যাডমিনিস্ট্রেশনে অনুসন্ধান",
@@ -174,5 +175,11 @@
       "active": "{{count}}টি সেট করা",
       "sort": "সাজান"
     }
+  },
+  "groups": {
+    "workspace": "ওয়ার্কস্পেস",
+    "build": "তৈরি",
+    "pinned": "পিন করা",
+    "recent": "সাম্প্রতিক"
   }
 }

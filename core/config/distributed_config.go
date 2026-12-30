@@ -89,12 +89,19 @@ type DistributedConfig struct {
 	StorageRegion    string // --storage-region / LOCALAI_STORAGE_REGION
 	StorageAccessKey string // --storage-access-key / LOCALAI_STORAGE_ACCESS_KEY
 	StorageSecretKey string // --storage-secret-key / LOCALAI_STORAGE_SECRET_KEY
+	// StorageAcceptBlobBackend accepts a planned switch of the Files blob
+	// backend ("filesystem" or "objectstore"): the database records it in
+	// place of the old one. --storage-accept-blob-backend /
+	// LOCALAI_STORAGE_ACCEPT_BLOB_BACKEND
+	StorageAcceptBlobBackend string
+	// PromptCacheStorage is the bucket of the cluster copy of the prompt cache.
+	PromptCacheStorage PromptCacheStorage
 
 	// Timeout configuration (all have sensible defaults — zero means use default)
 	MCPToolTimeout          time.Duration // MCP tool execution timeout (default 360s)
 	MCPDiscoveryTimeout     time.Duration // MCP discovery timeout (default 60s)
 	WorkerWaitTimeout       time.Duration // Max wait for healthy worker at startup (default 5m)
-	DrainTimeout            time.Duration // Time to wait for in-flight requests during drain (default 30s)
+	DrainTimeout            time.Duration // Deadline of a node drain before the replicas left on the node are removed (default 10m)
 	HealthCheckInterval     time.Duration // Health monitor check interval (default 15s)
 	StaleNodeThreshold      time.Duration // Time before a node is considered stale (default 5m)
 	NodeHeartbeatCheckpoint time.Duration // Minimum gap between durable heartbeat writes (default 60s, 0 = every beat)
@@ -129,6 +136,12 @@ type DistributedConfig struct {
 	// records the operator asking for unbounded waiting with
 	// LOCALAI_MODEL_LOAD_WAIT=0.
 	ModelLoadWait time.Duration
+	// ModelLoadStall is how long a running cold load of a model may make no
+	// progress before a request starts a load of the same model on another
+	// matching node instead of waiting for it. Zero means unset
+	// (DefaultModelLoadStall applies); ModelLoadStallNever records
+	// LOCALAI_MODEL_LOAD_STALL=0.
+	ModelLoadStall time.Duration
 
 	MaxUploadSize int64 // Maximum upload body size in bytes (default 50 GB)
 
@@ -180,6 +193,9 @@ func (c DistributedConfig) Validate() error {
 		(c.StorageAccessKey == "" && c.StorageSecretKey != "") {
 		return fmt.Errorf("storage-access-key and storage-secret-key must both be set or both empty")
 	}
+	if err := c.validatePromptCacheStorage(); err != nil {
+		return err
+	}
 	// The registration token guards both the node HTTP register/heartbeat
 	// endpoints and the worker file-transfer server (which fails open on an
 	// empty token). Enforce it when registration auth is required (the granular
@@ -226,6 +242,70 @@ func (c DistributedConfig) Validate() error {
 		return fmt.Errorf("%s must not be negative", FlagModelConfigResyncInterval)
 	}
 	return nil
+}
+
+// PromptCacheStorage is an S3 bucket for the cluster copy of the prompt cache.
+// Without a bucket, the copy uses the store of the file staging.
+//
+// The workers hold the credentials of the file staging, and with them a worker
+// can read and delete the copies of every user. Only a bucket that those
+// credentials do not open keeps the copies apart, so the credentials here are
+// for the frontends only.
+type PromptCacheStorage struct {
+	Bucket string // --prompt-cache-storage-bucket / LOCALAI_PROMPT_CACHE_STORAGE_BUCKET
+	// The others are the ones of the file staging when they are empty.
+	URL       string // --prompt-cache-storage-url / LOCALAI_PROMPT_CACHE_STORAGE_URL
+	Region    string // --prompt-cache-storage-region / LOCALAI_PROMPT_CACHE_STORAGE_REGION
+	AccessKey string // --prompt-cache-storage-access-key / LOCALAI_PROMPT_CACHE_STORAGE_ACCESS_KEY
+	SecretKey string // --prompt-cache-storage-secret-key / LOCALAI_PROMPT_CACHE_STORAGE_SECRET_KEY
+}
+
+func (c DistributedConfig) validatePromptCacheStorage() error {
+	s := c.PromptCacheStorage
+	if s.Bucket == "" {
+		if s != (PromptCacheStorage{}) {
+			return fmt.Errorf("prompt-cache-storage-bucket must be set when another prompt-cache-storage option is")
+		}
+		return nil
+	}
+	if (s.AccessKey == "") != (s.SecretKey == "") {
+		return fmt.Errorf("prompt-cache-storage-access-key and prompt-cache-storage-secret-key must both be set or both empty")
+	}
+	if s.URL == "" && c.StorageURL == "" {
+		return fmt.Errorf("prompt-cache-storage-bucket needs prompt-cache-storage-url or storage-url")
+	}
+	return nil
+}
+
+// PromptCacheBucket is the S3 bucket of the cluster copy, with what the file
+// staging gives. ok is false when the copy uses the store of the file staging.
+func (c DistributedConfig) PromptCacheBucket() (s PromptCacheStorage, ok bool) {
+	s = c.PromptCacheStorage
+	if s.Bucket == "" {
+		return s, false
+	}
+	s.URL, s.Region = cmp.Or(s.URL, c.StorageURL), cmp.Or(s.Region, c.StorageRegion)
+	if s.AccessKey == "" {
+		s.AccessKey, s.SecretKey = c.StorageAccessKey, c.StorageSecretKey
+	}
+	return s, true
+}
+
+// PromptCacheOpenToWorkers reports whether the credentials that the workers
+// have for the file staging open the bucket of the cluster copy too. LocalAI
+// cannot see the rights of another key, so false is no proof.
+func (c DistributedConfig) PromptCacheOpenToWorkers() bool {
+	s, ok := c.PromptCacheBucket()
+	return c.StorageURL != "" &&
+		(!ok || s.AccessKey == c.StorageAccessKey || (s.URL == c.StorageURL && s.Bucket == c.StorageBucket))
+}
+
+// WorkersShareNATS reports whether a worker can read the messages that the
+// NATS server at natsURL carries to other workers: only a credential for each
+// worker limits it to its own subjects. LocalAI cannot see whether the server
+// also takes clients without one, so false is no proof.
+func (c DistributedConfig) WorkersShareNATS(natsURL string) bool {
+	return natsURL != "" && !c.NatsAuthConfig().CanMintWorkers()
 }
 
 // Distributed config options
@@ -316,6 +396,18 @@ var EnableDistributedRequireAuth = func(o *ApplicationConfig) {
 	o.Distributed.RequireAuth = true
 }
 
+// WorkerRegistrationNeedsSecret reports whether a worker must prove who it is
+// to register: with a join token, the registration token or its own
+// credential. It is true whenever authentication is off. No account protects
+// such a frontend, so a registration with no proof would let anyone who
+// reaches the port join as a worker.
+//
+// A frontend with authentication keeps what it always did: it is open when
+// it has no registration token, and says so in its log.
+func (o *ApplicationConfig) WorkerRegistrationNeedsSecret() bool {
+	return !o.Auth.Enabled
+}
+
 // RegistrationAuthRequired reports whether an empty registration token must be
 // treated as a fatal misconfiguration — the granular flag or the umbrella.
 func (c DistributedConfig) RegistrationAuthRequired() bool {
@@ -352,6 +444,14 @@ func WithStorageURL(url string) AppOption {
 	}
 }
 
+// WithStorageAcceptBlobBackend accepts a planned switch of the Files blob
+// backend to backend ("filesystem" or "objectstore").
+func WithStorageAcceptBlobBackend(backend string) AppOption {
+	return func(o *ApplicationConfig) {
+		o.Distributed.StorageAcceptBlobBackend = backend
+	}
+}
+
 func WithStorageBucket(bucket string) AppOption {
 	return func(o *ApplicationConfig) {
 		o.Distributed.StorageBucket = bucket
@@ -373,6 +473,14 @@ func WithStorageAccessKey(key string) AppOption {
 func WithStorageSecretKey(key string) AppOption {
 	return func(o *ApplicationConfig) {
 		o.Distributed.StorageSecretKey = key
+	}
+}
+
+// WithPromptCacheStorage sets the bucket of the cluster copy of the prompt
+// cache.
+func WithPromptCacheStorage(s PromptCacheStorage) AppOption {
+	return func(o *ApplicationConfig) {
+		o.Distributed.PromptCacheStorage = s
 	}
 }
 
@@ -406,6 +514,18 @@ func WithModelLoadWait(d time.Duration) AppOption {
 	}
 }
 
+// WithModelLoadStall sets how long a running load may make no progress before
+// a request starts another load of the model on another node. A zero d means
+// never.
+func WithModelLoadStall(d time.Duration) AppOption {
+	return func(o *ApplicationConfig) {
+		if d == 0 {
+			d = ModelLoadStallNever
+		}
+		o.Distributed.ModelLoadStall = d
+	}
+}
+
 // WithModelConfigResyncInterval sets how often a frontend resyncs its model
 // configs from the shared models directory. Zero means the default.
 func WithModelConfigResyncInterval(d time.Duration) AppOption {
@@ -422,6 +542,13 @@ func WithModelConfigResyncInterval(d time.Duration) AppOption {
 func WithStaleNodeThreshold(d time.Duration) AppOption {
 	return func(o *ApplicationConfig) {
 		o.Distributed.StaleNodeThreshold = d
+	}
+}
+
+// WithDrainTimeout sets the default deadline of a node drain.
+func WithDrainTimeout(d time.Duration) AppOption {
+	return func(o *ApplicationConfig) {
+		o.Distributed.DrainTimeout = d
 	}
 }
 
@@ -552,7 +679,9 @@ const (
 	DefaultMCPToolTimeout      = 360 * time.Second
 	DefaultMCPDiscoveryTimeout = 60 * time.Second
 	DefaultWorkerWaitTimeout   = 5 * time.Minute
-	DefaultDrainTimeout        = 30 * time.Second
+	// DefaultDrainTimeout is the deadline of a node drain. It matches
+	// nodes.DefaultDrainTimeout.
+	DefaultDrainTimeout        = 10 * time.Minute
 	DefaultHealthCheckInterval = 15 * time.Second
 	// A beat that only refreshes the timestamp is now dropped until the
 	// checkpoint interval elapses, so the persisted column is up to one
@@ -570,7 +699,16 @@ const (
 	// LocalAI (with progress the client can act on) rather than from a proxy
 	// dropping the connection.
 	DefaultModelLoadWait = 60 * time.Second
+	// DefaultModelLoadStall is how long a running load may sit without
+	// progress before requests start a load on another node. A checkpoint
+	// load reports no progress while the backend reads its weights, so this
+	// is well above the time of a healthy phase change.
+	DefaultModelLoadStall = 5 * time.Minute
 )
+
+// ModelLoadStallNever records LOCALAI_MODEL_LOAD_STALL=0: requests never start
+// a second load because the first one stalls.
+const ModelLoadStallNever = -1 * time.Second
 
 // ModelLoadWaitUnbounded records LOCALAI_MODEL_LOAD_WAIT=0 — "wait as long as
 // it takes" — which a plain zero cannot express, since zero also means "unset,
@@ -648,7 +786,7 @@ func (c DistributedConfig) WorkerWaitTimeoutOrDefault() time.Duration {
 	return cmp.Or(c.WorkerWaitTimeout, DefaultWorkerWaitTimeout)
 }
 
-// DrainTimeoutOrDefault returns the configured timeout or the default.
+// DrainTimeoutOrDefault returns the configured drain deadline or the default.
 func (c DistributedConfig) DrainTimeoutOrDefault() time.Duration {
 	return cmp.Or(c.DrainTimeout, DefaultDrainTimeout)
 }

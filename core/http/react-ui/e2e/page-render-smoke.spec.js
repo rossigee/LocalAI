@@ -17,7 +17,6 @@ const PAGES = [
   ['/app/usage', 'Usage'],
   ['/app/traffic', 'Traffic overview'],
   ['/app/traffic/models', 'Traffic models'],
-  ['/app/traffic/host', 'GPU and host'],
   ['/app/traffic/prometheus', 'Prometheus'],
   ['/app/traces', 'Traces'],
   ['/app/middleware', 'Middleware'],
@@ -25,8 +24,7 @@ const PAGES = [
   ['/app/models', 'Models'],
   ['/app/operate', 'Operate overview'],
   ['/app/backends', 'Backends'],
-  ['/app/activity', 'Activity'],
-  ['/app/updates', 'Updates'],
+  ['/app/changes', 'Changes'],
   ['/app/settings', 'Settings'],
   ['/app/nodes', 'Nodes'],
   ['/app/scheduling', 'Placement rules'],
@@ -52,9 +50,9 @@ test.describe('Page render smoke', () => {
 const ADDON_PAGES = [
   ['/app/addons/talk/talk', 'Talk', '.talk-page'],
   ['/app/addons/studio/studio', 'Studio', '[data-testid="studio-overview"]'],
-  ['/app/addons/studio/studio/threed', 'Studio 3D', '.ws-title'],
+  ['/app/addons/studio/studio/threed', 'Studio 3D', '.studio-ws-title'],
   ['/app/addons/talk/talk', 'Talk (old address)', '.talk-page'],
-  ['/app/addons/studio/studio/threed', 'Studio 3D (old address)', '.ws-title'],
+  ['/app/addons/studio/studio/threed', 'Studio 3D (old address)', '.studio-ws-title'],
 ]
 
 test.describe('Add-on page render smoke', () => {

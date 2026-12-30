@@ -12,55 +12,48 @@ upstream:
 overlay: develop-ci
 
 # Each entry: name = local branch to merge (or origin/<name> if no local branch).
+# The -r2 branches are one stack: each contains the ones listed above it.
+# Rebase them together (git rebase --update-refs from the last one).
 branches:
-  - name: feat/chat-message-timestamps
-    description: "Show when each chat message was written."
-    upstream_pr: 13816
-  - name: fix/addon-library-sources
-    description: "Show only add-on libraries in Find add-ons; clear a stale source filter."
-    upstream_pr: 13818
-  - name: feat/oidc-groups-project-access
+  - name: feat/oidc-groups-project-access-r2
     description: "OIDC groups claim + project group access via workspace grants."
     upstream_pr: null
-  - name: feat/studio-user-id-scope-clean
-    description: "Admin ?user_id= impersonation on skill endpoints and agent move, rebased on current upstream."
+  - name: feat/studio-user-id-scope-r2
+    description: "Admin ?user_id= impersonation on skill endpoints and agent move."
     upstream_pr: null
-  - name: feat/user-id-impersonation-everywhere-clean
-    description: "Honor admin ?user_id= on every user-owned route; stacked on studio-user-id-scope-clean."
+  - name: feat/user-id-impersonation-r2
+    description: "Honor admin ?user_id= on every user-owned route."
     upstream_pr: null
-  - name: fix/aggregate-prefer-discrete-gpu
-    description: "Do not add an APU's shared memory to a discrete GPU's VRAM aggregate."
-    upstream_pr: 13819
-  - name: feat/mail-addon-allow-private-clean
+  - name: feat/mail-addon-allow-private-r2
     description: "Let the Mail add-on reach a private mail server when the host allows it."
     upstream_pr: 13820
-  - name: fix/supervisor-egress-owner-store
+  - name: fix/sandbox-bknst-ca-r2
+    description: "Trust the BKNST root CA in sandbox guest images (fork only)."
+    upstream_pr: null
+  - name: fix/mcpconns-session-r2
+    description: "Reconnect a dead MCP session, and do not close it under parallel calls."
+    upstream_pr: null
+  - name: fix/supervisor-egress-owner-store-r2
     description: "Read supervisor EgressAllowPrivate from the owner host-settings store at each launch."
     upstream_pr: null
-  - name: fix/nats-frontend-p2p-subjects-clean
-    description: "Grant the frontend NATS user p2p.> so it can use p2p.owner.changed."
-    upstream_pr: 13821
-  - name: fix/chat-send-edit-noop
-    description: "Resend when a chat message edit is unchanged; Send edit was a silent no-op."
-    upstream_pr: 13800
-  - name: fix/mcpconns-close-after-batch-github
-    description: "Close a broken MCP session only when the last parallel call returns, not under its siblings."
-    upstream_pr: null
-  - name: fix/mail-search-ghost-filter
+  - name: fix/mail-search-ghost-filter-r2
     description: "Skip deleted-but-not-expunged (ghost) UIDs when paging Mail search results."
     upstream_pr: null
-  - name: feat/plain-chat-default-setup
+  - name: feat/plain-chat-default-setup-r2
     description: "Start plain API chats from the person's default composer setup (setups.json)."
     upstream_pr: null
-  - name: fix/log-noise-prompts-denials
-    description: "No per-poll/per-call error lines for expected denials and absent MCP prompts; retry the addon owner lock."
+  - name: fix/log-noise-prompts-denials-r2
+    description: "No per-poll/per-call error lines for expected denials and absent MCP prompts; report a busy addon owner lock."
     upstream_pr: null
-  - name: fix/vram-estimate-hybrid-kv
+  - name: fix/vram-estimate-hybrid-kv-r2
     description: "Charge KV only for the full-attention layers of hybrid models."
     upstream_pr: null
-  - name: fix/mcp-distributed-server-selection-clean
+  - name: feat/db-tracing-r2
+    description: "Trace database calls as child spans of requests."
+    upstream_pr: null
+  - name: fix/mcp-distributed-server-selection-r2
     description: "Apply the chosen MCP servers on agent workers, not every server of the model."
     upstream_pr: null
-  - name: fix/auth-db-pool-limit
+  - name: fix/auth-db-pool-limit-r2
     description: "Bound the PostgreSQL connection pool, so that a stall cannot take every slot of a shared server."
     upstream_pr: null

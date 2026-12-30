@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mudler/LocalAI/core/privacy"
+	"github.com/mudler/LocalAI/core/services/buildtrace"
 	"github.com/mudler/LocalAI/core/services/studio/executionrequest"
 	"github.com/mudler/LocalAI/core/services/studio/session"
 	model "github.com/mudler/LocalAI/pkg/addons/model/executionstatus"
@@ -72,6 +74,11 @@ type executionObservation struct {
 	addon     string
 	detail    func() ExecutionDetail
 	provider  ExecutionObserver
+	// backendRuns keeps, by add-on, what runsImages learned from the add-on's
+	// status. backendMu is its own lock: the read it guards is slow, and mu
+	// must stay free.
+	backendMu   sync.Mutex
+	backendRuns map[string]bool
 }
 
 // executionScope borrows existing outer state. Nested consumers must not close
@@ -95,6 +102,9 @@ func (s *Service) executionScope(ctx context.Context, user, conversation string)
 }
 func (s *Service) productScope(ctx context.Context, x session.Access) (context.Context, func()) {
 	a := x.Actor()
+	// Every tool call and model request of an incognito chat carries its
+	// level, so whatever the turn reaches keeps only what the level allows.
+	ctx = privacy.WithLevel(ctx, s.incognito.Level(a.ChatID))
 	return s.executionScope(ctx, a.Principal, a.ChatID)
 }
 
@@ -164,7 +174,9 @@ func ObserveExecution(ctx context.Context, user, addon string) (model.Value, Exe
 	if addon != scopeAddon {
 		return model.Unknown(), ExecutionDetail{Failure: UnknownNotSelected}
 	}
+	observed := buildtrace.Start(ctx, "addon:"+addon+":status")
 	value := request.Observe(ctx)
+	observed()
 	d := read()
 	if value.Readiness == model.UnknownReadiness {
 		failure := cmp.Or(d.Failure, UnknownReportedUnknown)

@@ -193,12 +193,6 @@ func (h *Commands) InstallTimeout() time.Duration {
 	return 0
 }
 
-func (h *Commands) InstallBackendForce(nodeID, backendType, galleriesJSON, uri, name, alias string, replicaIndex int, opID string, onProgress func(workerctl.BackendInstallProgressEvent)) (*workerctl.BackendInstallReply, error) {
-	return call(context.Background(), h.t, nodeID, func(r *WorkerRoute) (*workerctl.BackendInstallReply, error) {
-		return r.Commands.InstallBackendForce(nodeID, backendType, galleriesJSON, uri, name, alias, replicaIndex, opID, onProgress)
-	})
-}
-
 // Files forwards file staging to the route of each node.
 type Files struct {
 	t *RouteTable
@@ -233,6 +227,12 @@ func (h *Files) AllocRemoteTemp(ctx context.Context, nodeID string) (string, err
 	})
 }
 
+func (h *Files) ReleaseRemoteTemp(ctx context.Context, nodeID, remotePath string) error {
+	return call0(ctx, h.t, nodeID, func(r *WorkerRoute) error {
+		return r.Files.ReleaseRemoteTemp(ctx, nodeID, remotePath)
+	})
+}
+
 func (h *Files) StageRemoteToStore(ctx context.Context, nodeID, remotePath, key string) error {
 	return call0(ctx, h.t, nodeID, func(r *WorkerRoute) error {
 		return r.Files.StageRemoteToStore(ctx, nodeID, remotePath, key)
@@ -248,6 +248,20 @@ func (h *Files) ReleaseRemote(ctx context.Context, nodeID, key string) error {
 func (h *Files) ListRemoteDir(ctx context.Context, nodeID, keyPrefix string) ([]string, error) {
 	return call(ctx, h.t, nodeID, func(r *WorkerRoute) ([]string, error) {
 		return r.Files.ListRemoteDir(ctx, nodeID, keyPrefix)
+	})
+}
+
+var _ nodes.RemoteFileSizer = (*Files)(nil)
+
+// RemoteFileSize asks the route of the node. A route that cannot tell (S3
+// staging) answers errors.ErrUnsupported.
+func (h *Files) RemoteFileSize(ctx context.Context, nodeID, key string) (int64, error) {
+	return call(ctx, h.t, nodeID, func(r *WorkerRoute) (int64, error) {
+		sizer, ok := r.Files.(nodes.RemoteFileSizer)
+		if !ok {
+			return 0, errors.ErrUnsupported
+		}
+		return sizer.RemoteFileSize(ctx, nodeID, key)
 	})
 }
 
@@ -383,5 +397,95 @@ func (h *Commands) PrefetchModelFiles(ctx context.Context, nodeID string, req wo
 			return nil, fmt.Errorf("%w: the %s route does not send model.prefetch", nodes.ErrNoRoute, r.Kind)
 		}
 		return p.PrefetchModelFiles(ctx, nodeID, req, timeout)
+	})
+}
+
+var _ nodes.PromptCacheControl = (*Commands)(nil)
+
+// promptCacheOf returns the prompt cache verbs of a route, or a not-started
+// error that moves the call to the next route of the node.
+func promptCacheOf(r *WorkerRoute) (nodes.PromptCacheControl, error) {
+	if p, ok := r.Commands.(nodes.PromptCacheControl); ok {
+		return p, nil
+	}
+	return nil, fmt.Errorf("%w: the %s route does not send the prompt cache verbs", nodes.ErrNoRoute, r.Kind)
+}
+
+// PromptCacheSync sends promptcache.sync on the routes of the node.
+func (h *Commands) PromptCacheSync(ctx context.Context, nodeID string, req workerctl.PromptCacheSyncRequest, timeout time.Duration) (*workerctl.PromptCacheSyncReply, error) {
+	return call(ctx, h.t, nodeID, func(r *WorkerRoute) (*workerctl.PromptCacheSyncReply, error) {
+		p, err := promptCacheOf(r)
+		if err != nil {
+			return nil, err
+		}
+		return p.PromptCacheSync(ctx, nodeID, req, timeout)
+	})
+}
+
+// PromptCacheUsage sends promptcache.usage on the routes of the node.
+func (h *Commands) PromptCacheUsage(ctx context.Context, nodeID string, timeout time.Duration) (*workerctl.PromptCacheUsageReply, error) {
+	return call(ctx, h.t, nodeID, func(r *WorkerRoute) (*workerctl.PromptCacheUsageReply, error) {
+		p, err := promptCacheOf(r)
+		if err != nil {
+			return nil, err
+		}
+		return p.PromptCacheUsage(ctx, nodeID, timeout)
+	})
+}
+
+// PromptCachePull sends promptcache.pull on the routes of the node.
+func (h *Commands) PromptCachePull(ctx context.Context, nodeID string, req workerctl.PromptCachePullRequest, timeout time.Duration) (*workerctl.PromptCachePullReply, error) {
+	return call(ctx, h.t, nodeID, func(r *WorkerRoute) (*workerctl.PromptCachePullReply, error) {
+		p, err := promptCacheOf(r)
+		if err != nil {
+			return nil, err
+		}
+		return p.PromptCachePull(ctx, nodeID, req, timeout)
+	})
+}
+
+var _ nodes.PreviousBuildControl = (*Commands)(nil)
+
+// BackendPrevious sends backend.previous on the routes of the node.
+func (h *Commands) BackendPrevious(ctx context.Context, nodeID string, req workerctl.BackendPreviousRequest) (*workerctl.BackendUpgradeReply, error) {
+	return call(ctx, h.t, nodeID, func(r *WorkerRoute) (*workerctl.BackendUpgradeReply, error) {
+		p, ok := r.Commands.(nodes.PreviousBuildControl)
+		if !ok {
+			return nil, fmt.Errorf("%w: the %s route does not send backend.previous", nodes.ErrNoRoute, r.Kind)
+		}
+		return p.BackendPrevious(ctx, nodeID, req)
+	})
+}
+
+var _ nodes.ReclaimControl = (*Commands)(nil)
+
+// reclaimOf returns the storage reclaim verbs of a route, or a not-started
+// error that moves the call to the next route of the node.
+func reclaimOf(r *WorkerRoute) (nodes.ReclaimControl, error) {
+	if p, ok := r.Commands.(nodes.ReclaimControl); ok {
+		return p, nil
+	}
+	return nil, fmt.Errorf("%w: the %s route does not send the reclaim verbs", nodes.ErrNoRoute, r.Kind)
+}
+
+// ReclaimStatus sends reclaim.status on the routes of the node.
+func (h *Commands) ReclaimStatus(ctx context.Context, nodeID string, req workerctl.ReclaimStatusRequest, timeout time.Duration) (*workerctl.ReclaimStatusReply, error) {
+	return call(ctx, h.t, nodeID, func(r *WorkerRoute) (*workerctl.ReclaimStatusReply, error) {
+		p, err := reclaimOf(r)
+		if err != nil {
+			return nil, err
+		}
+		return p.ReclaimStatus(ctx, nodeID, req, timeout)
+	})
+}
+
+// ReclaimRun sends reclaim.run on the routes of the node.
+func (h *Commands) ReclaimRun(ctx context.Context, nodeID string, req workerctl.ReclaimRunRequest, timeout time.Duration) (*workerctl.ReclaimRunReply, error) {
+	return call(ctx, h.t, nodeID, func(r *WorkerRoute) (*workerctl.ReclaimRunReply, error) {
+		p, err := reclaimOf(r)
+		if err != nil {
+			return nil, err
+		}
+		return p.ReclaimRun(ctx, nodeID, req, timeout)
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"time"
@@ -42,6 +43,24 @@ func embeddingItem(embeddings []float32, index int, encodingFormat string) schem
 	return schema.Item{Embedding: embeddings, Index: index, Object: "embedding"}
 }
 
+// requestContextErr returns the cancellation/deadline error if either the
+// request-scoped LocalAI context or the underlying HTTP request context is done.
+// Checking both avoids the goroutine scheduling race in middleware/request.go
+// when the client disconnects.
+func requestContextErr(c echo.Context, input *schema.OpenAIRequest) error {
+	if input != nil && input.Context != nil {
+		if err := input.Context.Err(); err != nil {
+			return err
+		}
+	}
+	if c != nil && c.Request() != nil {
+		if err := c.Request().Context().Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // EmbeddingsEndpoint is the OpenAI Embeddings API endpoint https://platform.openai.com/docs/api-reference/embeddings
 // LocalAI extensions: a chat conversation can be embedded by sending
 // `messages` (mutually exclusive with `input`; one conversation per request,
@@ -71,6 +90,16 @@ func EmbeddingsEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 
+		// The OpenAI API takes "float" (the default) or "base64" and answers
+		// 400 for anything else. Falling back to float arrays for an unknown
+		// value hands a client that asked for base64 (misspelt or cased
+		// differently) a JSON array it then tries to decode as a string.
+		switch input.EncodingFormat {
+		case "", "float", "base64":
+		default:
+			return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("encoding_format %q is not supported: use \"float\" or \"base64\"", input.EncodingFormat))
+		}
+
 		if len(input.Messages) > 0 {
 			// One conversation per request: messages[] renders to a single
 			// input string, so it cannot be combined with input.
@@ -89,40 +118,58 @@ func EmbeddingsEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 			modelConfig.InputStrings = append(modelConfig.InputStrings, rendered)
 		}
 
+		// An empty string, an empty array or a missing input leaves nothing
+		// to embed. Answer 400 like the OpenAI API instead of an empty list,
+		// which a client reads as a successful call with data[0] missing.
+		if len(modelConfig.InputStrings) == 0 && len(modelConfig.InputToken) == 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, "input is required: send a non-empty string, an array of strings or an array of token ids")
+		}
+
 		xlog.Debug("Parameter Config", "config", modelConfig)
 		items := []schema.Item{}
+		// Each input is a separate backend call and tokenization, so usage is
+		// the sum of the counts.
+		promptTokens := 0
 
 		for i, s := range modelConfig.InputToken {
+			if err := requestContextErr(c, input); err != nil {
+				return err
+			}
 			// get the model function to call for the result
 			embedFn, err := backend.ModelEmbedding(input.Context, "", s, ml, *modelConfig, appConfig)
 			if err != nil {
 				return err
 			}
 
-			embeddings, err := embedFn()
+			embeddings, tokens, err := embedFn()
 			if err != nil {
 				if backend.IsEmbeddingPoolingCompatibilityError(err) {
 					return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 				}
 				return err
 			}
+			promptTokens += tokens
 			items = append(items, embeddingItem(embeddings, i, input.EncodingFormat))
 		}
 
 		for i, s := range modelConfig.InputStrings {
+			if err := requestContextErr(c, input); err != nil {
+				return err
+			}
 			// get the model function to call for the result
 			embedFn, err := backend.ModelEmbedding(input.Context, s, []int{}, ml, *modelConfig, appConfig)
 			if err != nil {
 				return err
 			}
 
-			embeddings, err := embedFn()
+			embeddings, tokens, err := embedFn()
 			if err != nil {
 				if backend.IsEmbeddingPoolingCompatibilityError(err) {
 					return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 				}
 				return err
 			}
+			promptTokens += tokens
 			items = append(items, embeddingItem(embeddings, i, input.EncodingFormat))
 		}
 
@@ -135,18 +182,16 @@ func EmbeddingsEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, eva
 			Data:    items,
 			Object:  "list",
 		}
+		if promptTokens > 0 {
+			resp.Usage = &schema.OpenAIUsage{PromptTokens: promptTokens, TotalTokens: promptTokens}
+		}
 
 		jsonResult, _ := json.Marshal(resp)
 		xlog.Debug("Response", "response", string(jsonResult))
 
-		// LocalAI's embeddings endpoint does not currently track per-call
-		// token counts (the gRPC Embedding RPC returns a vector, not a
-		// usage block), so we stamp with zeros. The point of stamping is
-		// that the billing pipeline still sees the request and emits the
-		// localai_billed_requests_total counter; without this the call
-		// would be silently dropped by the unrecorded-counter path. When
-		// embeddings learn to report usage, swap the zeros for real counts.
-		middleware.StampUsage(c, input.Model, 0, 0)
+		// Stamp the count, or zero. A zero stamp still records the request in
+		// localai_billed_requests_total; embeddings have no completion tokens.
+		middleware.StampUsage(c, input.Model, promptTokens, 0)
 
 		// Return the prediction in the response body
 		return c.JSON(200, resp)

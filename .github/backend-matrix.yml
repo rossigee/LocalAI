@@ -1,6 +1,7 @@
 ---
 # Matrix data for backend container image builds.
 # Consumed by scripts/changed-backends.js for both backend.yml and backend_pr.yml.
+# Every backend named here must also be listed in .github/backend-index.json.
 # This file is NOT a workflow — it has no top-level 'on:' or 'jobs:'.
 #
 # OS / platform coverage — READ THIS WHEN ADDING A BACKEND
@@ -24,14 +25,16 @@
 # Adding a backend to `includeDarwin:` is more than one line — see the darwin
 # checklist in .agents/adding-backends.md (includeDarwin entry, the index.yaml
 # `metal:` capability + `metal-<backend>` image entries, a `run.sh` Darwin/DYLD
-# branch for C/C++ backends, and the inferBackendPathDarwin case in
-# scripts/lib/backend-filter.mjs so the path filter actually builds it).
+# branch for C/C++ backends, and the "darwin" entry in os of
+# .github/backend-index.json so the path filter actually builds it).
 #
-# Windows builds are bespoke for now: every entry builds via a per-backend make
-# target + MSYS2 build script (see scripts/build/llama-cpp-windows.sh), the
+# Windows builds: llama-cpp builds via a bespoke make target + MSYS2 build script
+# (see scripts/build/llama-cpp-windows.sh); pure-Go backends (CGO_ENABLED=0, e.g.
+# localai-proxy, cloud-proxy) build via scripts/build/golang-windows.sh and need only a
+# run.ps1 launcher next to run.sh. Every entry also needs the
 # index.yaml `windows:` capability + `windows-<backend>` image entries, a
-# run-windows launcher next to run.sh, and the inferBackendPathWindows case in
-# scripts/lib/backend-filter.mjs.
+# run-windows launcher next to run.sh, and the "windows" entry in os of
+# .github/backend-index.json.
 
 # Linux matrix (consumed by backend-jobs).
 include:
@@ -141,25 +144,6 @@ include:
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
-  # tinygrad ships a single image — its CPU device uses bundled
-  # libLLVM, and its CUDA / HIP / Metal devices dlopen the host
-  # driver libraries at runtime via tinygrad's ctypes autogen
-  # wrappers. There is no toolkit-version split because tinygrad
-  # generates kernels itself (PTX renderer for CUDA) and never
-  # links against cuDNN/cuBLAS/torch.
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-tinygrad'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'true'
-    backend: "tinygrad"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
   - build-type: ''
     cuda-major-version: ""
     cuda-minor-version: ""
@@ -177,19 +161,6 @@ include:
   - build-type: ''
     cuda-major-version: ""
     cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-whisper-medusa'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'true'
-    backend: "whisper-medusa"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
     platforms: 'linux/arm64'
     platform-tag: 'arm64'
     tag-latest: 'auto'
@@ -198,47 +169,6 @@ include:
     base-image: "ubuntu:24.04"
     skip-drivers: 'true'
     backend: "whisperx"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    platform-tag: 'amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-faster-whisper'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'true'
-    backend: "faster-whisper"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/arm64'
-    platform-tag: 'arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-faster-whisper'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'true'
-    backend: "faster-whisper"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-ace-step'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'true'
-    backend: "ace-step"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -341,19 +271,6 @@ include:
     cuda-minor-version: "8"
     platforms: 'linux/amd64'
     tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-vibevoice'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "vibevoice"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "8"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
     tag-suffix: '-gpu-nvidia-cuda-12-qwen-asr'
     runs-on: 'ubuntu-latest'
     base-image: "ubuntu:24.04"
@@ -372,32 +289,6 @@ include:
     base-image: "ubuntu:24.04"
     skip-drivers: 'false'
     backend: "funasr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "8"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-nemo'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "nemo"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "8"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-qwen-tts'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "qwen-tts"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -490,54 +381,6 @@ include:
     cuda-minor-version: "8"
     platforms: 'linux/amd64'
     tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-turboquant'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-cuda-12-amd64'
-    # bigger-runner: same rationale as -gpu-nvidia-cuda-12-llama-cpp above
-    # (observed 6h5m wall-clock on v4.2.1, just past the 6h job timeout).
-    runs-on: 'bigger-runner'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "turboquant"
-    dockerfile: "./backend/Dockerfile.turboquant"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "8"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-bonsai'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-cuda-12-amd64'
-    # bigger-runner: same rationale as -gpu-nvidia-cuda-12-llama-cpp above
-    # (observed 6h5m wall-clock on v4.2.1, just past the 6h job timeout).
-    runs-on: 'bigger-runner'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "bonsai"
-    dockerfile: "./backend/Dockerfile.bonsai"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "8"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-olala'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-cuda-12-amd64'
-    # bigger-runner: same rationale as -gpu-nvidia-cuda-12-llama-cpp above
-    # (observed 6h5m wall-clock on v4.2.1, just past the 6h job timeout).
-    runs-on: 'bigger-runner'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "olala"
-    dockerfile: "./backend/Dockerfile.olala"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "8"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
     tag-suffix: '-gpu-nvidia-cuda-12-vllm'
     runs-on: 'ubuntu-latest'
     base-image: "ubuntu:24.04"
@@ -616,19 +459,6 @@ include:
     cuda-minor-version: "8"
     platforms: 'linux/amd64'
     tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-ace-step'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "ace-step"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "8"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
     tag-suffix: '-gpu-nvidia-cuda-12-trl'
     runs-on: 'ubuntu-latest'
     base-image: "ubuntu:24.04"
@@ -655,63 +485,11 @@ include:
     cuda-minor-version: "8"
     platforms: 'linux/amd64'
     tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-faster-whisper'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "faster-whisper"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "1"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-whisper-medusa'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "whisper-medusa"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "8"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
     tag-suffix: '-gpu-nvidia-cuda-12-whisperx'
     runs-on: 'ubuntu-latest'
     base-image: "ubuntu:24.04"
     skip-drivers: 'false'
     backend: "whisperx"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "9"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-coqui'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "coqui"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "8"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-outetts'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "outetts"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -941,6 +719,19 @@ include:
     cuda-minor-version: "8"
     platforms: 'linux/amd64'
     tag-latest: 'auto'
+    tag-suffix: '-gpu-nvidia-cuda-12-avatarforcing-cpp'
+    runs-on: 'ubuntu-latest'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "avatarforcing-cpp"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  - build-type: 'cublas'
+    cuda-major-version: "12"
+    cuda-minor-version: "8"
+    platforms: 'linux/amd64'
+    tag-latest: 'auto'
     tag-suffix: '-gpu-nvidia-cuda-12-acestep-cpp'
     runs-on: 'ubuntu-latest'
     base-image: "ubuntu:24.04"
@@ -1019,19 +810,6 @@ include:
     cuda-minor-version: "8"
     platforms: 'linux/amd64'
     tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-rfdetr'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "rfdetr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "8"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
     tag-suffix: '-gpu-nvidia-cuda-12-insightface'
     runs-on: 'ubuntu-latest'
     base-image: "ubuntu:24.04"
@@ -1053,19 +831,6 @@ include:
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "8"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-12-neutts'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "neutts"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
   # cuda 13
   - build-type: 'cublas'
     cuda-major-version: "13"
@@ -1077,19 +842,6 @@ include:
     base-image: "ubuntu:24.04"
     skip-drivers: 'false'
     backend: "rerankers"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-13-vibevoice'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "vibevoice"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -1116,32 +868,6 @@ include:
     base-image: "ubuntu:24.04"
     skip-drivers: 'false'
     backend: "funasr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-13-nemo'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "nemo"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-13-qwen-tts'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "qwen-tts"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -1216,74 +942,21 @@ include:
   - build-type: 'cublas'
     cuda-major-version: "13"
     cuda-minor-version: "0"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-13-turboquant'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-cuda-13-amd64'
-    # bigger-runner: observed 6h5m wall-clock on v4.2.1 — at the GHA timeout.
-    runs-on: 'bigger-runner'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "turboquant"
-    dockerfile: "./backend/Dockerfile.turboquant"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-13-bonsai'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-cuda-13-amd64'
-    # bigger-runner: observed 6h5m wall-clock on v4.2.1 — at the GHA timeout.
-    runs-on: 'bigger-runner'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "bonsai"
-    dockerfile: "./backend/Dockerfile.bonsai"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
     platforms: 'linux/arm64'
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-llama-cpp'
     builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-cuda-13-arm64'
+    # llama.cpp's default CUDA 13 list has no Thor (sm_110) kernels, so the
+    # driver JIT-compiles the compute_90 PTX on the first request after every
+    # start and runs slower afterwards. This is that default list plus 110-real;
+    # 121a-real stays for DGX Spark (GB10), which uses the same image.
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     runs-on: 'ubuntu-24.04-arm'
     ubuntu-version: '2404'
     backend: "llama-cpp"
     dockerfile: "./backend/Dockerfile.llama-cpp"
-    context: "./"
-  - build-type: 'cublas'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
-    platforms: 'linux/arm64'
-    skip-drivers: 'false'
-    tag-latest: 'auto'
-    tag-suffix: '-nvidia-l4t-cuda-13-arm64-turboquant'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-cuda-13-arm64'
-    base-image: "ubuntu:24.04"
-    runs-on: 'ubuntu-24.04-arm'
-    ubuntu-version: '2404'
-    backend: "turboquant"
-    dockerfile: "./backend/Dockerfile.turboquant"
-    context: "./"
-  - build-type: 'cublas'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
-    platforms: 'linux/arm64'
-    skip-drivers: 'false'
-    tag-latest: 'auto'
-    tag-suffix: '-nvidia-l4t-cuda-13-arm64-bonsai'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-cuda-13-arm64'
-    base-image: "ubuntu:24.04"
-    runs-on: 'ubuntu-24.04-arm'
-    ubuntu-version: '2404'
-    backend: "bonsai"
-    dockerfile: "./backend/Dockerfile.bonsai"
     context: "./"
   - build-type: 'cublas'
     cuda-major-version: "13"
@@ -1295,7 +968,7 @@ include:
     base-image: "nvidia/cuda:13.0.0-devel-ubuntu24.04"
     skip-drivers: 'true'
     backend: "ds4"
-    dockerfile: "./backend/Dockerfile.ds4"
+    dockerfile: "./backend/Dockerfile.golang"
     context: "./"
     ubuntu-version: '2404'
   - build-type: 'cublas'
@@ -1309,7 +982,7 @@ include:
     runs-on: 'ubuntu-24.04-arm'
     ubuntu-version: '2404'
     backend: "ds4"
-    dockerfile: "./backend/Dockerfile.ds4"
+    dockerfile: "./backend/Dockerfile.golang"
     context: "./"
   - build-type: 'cublas'
     cuda-major-version: "13"
@@ -1394,19 +1067,6 @@ include:
     cuda-minor-version: "0"
     platforms: 'linux/amd64'
     tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-13-ace-step'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "ace-step"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
     tag-suffix: '-gpu-nvidia-cuda-13-trl'
     runs-on: 'ubuntu-latest'
     base-image: "ubuntu:24.04"
@@ -1415,19 +1075,6 @@ include:
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
-  - build-type: 'l4t'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
-    platforms: 'linux/arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-nvidia-l4t-cuda-13-arm64-vibevoice'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    ubuntu-version: '2404'
-    backend: "vibevoice"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
   - build-type: 'l4t'
     cuda-major-version: "13"
     cuda-minor-version: "0"
@@ -1452,19 +1099,6 @@ include:
     skip-drivers: 'false'
     ubuntu-version: '2404'
     backend: "funasr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-  - build-type: 'l4t'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
-    platforms: 'linux/arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-nvidia-l4t-cuda-13-arm64-qwen-tts'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    ubuntu-version: '2404'
-    backend: "qwen-tts"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
   - build-type: 'l4t'
@@ -1649,19 +1283,6 @@ include:
     backend: "whisperx"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
-  - build-type: 'l4t'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
-    platforms: 'linux/arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-nvidia-l4t-cuda-13-arm64-faster-whisper'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    ubuntu-version: '2404'
-    backend: "faster-whisper"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
   - build-type: 'cublas'
     cuda-major-version: "13"
     cuda-minor-version: "0"
@@ -1672,19 +1293,6 @@ include:
     base-image: "ubuntu:24.04"
     skip-drivers: 'false'
     backend: "kokoro"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'cublas'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-13-faster-whisper'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "faster-whisper"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -1812,6 +1420,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-stablediffusion-ggml'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -1825,6 +1434,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-trellis2cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -1890,6 +1500,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-sam3-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -1903,6 +1514,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-rfdetr-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -1916,6 +1528,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-locate-anything-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -1929,6 +1542,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-depth-anything-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -2003,10 +1617,24 @@ include:
   - build-type: 'cublas'
     cuda-major-version: "13"
     cuda-minor-version: "0"
+    platforms: 'linux/amd64'
+    tag-latest: 'auto'
+    tag-suffix: '-gpu-nvidia-cuda-13-avatarforcing-cpp'
+    runs-on: 'ubuntu-latest'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "avatarforcing-cpp"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  - build-type: 'cublas'
+    cuda-major-version: "13"
+    cuda-minor-version: "0"
     platforms: 'linux/arm64'
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-whisper'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -2020,6 +1648,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-crispasr'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -2033,6 +1662,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-parakeet-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -2051,6 +1681,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-nemo-speech-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -2064,12 +1695,26 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-moss-transcribe-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
     backend: "moss-transcribe-cpp"
     dockerfile: "./backend/Dockerfile.golang"
     context: "./"
+  - build-type: 'cublas'
+    cuda-major-version: "13"
+    cuda-minor-version: "0"
+    platforms: 'linux/arm64'
+    tag-latest: 'auto'
+    tag-suffix: '-nvidia-l4t-cuda-13-arm64-avatarforcing-cpp'
+    runs-on: 'ubuntu-24.04-arm'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "avatarforcing-cpp"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
   - build-type: 'cublas'
     cuda-major-version: "13"
     cuda-minor-version: "0"
@@ -2168,6 +1813,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-acestep-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -2181,6 +1827,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-qwen3-tts-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -2194,6 +1841,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-moss-tts-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -2220,6 +1868,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-magpie-tts-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -2233,6 +1882,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-omnivoice-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -2246,25 +1896,13 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-vibevoice-cpp'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
     backend: "vibevoice-cpp"
     dockerfile: "./backend/Dockerfile.golang"
     context: "./"
-  - build-type: 'cublas'
-    cuda-major-version: "13"
-    cuda-minor-version: "0"
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-nvidia-cuda-13-rfdetr'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "rfdetr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
   # hipblas builds
   # ROCm base: rocm/dev-ubuntu-24.04:10.1.0-full for every hipblas entry except
   # the Python backends (Dockerfile.python), which stay on 7.2.1. Their GPU code
@@ -2295,20 +1933,6 @@ include:
     skip-drivers: 'false'
     backend: "llama-cpp"
     dockerfile: "./backend/Dockerfile.llama-cpp"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'hipblas'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-rocm-hipblas-bonsai'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-rocm-amd64'
-    runs-on: 'ubuntu-latest'
-    base-image: "rocm/dev-ubuntu-24.04:10.1.0-full"
-    skip-drivers: 'false'
-    backend: "bonsai"
-    dockerfile: "./backend/Dockerfile.bonsai"
     context: "./"
     ubuntu-version: '2404'
   - build-type: 'hipblas'
@@ -2363,6 +1987,24 @@ include:
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
+  # trl runs on ROCm 10.1: its torch is AMD's 2.12.0+rocm10.1.0 build from
+  # stable.repo.amd.com/rocm/whl-next (see backend/python/trl/install.sh), so the
+  # base is the ROCm 10.1 image. That image already ships the ROCm 10.1 user
+  # space, and the default ROCM_PACKAGES are ROCm 7.x apt names it does not
+  # carry, hence skip-drivers.
+  - build-type: 'hipblas'
+    cuda-major-version: ""
+    cuda-minor-version: ""
+    platforms: 'linux/amd64'
+    tag-latest: 'auto'
+    tag-suffix: '-gpu-rocm-hipblas-trl'
+    runs-on: 'ubuntu-latest'
+    base-image: "rocm/dev-ubuntu-24.04:10.1.0-full"
+    skip-drivers: 'true'
+    backend: "trl"
+    dockerfile: "./backend/Dockerfile.python"
+    context: "./"
+    ubuntu-version: '2404'
   - build-type: 'hipblas'
     cuda-major-version: ""
     cuda-minor-version: ""
@@ -2373,19 +2015,6 @@ include:
     base-image: "rocm/dev-ubuntu-24.04:7.2.1"
     skip-drivers: 'false'
     backend: "diffusers"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'hipblas'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-rocm-hipblas-ace-step'
-    runs-on: 'ubuntu-latest'
-    base-image: "rocm/dev-ubuntu-24.04:7.2.1"
-    skip-drivers: 'false'
-    backend: "ace-step"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -2400,19 +2029,6 @@ include:
     base-image: "rocm/dev-ubuntu-24.04:7.2.1"
     skip-drivers: 'false'
     backend: "kokoro"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'hipblas'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-rocm-hipblas-vibevoice'
-    runs-on: 'ubuntu-latest'
-    base-image: "rocm/dev-ubuntu-24.04:7.2.1"
-    skip-drivers: 'false'
-    backend: "vibevoice"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -2439,32 +2055,6 @@ include:
     base-image: "rocm/dev-ubuntu-24.04:7.2.1"
     skip-drivers: 'false'
     backend: "funasr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'hipblas'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-rocm-hipblas-nemo'
-    runs-on: 'ubuntu-latest'
-    base-image: "rocm/dev-ubuntu-24.04:7.2.1"
-    skip-drivers: 'false'
-    backend: "nemo"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'hipblas'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-rocm-hipblas-qwen-tts'
-    runs-on: 'ubuntu-latest'
-    base-image: "rocm/dev-ubuntu-24.04:7.2.1"
-    skip-drivers: 'false'
-    backend: "qwen-tts"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -2507,32 +2097,6 @@ include:
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
-  - build-type: 'hipblas'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-rocm-hipblas-faster-whisper'
-    runs-on: 'ubuntu-latest'
-    base-image: "rocm/dev-ubuntu-24.04:7.2.1"
-    skip-drivers: 'false'
-    backend: "faster-whisper"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'hipblas'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-rocm-hipblas-coqui'
-    runs-on: 'ubuntu-latest'
-    base-image: "rocm/dev-ubuntu-24.04:7.2.1"
-    skip-drivers: 'false'
-    backend: "coqui"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
     # sycl builds
   - build-type: 'intel'
     cuda-major-version: ""
@@ -2561,34 +2125,6 @@ include:
     dockerfile: "./backend/Dockerfile.llama-cpp"
     context: "./"
     ubuntu-version: '2404'
-  - build-type: 'sycl_f32'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-intel-sycl-f32-turboquant'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-intel-amd64'
-    runs-on: 'ubuntu-latest'
-    base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
-    skip-drivers: 'false'
-    backend: "turboquant"
-    dockerfile: "./backend/Dockerfile.turboquant"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'sycl_f32'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-intel-sycl-f32-bonsai'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-intel-amd64'
-    runs-on: 'ubuntu-latest'
-    base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
-    skip-drivers: 'false'
-    backend: "bonsai"
-    dockerfile: "./backend/Dockerfile.bonsai"
-    context: "./"
-    ubuntu-version: '2404'
   - build-type: 'sycl_f16'
     cuda-major-version: ""
     cuda-minor-version: ""
@@ -2601,34 +2137,6 @@ include:
     skip-drivers: 'false'
     backend: "llama-cpp"
     dockerfile: "./backend/Dockerfile.llama-cpp"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'sycl_f16'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-intel-sycl-f16-turboquant'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-intel-amd64'
-    runs-on: 'ubuntu-latest'
-    base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
-    skip-drivers: 'false'
-    backend: "turboquant"
-    dockerfile: "./backend/Dockerfile.turboquant"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'sycl_f16'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-intel-sycl-f16-bonsai'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-intel-amd64'
-    runs-on: 'ubuntu-latest'
-    base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
-    skip-drivers: 'false'
-    backend: "bonsai"
-    dockerfile: "./backend/Dockerfile.bonsai"
     context: "./"
     ubuntu-version: '2404'
   - build-type: 'intel'
@@ -2683,32 +2191,6 @@ include:
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
-  - build-type: 'intel'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-intel-ace-step'
-    runs-on: 'ubuntu-latest'
-    base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
-    skip-drivers: 'false'
-    backend: "ace-step"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'l4t'
-    cuda-major-version: "12"
-    cuda-minor-version: "0"
-    platforms: 'linux/arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-nvidia-l4t-vibevoice'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "nvcr.io/nvidia/l4t-jetpack:r36.4.0"
-    skip-drivers: 'true'
-    backend: "vibevoice"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2204'
   - build-type: 'l4t'
     cuda-major-version: "12"
     cuda-minor-version: "0"
@@ -2732,19 +2214,6 @@ include:
     base-image: "nvcr.io/nvidia/l4t-jetpack:r36.4.0"
     skip-drivers: 'true'
     backend: "funasr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2204'
-  - build-type: 'l4t'
-    cuda-major-version: "12"
-    cuda-minor-version: "0"
-    platforms: 'linux/arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-nvidia-l4t-qwen-tts'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "nvcr.io/nvidia/l4t-jetpack:r36.4.0"
-    skip-drivers: 'true'
-    backend: "qwen-tts"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2204'
@@ -2865,19 +2334,6 @@ include:
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2204'
-  - build-type: 'l4t'
-    cuda-major-version: "12"
-    cuda-minor-version: "0"
-    platforms: 'linux/arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-nvidia-l4t-faster-whisper'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "nvcr.io/nvidia/l4t-jetpack:r36.4.0"
-    skip-drivers: 'true'
-    backend: "faster-whisper"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2204'
   # SYCL additional backends
   - build-type: 'intel'
     cuda-major-version: ""
@@ -2889,32 +2345,6 @@ include:
     base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
     skip-drivers: 'false'
     backend: "kokoro"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'intel'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-intel-faster-whisper'
-    runs-on: 'ubuntu-latest'
-    base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
-    skip-drivers: 'false'
-    backend: "faster-whisper"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'intel'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-intel-vibevoice'
-    runs-on: 'ubuntu-latest'
-    base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
-    skip-drivers: 'false'
-    backend: "vibevoice"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -2941,32 +2371,6 @@ include:
     base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
     skip-drivers: 'false'
     backend: "funasr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'intel'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-intel-nemo'
-    runs-on: 'ubuntu-latest'
-    base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
-    skip-drivers: 'false'
-    backend: "nemo"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'intel'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-intel-qwen-tts'
-    runs-on: 'ubuntu-latest'
-    base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
-    skip-drivers: 'false'
-    backend: "qwen-tts"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -3006,19 +2410,6 @@ include:
     base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
     skip-drivers: 'false'
     backend: "pocket-tts"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'intel'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-intel-coqui'
-    runs-on: 'ubuntu-latest'
-    base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
-    skip-drivers: 'false'
-    backend: "coqui"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -3087,87 +2478,12 @@ include:
     platforms: 'linux/amd64'
     platform-tag: 'amd64'
     tag-latest: 'auto'
-    tag-suffix: '-cpu-turboquant'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-amd64'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "turboquant"
-    dockerfile: "./backend/Dockerfile.turboquant"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    platform-tag: 'amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-bonsai'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-amd64'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "bonsai"
-    dockerfile: "./backend/Dockerfile.bonsai"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    platform-tag: 'amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-olala'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-amd64'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "olala"
-    dockerfile: "./backend/Dockerfile.olala"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/arm64'
-    platform-tag: 'arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-turboquant'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-arm64'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "turboquant"
-    dockerfile: "./backend/Dockerfile.turboquant"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/arm64'
-    platform-tag: 'arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-bonsai'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-arm64'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "bonsai"
-    dockerfile: "./backend/Dockerfile.bonsai"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    platform-tag: 'amd64'
-    tag-latest: 'auto'
     tag-suffix: '-cpu-ds4'
     runs-on: 'ubuntu-latest'
     base-image: "nvidia/cuda:13.0.0-devel-ubuntu24.04"
     skip-drivers: 'true'
     backend: "ds4"
-    dockerfile: "./backend/Dockerfile.ds4"
+    dockerfile: "./backend/Dockerfile.golang"
     context: "./"
     ubuntu-version: '2404'
   - build-type: ''
@@ -3181,7 +2497,7 @@ include:
     base-image: "nvidia/cuda:13.0.0-devel-ubuntu24.04"
     skip-drivers: 'true'
     backend: "ds4"
-    dockerfile: "./backend/Dockerfile.ds4"
+    dockerfile: "./backend/Dockerfile.golang"
     context: "./"
     ubuntu-version: '2404'
   # privacy-filter: PII/NER token classifier (per-arch native -> manifest merge).
@@ -3413,38 +2729,14 @@ include:
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-arm64-llama-cpp'
     builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-l4t-cuda-12-arm64'
+    # llama.cpp's default CUDA 12 list has no Orin (sm_87) kernels; the sm_86
+    # code runs there but is not built for it. This is that default list for
+    # CUDA 12.6 (JetPack 6) plus 87-real.
+    cuda-docker-arch: '50-virtual;61-virtual;70-virtual;75-virtual;80-virtual;86-real;87-real;89-real;90-virtual'
     base-image: "nvcr.io/nvidia/l4t-jetpack:r36.4.0"
     runs-on: 'ubuntu-24.04-arm'
     backend: "llama-cpp"
     dockerfile: "./backend/Dockerfile.llama-cpp"
-    context: "./"
-    ubuntu-version: '2204'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "0"
-    platforms: 'linux/arm64'
-    skip-drivers: 'false'
-    tag-latest: 'auto'
-    tag-suffix: '-nvidia-l4t-arm64-turboquant'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-l4t-cuda-12-arm64'
-    base-image: "nvcr.io/nvidia/l4t-jetpack:r36.4.0"
-    runs-on: 'ubuntu-24.04-arm'
-    backend: "turboquant"
-    dockerfile: "./backend/Dockerfile.turboquant"
-    context: "./"
-    ubuntu-version: '2204'
-  - build-type: 'cublas'
-    cuda-major-version: "12"
-    cuda-minor-version: "0"
-    platforms: 'linux/arm64'
-    skip-drivers: 'false'
-    tag-latest: 'auto'
-    tag-suffix: '-nvidia-l4t-arm64-bonsai'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-l4t-cuda-12-arm64'
-    base-image: "nvcr.io/nvidia/l4t-jetpack:r36.4.0"
-    runs-on: 'ubuntu-24.04-arm'
-    backend: "bonsai"
-    dockerfile: "./backend/Dockerfile.bonsai"
     context: "./"
     ubuntu-version: '2204'
   - build-type: 'vulkan'
@@ -3477,69 +2769,9 @@ include:
     dockerfile: "./backend/Dockerfile.llama-cpp"
     context: "./"
     ubuntu-version: '2404'
-  - build-type: 'vulkan'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    platform-tag: 'amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-vulkan-turboquant'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-vulkan-amd64'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "turboquant"
-    dockerfile: "./backend/Dockerfile.turboquant"
-    context: "./"
-    ubuntu-version: '2404'
   # Stablediffusion-ggml
-  - build-type: 'vulkan'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    platform-tag: 'amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-vulkan-bonsai'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-vulkan-amd64'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "bonsai"
-    dockerfile: "./backend/Dockerfile.bonsai"
-    context: "./"
-    ubuntu-version: '2404'
   # Stablediffusion-ggml
-  - build-type: 'vulkan'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/arm64'
-    platform-tag: 'arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-vulkan-turboquant'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-vulkan-arm64'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "turboquant"
-    dockerfile: "./backend/Dockerfile.turboquant"
-    context: "./"
-    ubuntu-version: '2404'
   # Stablediffusion-ggml
-  - build-type: 'vulkan'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/arm64'
-    platform-tag: 'arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-vulkan-bonsai'
-    builder-base-image: 'quay.io/go-skynet/ci-cache:base-grpc-vulkan-arm64'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "bonsai"
-    dockerfile: "./backend/Dockerfile.bonsai"
-    context: "./"
-    ubuntu-version: '2404'
   # Stablediffusion-ggml
   - build-type: ''
     cuda-major-version: ""
@@ -4685,6 +3917,94 @@ include:
     dockerfile: "./backend/Dockerfile.golang"
     context: "./"
     ubuntu-version: '2404'
+  # avatarforcing-cpp
+  #
+  # CPU, CUDA, ROCm and Vulkan only: avatarforcing.cpp patches ggml with a
+  # grid_sample operator that exists for these backends only, so a SYCL or
+  # Metal image would be a CPU build under a GPU tag. The CUDA rows sit with
+  # the other CUDA 12 and CUDA 13 rows above.
+  - build-type: ''
+    cuda-major-version: ""
+    cuda-minor-version: ""
+    platforms: 'linux/amd64'
+    platform-tag: 'amd64'
+    tag-latest: 'auto'
+    tag-suffix: '-cpu-avatarforcing-cpp'
+    runs-on: 'ubuntu-latest'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "avatarforcing-cpp"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  - build-type: ''
+    cuda-major-version: ""
+    cuda-minor-version: ""
+    platforms: 'linux/arm64'
+    platform-tag: 'arm64'
+    tag-latest: 'auto'
+    tag-suffix: '-cpu-avatarforcing-cpp'
+    runs-on: 'ubuntu-24.04-arm'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "avatarforcing-cpp"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  - build-type: 'cublas'
+    cuda-major-version: "12"
+    cuda-minor-version: "0"
+    platforms: 'linux/arm64'
+    tag-latest: 'auto'
+    tag-suffix: '-nvidia-l4t-arm64-avatarforcing-cpp'
+    runs-on: 'ubuntu-24.04-arm'
+    base-image: "nvcr.io/nvidia/l4t-jetpack:r36.4.0"
+    skip-drivers: 'false'
+    backend: "avatarforcing-cpp"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2204'
+  - build-type: 'hipblas'
+    cuda-major-version: ""
+    cuda-minor-version: ""
+    platforms: 'linux/amd64'
+    tag-latest: 'auto'
+    tag-suffix: '-gpu-rocm-hipblas-avatarforcing-cpp'
+    base-image: "rocm/dev-ubuntu-24.04:10.1.0-full"
+    runs-on: 'ubuntu-latest'
+    skip-drivers: 'false'
+    backend: "avatarforcing-cpp"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  - build-type: 'vulkan'
+    cuda-major-version: ""
+    cuda-minor-version: ""
+    platforms: 'linux/amd64'
+    platform-tag: 'amd64'
+    tag-latest: 'auto'
+    tag-suffix: '-gpu-vulkan-avatarforcing-cpp'
+    runs-on: 'ubuntu-latest'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "avatarforcing-cpp"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  - build-type: 'vulkan'
+    cuda-major-version: ""
+    cuda-minor-version: ""
+    platforms: 'linux/arm64'
+    platform-tag: 'arm64'
+    tag-latest: 'auto'
+    tag-suffix: '-gpu-vulkan-avatarforcing-cpp'
+    runs-on: 'ubuntu-24.04-arm'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "avatarforcing-cpp"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
   # ced
   - build-type: 'cublas'
     cuda-major-version: "12"
@@ -4719,6 +4039,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-ced'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -4867,6 +4188,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-voice-detect'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -5015,6 +4337,7 @@ include:
     skip-drivers: 'false'
     tag-latest: 'auto'
     tag-suffix: '-nvidia-l4t-cuda-13-arm64-face-detect'
+    cuda-docker-arch: '75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;110-real;120a-real;121a-real'
     base-image: "ubuntu:24.04"
     ubuntu-version: '2404'
     runs-on: 'ubuntu-24.04-arm'
@@ -5942,6 +5265,36 @@ include:
     dockerfile: "./backend/Dockerfile.golang"
     context: "./"
     ubuntu-version: '2404'
+  # tinyasr CPU (amd64)
+  - build-type: ''
+    cuda-major-version: ""
+    cuda-minor-version: ""
+    platforms: 'linux/amd64'
+    platform-tag: 'amd64'
+    tag-latest: 'auto'
+    tag-suffix: '-cpu-tinyasr'
+    runs-on: 'ubuntu-latest'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "tinyasr"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  # tinyasr CPU (arm64)
+  - build-type: ''
+    cuda-major-version: ""
+    cuda-minor-version: ""
+    platforms: 'linux/arm64'
+    platform-tag: 'arm64'
+    tag-latest: 'auto'
+    tag-suffix: '-cpu-tinyasr'
+    runs-on: 'ubuntu-24.04-arm'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "tinyasr"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
   # kokoros (Rust TTS)
   - build-type: ''
     cuda-major-version: ""
@@ -6116,36 +5469,7 @@ include:
     dockerfile: "./backend/Dockerfile.golang"
     context: "./"
     ubuntu-version: '2404'
-  # rfdetr
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    platform-tag: 'amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-rfdetr'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "rfdetr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
   # insightface (face recognition)
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/arm64'
-    platform-tag: 'arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-rfdetr'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "rfdetr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
   # insightface (face recognition)
   - build-type: ''
     cuda-major-version: ""
@@ -6205,32 +5529,6 @@ include:
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
-  - build-type: 'intel'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-intel-rfdetr'
-    runs-on: 'ubuntu-latest'
-    base-image: "intel/oneapi-basekit:2025.3.0-0-devel-ubuntu24.04"
-    skip-drivers: 'false'
-    backend: "rfdetr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'l4t'
-    cuda-major-version: "12"
-    cuda-minor-version: "0"
-    platforms: 'linux/arm64'
-    skip-drivers: 'true'
-    tag-latest: 'auto'
-    tag-suffix: '-nvidia-l4t-arm64-rfdetr'
-    base-image: "nvcr.io/nvidia/l4t-jetpack:r36.4.0"
-    runs-on: 'ubuntu-24.04-arm'
-    backend: "rfdetr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2204'
   - build-type: 'l4t'
     cuda-major-version: "12"
     cuda-minor-version: "0"
@@ -6244,19 +5542,6 @@ include:
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2204'
-  # runs out of space on the runner
-  # - build-type: 'hipblas'
-  #   cuda-major-version: ""
-  #   cuda-minor-version: ""
-  #   platforms: 'linux/amd64'
-  #   tag-latest: 'auto'
-  #   tag-suffix: '-gpu-hipblas-rfdetr'
-  #   base-image: "rocm/dev-ubuntu-24.04:7.2.1"
-  #   runs-on: 'ubuntu-latest'
-  #   skip-drivers: 'false'
-  #   backend: "rfdetr"
-  #   dockerfile: "./backend/Dockerfile.python"
-  #   context: "./"
   # kitten-tts
   - build-type: ''
     cuda-major-version: ""
@@ -6272,7 +5557,6 @@ include:
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
-  # neutts
   - build-type: ''
     cuda-major-version: ""
     cuda-minor-version: ""
@@ -6287,76 +5571,6 @@ include:
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
-  # neutts
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    platform-tag: 'amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-neutts'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "neutts"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/arm64'
-    platform-tag: 'arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-neutts'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "neutts"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: 'hipblas'
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-gpu-rocm-hipblas-neutts'
-    runs-on: 'ubuntu-latest'
-    base-image: "rocm/dev-ubuntu-24.04:7.2.1"
-    skip-drivers: 'false'
-    backend: "neutts"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    platform-tag: 'amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-vibevoice'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "vibevoice"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/arm64'
-    platform-tag: 'arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-vibevoice'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "vibevoice"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
   - build-type: ''
     cuda-major-version: ""
     cuda-minor-version: ""
@@ -6410,62 +5624,6 @@ include:
     base-image: "ubuntu:24.04"
     skip-drivers: 'false'
     backend: "funasr"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    platform-tag: 'amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-nemo'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "nemo"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/arm64'
-    platform-tag: 'arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-nemo'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "nemo"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    platform-tag: 'amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-qwen-tts'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "qwen-tts"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/arm64'
-    platform-tag: 'arm64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-qwen-tts'
-    runs-on: 'ubuntu-24.04-arm'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'false'
-    backend: "qwen-tts"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -6535,19 +5693,6 @@ include:
     base-image: "ubuntu:24.04"
     skip-drivers: 'false'
     backend: "pocket-tts"
-    dockerfile: "./backend/Dockerfile.python"
-    context: "./"
-    ubuntu-version: '2404'
-  - build-type: ''
-    cuda-major-version: ""
-    cuda-minor-version: ""
-    platforms: 'linux/amd64'
-    tag-latest: 'auto'
-    tag-suffix: '-cpu-outetts'
-    runs-on: 'ubuntu-latest'
-    base-image: "ubuntu:24.04"
-    skip-drivers: 'true'
-    backend: "outetts"
     dockerfile: "./backend/Dockerfile.python"
     context: "./"
     ubuntu-version: '2404'
@@ -6712,6 +5857,109 @@ include:
     dockerfile: "./backend/Dockerfile.golang"
     context: "./"
     ubuntu-version: '2404'
+  # colibri (experimental): Go shim that runs colibri's `coli serve` gateway.
+  # backend/go/colibri/Makefile (`make engine`) fetches the pinned, checksum-
+  # verified upstream release archive (CPU+Vulkan engines on Linux) and a
+  # portable Python; nothing is compiled from C. The CPU and Vulkan images ship
+  # the same engines; the Vulkan one adds the loader and drivers and turns
+  # COLI_VULKAN on. Upstream publishes no Linux CUDA build, so the CUDA images
+  # (build-type cublas) also compile the engines from the pinned release source
+  # with CUDA=1 (`make engine-cuda`); see the Makefile for the GPU targets.
+  - build-type: ''
+    cuda-major-version: ""
+    cuda-minor-version: ""
+    platforms: 'linux/amd64'
+    platform-tag: 'amd64'
+    tag-latest: 'auto'
+    tag-suffix: '-cpu-colibri'
+    runs-on: 'ubuntu-latest'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "colibri"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  - build-type: ''
+    cuda-major-version: ""
+    cuda-minor-version: ""
+    platforms: 'linux/arm64'
+    platform-tag: 'arm64'
+    tag-latest: 'auto'
+    tag-suffix: '-cpu-colibri'
+    runs-on: 'ubuntu-24.04-arm'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "colibri"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  - build-type: 'vulkan'
+    cuda-major-version: ""
+    cuda-minor-version: ""
+    platforms: 'linux/amd64'
+    platform-tag: 'amd64'
+    tag-latest: 'auto'
+    tag-suffix: '-gpu-vulkan-colibri'
+    runs-on: 'ubuntu-latest'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "colibri"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  - build-type: 'vulkan'
+    cuda-major-version: ""
+    cuda-minor-version: ""
+    platforms: 'linux/arm64'
+    platform-tag: 'arm64'
+    tag-latest: 'auto'
+    tag-suffix: '-gpu-vulkan-colibri'
+    runs-on: 'ubuntu-24.04-arm'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "colibri"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  - build-type: 'cublas'
+    cuda-major-version: "12"
+    cuda-minor-version: "8"
+    platforms: 'linux/amd64'
+    tag-latest: 'auto'
+    tag-suffix: '-gpu-nvidia-cuda-12-colibri'
+    runs-on: 'ubuntu-latest'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "colibri"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  - build-type: 'cublas'
+    cuda-major-version: "13"
+    cuda-minor-version: "0"
+    platforms: 'linux/amd64'
+    tag-latest: 'auto'
+    tag-suffix: '-gpu-nvidia-cuda-13-colibri'
+    runs-on: 'ubuntu-latest'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "colibri"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
+  - build-type: 'cublas'
+    cuda-major-version: "13"
+    cuda-minor-version: "0"
+    platforms: 'linux/arm64'
+    tag-latest: 'auto'
+    tag-suffix: '-nvidia-l4t-cuda-13-arm64-colibri'
+    runs-on: 'ubuntu-24.04-arm'
+    base-image: "ubuntu:24.04"
+    skip-drivers: 'false'
+    backend: "colibri"
+    dockerfile: "./backend/Dockerfile.golang"
+    context: "./"
+    ubuntu-version: '2404'
 
 # Darwin matrix (consumed by backend-jobs-darwin).
 includeDarwin:
@@ -6725,9 +5973,6 @@ includeDarwin:
     lang: "go"
   - backend: "diffusers"
     tag-suffix: "-metal-darwin-arm64-diffusers"
-    build-type: "mps"
-  - backend: "ace-step"
-    tag-suffix: "-metal-darwin-arm64-ace-step"
     build-type: "mps"
   - backend: "mlx"
     tag-suffix: "-metal-darwin-arm64-mlx"
@@ -6871,20 +6116,11 @@ includeDarwin:
     tag-suffix: "-metal-darwin-arm64-voxtral"
     build-type: "metal"
     lang: "go"
-  - backend: "vibevoice"
-    tag-suffix: "-metal-darwin-arm64-vibevoice"
-    build-type: "mps"
   - backend: "qwen-asr"
     tag-suffix: "-metal-darwin-arm64-qwen-asr"
     build-type: "mps"
   - backend: "funasr"
     tag-suffix: "-metal-darwin-arm64-funasr"
-    build-type: "mps"
-  - backend: "nemo"
-    tag-suffix: "-metal-darwin-arm64-nemo"
-    build-type: "mps"
-  - backend: "qwen-tts"
-    tag-suffix: "-metal-darwin-arm64-qwen-tts"
     build-type: "mps"
   - backend: "voxcpm"
     tag-suffix: "-metal-darwin-arm64-voxcpm"
@@ -6906,15 +6142,6 @@ includeDarwin:
     build-type: "mps"
   - backend: "kokoro"
     tag-suffix: "-metal-darwin-arm64-kokoro"
-    build-type: "mps"
-  - backend: "faster-whisper"
-    tag-suffix: "-metal-darwin-arm64-faster-whisper"
-    build-type: "mps"
-  - backend: "coqui"
-    tag-suffix: "-metal-darwin-arm64-coqui"
-    build-type: "mps"
-  - backend: "rfdetr"
-    tag-suffix: "-metal-darwin-arm64-rfdetr"
     build-type: "mps"
   - backend: "kitten-tts"
     tag-suffix: "-metal-darwin-arm64-kitten-tts"
@@ -6943,6 +6170,10 @@ includeDarwin:
     lang: "go"
   - backend: "sherpa-onnx"
     tag-suffix: "-metal-darwin-arm64-sherpa-onnx"
+    build-type: "metal"
+    lang: "go"
+  - backend: "tinyasr"
+    tag-suffix: "-metal-darwin-arm64-tinyasr"
     build-type: "metal"
     lang: "go"
   - backend: "supertonic"
@@ -6982,6 +6213,10 @@ includeDarwin:
     tag-suffix: "-metal-darwin-arm64-strata"
     build-type: "metal"
     lang: "go"
+  - backend: "colibri"
+    tag-suffix: "-metal-darwin-arm64-colibri"
+    build-type: "metal"
+    lang: "go"
 
 # Windows matrix (consumed by backend-jobs-windows).
 # Native windows/amd64 builds under MSYS2 — no WSL, no Docker. Each entry builds
@@ -6989,4 +6224,10 @@ includeDarwin:
 includeWindows:
   - backend: "llama-cpp"
     tag-suffix: "-windows-amd64-llama-cpp"
+    lang: "go"
+  - backend: "localai-proxy"
+    tag-suffix: "-windows-amd64-localai-proxy"
+    lang: "go"
+  - backend: "cloud-proxy"
+    tag-suffix: "-windows-amd64-cloud-proxy"
     lang: "go"

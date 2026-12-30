@@ -2,11 +2,13 @@
 package addons
 
 import (
+	"context"
 	"strings"
 
 	"github.com/labstack/echo/v4"
 	"github.com/mudler/LocalAI/core/http/auth"
 	"github.com/mudler/LocalAI/core/services/addons/gateway"
+	"github.com/mudler/LocalAI/core/services/addons/hostops"
 	"github.com/mudler/LocalAI/pkg/addons/contract"
 	"gorm.io/gorm"
 )
@@ -14,12 +16,6 @@ import (
 // ConfirmHeader must carry the proposal identifier on a confirmation. The host
 // confirmation surface sets it from the proposal the human is looking at.
 const ConfirmHeader = "X-LocalAI-Confirm"
-
-// toolContextHeaders mark a request made by a tool, an agent run or an MCP
-// session. A confirmation that carries any of them is refused, whatever else
-// it carries. They are a second line: the credential rules below already
-// exclude every caller that has no browser session.
-var toolContextHeaders = []string{"Mcp-Session-Id", "X-LocalAI-Tool-Call", "X-LocalAI-Agent", "X-LocalAI-Execution-Context", "X-Mcp-Session-Id"}
 
 // ConfirmRequest names what the human was shown.
 type ConfirmRequest struct {
@@ -49,6 +45,21 @@ type ConfirmRequest struct {
 // In local-owner mode there is no session; rules 2 to 4 still apply and a
 // request that carries any API credential is refused.
 func humanSurface(c echo.Context, s settings, a contract.Actor, id string) bool {
+	return ownTab(c, s, a) && id != "" && c.Request().Header.Get(ConfirmHeader) == id
+}
+
+// pageContext is the context to call an add-on with for this request: marked as
+// an add-on page call when the request comes from a person's own browser tab.
+// Reads of a page name nothing to confirm, so rule 3 does not apply.
+func pageContext(c echo.Context, s settings, a contract.Actor) context.Context {
+	if !ownTab(c, s, a) {
+		return c.Request().Context()
+	}
+	return hostops.WithPageCall(c.Request().Context())
+}
+
+// ownTab is every rule of humanSurface but the confirmation header.
+func ownTab(c echo.Context, s settings, a contract.Actor) bool {
 	h := c.Request().Header
 	for _, name := range []string{"Authorization", "X-Api-Key", "Xi-Api-Key"} {
 		if h.Get(name) != "" {
@@ -61,30 +72,12 @@ func humanSurface(c echo.Context, s settings, a contract.Actor, id string) bool 
 	if auth.GetAPIKey(c) != nil {
 		return false
 	}
-	for _, name := range toolContextHeaders {
-		if h.Get(name) != "" {
-			return false
-		}
-	}
-	if site := h.Get("Sec-Fetch-Site"); site != "" {
-		if site != "same-origin" || h.Get("Sec-Fetch-Dest") != "empty" {
-			return false
-		}
-		if mode := h.Get("Sec-Fetch-Mode"); mode != "cors" && mode != "same-origin" {
-			return false
-		}
-	} else if !sameHostBrowserRequest(c.Request()) {
-		// Browsers omit Sec-Fetch-* over plain HTTP on an address that is not
-		// localhost. Without Sec-Fetch-Site the request must still name this
-		// host in Origin or, when Origin is absent, Referer. A stray
-		// destination or mode that is present must still be the expected one.
-		return false
-	} else if dest := h.Get("Sec-Fetch-Dest"); dest != "" && dest != "empty" {
-		return false
-	} else if mode := h.Get("Sec-Fetch-Mode"); mode != "" && mode != "cors" && mode != "same-origin" {
+	// The tool markers are a second line: the credential rules above
+	// already exclude every caller that has no browser session.
+	if auth.HasToolContext(h) {
 		return false
 	}
-	if id == "" || h.Get(ConfirmHeader) != id {
+	if !auth.SameOriginFetch(c.Request()) {
 		return false
 	}
 	if s.mode == auth.AddonModeLocalOwner {
@@ -129,7 +122,7 @@ func Propose(g *gateway.Gateway, db *gorm.DB, opts ...Option) echo.HandlerFunc {
 		if g == nil {
 			return failure(c, 503, "Addons unavailable")
 		}
-		p, e := g.Propose(c.Request().Context(), a, r)
+		p, e := g.Propose(pageContext(c, s, a), a, r)
 		if e != nil {
 			return resultError(c, e)
 		}
@@ -271,7 +264,7 @@ func ConfirmProposal(g *gateway.Gateway, db *gorm.DB, opts ...Option) echo.Handl
 		if g == nil {
 			return failure(c, 503, "Addons unavailable")
 		}
-		p, e := g.ConfirmProposal(c.Request().Context(), a, id, r.Digest)
+		p, e := g.ConfirmProposal(pageContext(c, s, a), a, id, r.Digest)
 		if e != nil {
 			return resultError(c, e)
 		}
@@ -378,4 +371,14 @@ func HumanSession(c echo.Context, id string) bool {
 		return false
 	}
 	return humanSurface(c, settings{mode: auth.AddonModeNamedUser}, a, id)
+}
+
+// OwnerSession is HumanSession for a route that also serves the owner of an
+// instance without accounts: mode is the ownership mode of the deployment.
+func OwnerSession(c echo.Context, mode, id string) bool {
+	a, err := auth.AddonActorForMode(c, mode)
+	if err != nil {
+		return false
+	}
+	return humanSurface(c, settings{mode: mode}, a, id)
 }

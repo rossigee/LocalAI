@@ -73,12 +73,12 @@ test.describe('P2P devices and invites', () => {
     await expect(page.getByTestId('p2p-device-d-2')).toContainText('Revoked')
   })
 
-  test('sits under Cluster as Sharing when P2P is on, on a single server too', async ({ page }) => {
-    await page.route('**/api/features', route => route.fulfill({ json: { distributed: false, p2p: true } }))
+  test('sits in the group of the server as Sharing when P2P is on', async ({ page }) => {
+    await page.route('**/api/features', route => route.fulfill({ json: { distributed: false, worker_pool: false, p2p: true } }))
     await openP2P(page)
-    await expect(adminGroup(page, 'cluster').locator('a[data-admin-item="/app/p2p"]')).toHaveAttribute('aria-current', 'page')
-    await expect(adminGroup(page, 'cluster').locator('a[data-admin-item="/app/p2p"]')).toContainText('Sharing')
-    await expect(adminGroup(page, 'machine').locator('a[data-admin-item="/app/nodes"]')).toBeVisible()
+    await expect(adminGroup(page, 'server').locator('a[data-admin-item="/app/p2p"]')).toHaveAttribute('aria-current', 'page')
+    await expect(adminGroup(page, 'server').locator('a[data-admin-item="/app/p2p"]')).toContainText('Sharing')
+    await expect(adminGroup(page, 'server').locator('a[data-admin-item="/app/nodes"]')).toBeVisible()
     await expect(page.getByTestId('p2p-tabs').getByRole('link', { name: 'Devices and invites' })).toHaveAttribute('aria-current', 'page')
   })
 
@@ -101,10 +101,11 @@ test.describe('Share this instance', () => {
     await expect(dialog.getByRole('radio', { name: /Device/ })).toBeChecked()
     await expect(dialog.getByTestId('share-kind-note')).toContainText('P2P admission only.')
     await dialog.getByTestId('share-label').fill("Alex's laptop")
+    await expect(dialog.getByRole('checkbox', { name: 'Allow open relays in this invite' })).toBeChecked()
     await dialog.getByTestId('share-ttl-3600').click()
     await dialog.getByTestId('share-mint').click()
     const mint = state.calls.find(c => c.method === 'POST')
-    expect(mint.body).toEqual({ kind: 'device', label: "Alex's laptop", ttl_seconds: 3600, relays: 'auto' })
+    expect(mint.body).toEqual({ kind: 'device', label: "Alex's laptop", ttl_seconds: 3600, relays: 'auto', allow_open_relay: true })
     const result = page.getByTestId('share-result')
     await expect(result).toContainText("Invite for Alex's laptop")
     await expect(result.getByTestId('share-link')).toContainText('localai://pair?v=1&k=device')
@@ -137,9 +138,10 @@ test.describe('Share this instance', () => {
     await expect(models.getByRole('radio', { name: 'All models' })).toBeChecked()
     await expect(models).toContainText('also the models you add later')
     await expect(models.getByTestId('share-models-list')).toHaveCount(0)
+    await dialog.getByRole('checkbox', { name: 'Allow open relays in this invite' }).uncheck()
     await dialog.getByTestId('share-mint').click()
     const mint = state.calls.find(c => c.method === 'POST')
-    expect(mint.body).toEqual({ kind: 'remote', label: '', ttl_seconds: 600, relays: 'auto', all_models: true })
+    expect(mint.body).toEqual({ kind: 'remote', label: '', ttl_seconds: 600, relays: 'auto', all_models: true, allow_open_relay: false })
     await expect(page.getByTestId('share-granted')).toHaveText('All models')
   })
 
@@ -268,6 +270,49 @@ test.describe('Share this instance', () => {
     await expect(page.getByTestId('share-warn-no_relay')).toContainText('cannot connect without a relay')
     await expect(page.getByTestId('share-warn-no_relay').getByRole('link', { name: 'Add a relay' })).toHaveAttribute('href', '/app/p2p/settings')
     await expect(page.getByTestId('share-pass')).toHaveText('None')
+    await expect(page.getByTestId('share-hints')).toHaveText('No public relay')
+    // No relay and no public relay: only the local network can pair, and the
+    // dialog does not claim that hole punching will work.
+    const noPublic = page.getByTestId('share-warn-no_public_addr')
+    await expect(noPublic).toContainText('Only a device on the same network can pair')
+    await expect(noPublic).toContainText('few minutes after it starts')
+    await expect(noPublic).not.toContainText('connects by hole punching')
+  })
+
+  test('says that the invite works by hole punching only when it names public relays and no relay of yours', async ({ page }) => {
+    await openP2P(page, { mint: { relay: { pass: false, open: false, reason: 'no_relay' }, hints: 2, warnings: ['punch_only', 'no_public_addr'] } })
+    await page.getByTestId('p2p-share-open').click()
+    await page.getByTestId('share-mint').click()
+    const warn = page.getByTestId('share-warn-punch_only')
+    await expect(warn).toContainText('works only where hole punching works')
+    await expect(warn).toContainText('About 3 in 10 networks block it')
+    await expect(warn.getByRole('link', { name: 'Add a relay' })).toHaveAttribute('href', '/app/p2p/settings')
+    await expect(page.getByTestId('share-warn-no_relay')).toHaveCount(0)
+    await expect(page.getByTestId('share-hints')).toHaveText('Through 2 public relays')
+    await expect(page.getByTestId('share-warn-no_public_addr')).toContainText('connects by hole punching through a public relay')
+    const shots = process.env.UI_SHOTS_DIR
+    if (shots) {
+      for (const theme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: theme })
+        await page.evaluate((t) => { document.documentElement.setAttribute('data-theme', t) }, theme)
+        await page.getByTestId('share-result').screenshot({ path: `${shots}/share-punch-only-${theme}.png` })
+      }
+    }
+  })
+
+  test('tells to turn on the public DHT when it is off and the invite has no route', async ({ page }) => {
+    await openP2P(page, { status: { public_dht: { on: false, peers: 0 } }, mint: { relay: { pass: false, open: false, reason: 'no_relay' }, hints: 0, warnings: ['no_relay', 'no_public_addr'] } })
+    await page.getByTestId('p2p-share-open').click()
+    await page.getByTestId('share-mint').click()
+    await expect(page.getByTestId('share-warn-no_public_addr')).toContainText('The public DHT is off')
+    const shots = process.env.UI_SHOTS_DIR
+    if (shots) {
+      for (const theme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: theme })
+        await page.evaluate((t) => { document.documentElement.setAttribute('data-theme', t) }, theme)
+        await page.getByTestId('share-result').screenshot({ path: `${shots}/share-no-route-${theme}.png` })
+      }
+    }
   })
 
   test('says so when the relay did not answer, and makes the invite again', async ({ page }) => {
@@ -312,6 +357,7 @@ test.describe('Share this instance', () => {
 
 test.describe('First run: connect a remote with an invite link', () => {
   async function firstRun(page, { create, mode = 'off' } = {}) {
+    await mockAdmin(page)
     await mockHome(page, { loaded: [], models: [], chatModels: [] })
     await mockRecommended(page, recommendedAnswer())
     const remotes = await mockRemotes(page, { create, adopt: null })
@@ -347,7 +393,7 @@ test.describe('First run: connect a remote with an invite link', () => {
     await expect(page.getByTestId('remote-invite-switched')).toContainText('Connect only')
     expect(settings).toEqual([{ p2p_mode: 'connect' }])
     const create = remotes.calls.find(c => c.method === 'POST' && c.path === '/')
-    expect(create.body).toEqual({ kind: 'localai', name: 'Branch LocalAI', invite: link })
+    expect(create.body).toEqual({ kind: 'localai', name: 'Branch LocalAI', invite: link, allow_open_relay: false })
     await expect(page.getByTestId('remote-count')).toContainText('5')
     await page.getByTestId('remote-connect').click()
     await expect.poll(() => remotes.calls.filter(c => c.path === '/remotes-p2p/adopt').length).toBe(1)
@@ -362,15 +408,17 @@ test.describe('First run: connect a remote with an invite link', () => {
     expect(settings).toEqual([])
   })
 
-  test('warns about an open relay and accepts it on Connect', async ({ page }) => {
+  for (const allow of [true, false]) test(`connects with open relay consent set to ${allow}`, async ({ page }) => {
     const { remotes } = await firstRun(page, { mode: 'connect', create: ({ body }) => saved(body) })
     const link = `${remoteInviteLink()}&o=0`
     await page.getByTestId('remote-invite-link').fill(link)
-    await expect(page.getByTestId('remote-invite-open-relay')).toBeVisible()
+    const consent = page.getByTestId('remote-invite-open-relay').getByRole('checkbox')
+    await expect(consent).toBeChecked()
+    if (!allow) await consent.uncheck()
     await page.getByTestId('remote-invite-connect').click()
     await expect(page.getByTestId('remote-invite-ok')).toBeVisible()
     const create = remotes.calls.find(c => c.method === 'POST' && c.path === '/')
-    expect(create.body).toEqual({ kind: 'localai', name: 'Branch LocalAI', invite: link, allow_open_relay: true })
+    expect(create.body).toEqual({ kind: 'localai', name: 'Branch LocalAI', invite: link, allow_open_relay: allow })
   })
 
   test('refuses a link of another kind before sending anything', async ({ page }) => {
@@ -507,4 +555,11 @@ test.describe('Sharing: no cluster workers', () => {
       })
     }
   }
+})
+
+test('identifies a paired LAN instance in the devices list', async ({ page }) => {
+  await openP2P(page, { devices: [{ ...deviceRows()[0], id: 'lan', label: 'Studio', lan_paired: true }] })
+  const row = page.getByTestId('p2p-device-lan')
+  await expect(row).toContainText('Studio')
+  await expect(row).toContainText('LAN instance')
 })

@@ -84,9 +84,14 @@ type GPUMemoryInfo struct {
 	// counters. UsedVRAM, FreeVRAM and UsagePercent are then 0 and mean
 	// "unknown", not "empty" or "full".
 	UsageUnknown bool `json:"usage_unknown,omitempty"`
+	// SharedMemory is set when the device is an integrated GPU whose memory
+	// is drawn from the system memory, as read from its driver (an AMD APU
+	// whose GTT pool dwarfs its carve-out). Name-based detection is in
+	// ClassifyMemory.
+	SharedMemory bool `json:"shared_memory,omitempty"`
 }
 
-// GPUAggregateInfo contains aggregate GPU information across all GPUs
+// GPUAggregateInfo contains aggregate GPU information across the selected GPUs
 type GPUAggregateInfo struct {
 	TotalVRAM    uint64  `json:"total_vram"`
 	UsedVRAM     uint64  `json:"used_vram"`
@@ -133,29 +138,29 @@ func GPUs() ([]*gpu.GraphicsCard, error) {
 
 func TotalAvailableVRAM() (uint64, error) {
 	gpus, _ := GPUs()
-	if total := totalVRAM(GetGPUMemoryUsage(), gpus); total > 0 {
-		capped, _ := DefaultVRAMBudget().Apply(total, total)
-		return capped, nil
+	total := totalVRAM(GetGPUMemoryUsage(), gpus)
+	if override := VRAMTotalOverride(); override > 0 {
+		total = override
 	}
-	return 0, nil
+	capped, _ := DefaultVRAMBudget().Apply(total, total)
+	return capped, nil
 }
 
 // totalVRAM prefers binary detection (nvidia-smi/rocm-smi report true
-// per-card VRAM) over ghw, whose per-card memory can reflect NUMA node RAM
-// on some hosts -- the same order as MinPerGPUVRAM. ghw remains the
-// fallback for images without the vendor tools.
+// per-card VRAM) over ghw, whose per-card memory is the system RAM of the
+// card's NUMA node -- the same order as MinPerGPUVRAM. ghw remains the
+// fallback for images without the vendor tools, except for cards that
+// cannot share system memory (see ghwCardMemory).
 func totalVRAM(infos []GPUMemoryInfo, cards []*gpu.GraphicsCard) uint64 {
 	var total uint64
-	for _, info := range infos {
+	for _, info := range selectedAccelerators(infos) {
 		total += info.TotalVRAM
 	}
 	if total > 0 {
 		return total
 	}
-	for _, card := range cards {
-		if card != nil && card.Node != nil && card.Node.Memory != nil && card.Node.Memory.TotalUsableBytes > 0 {
-			total += uint64(card.Node.Memory.TotalUsableBytes)
-		}
+	for _, mem := range ghwCardMemory(cards) {
+		total += mem
 	}
 	return total
 }
@@ -167,39 +172,39 @@ func totalVRAM(infos []GPUMemoryInfo, cards []*gpu.GraphicsCard) uint64 {
 // buffer (sized by n_ubatch) and the parallel-slot tier. Summing a multi-GPU
 // host's VRAM over-provisions those into a per-device OOM (issue #10485).
 //
-// Unified-memory devices (GB10, Apple) report system RAM as their single
-// device's VRAM, so they are unaffected.
+// Unified-memory devices (GB10, Apple) report one device, so they are
+// unaffected.
 func MinPerGPUVRAM() (uint64, error) {
+	v := MinPerGPUTotalVRAM()
+	if v == 0 {
+		return 0, nil
+	}
+	capped, _ := DefaultVRAMBudget().Apply(v, v)
+	return capped, nil
+}
+
+// MinPerGPUTotalVRAM is MinPerGPUVRAM before the VRAM budget: the physical
+// VRAM of the smallest GPU, which does not change while the process runs.
+// With LOCALAI_VRAM_TOTAL set, it is that total split over the GPUs.
+func MinPerGPUTotalVRAM() uint64 {
+	infos := selectedAccelerators(GetGPUMemoryUsage())
+	if total := VRAMTotalOverride(); total > 0 {
+		cards, _ := GPUs()
+		return perGPUOverride(total, infos, gpuCountForOverride(infos, cards))
+	}
+
 	// Prefer per-device binary detection (nvidia-smi/rocm-smi report true
-	// per-card VRAM); ghw's per-card memory can reflect NUMA node RAM on some
-	// hosts, which is why TotalAvailableVRAM treats it as a sum.
-	if infos := GetGPUMemoryUsage(); len(infos) > 0 {
-		if v := minNonZeroVRAM(infos); v > 0 {
-			capped, _ := DefaultVRAMBudget().Apply(v, v)
-			return capped, nil
-		}
+	// per-card VRAM); ghw's per-card memory is NUMA node RAM.
+	if v := minNonZeroVRAM(infos); v > 0 {
+		return v
 	}
 
 	// Fallback: ghw per-card memory, taking the minimum non-zero card.
 	if gpus, err := GPUs(); err == nil {
-		var min uint64
-		for _, gpu := range gpus {
-			if gpu == nil || gpu.Node == nil || gpu.Node.Memory == nil {
-				continue
-			}
-			if b := gpu.Node.Memory.TotalUsableBytes; b > 0 {
-				if u := uint64(b); min == 0 || u < min {
-					min = u
-				}
-			}
-		}
-		if min > 0 {
-			capped, _ := DefaultVRAMBudget().Apply(min, min)
-			return capped, nil
-		}
+		return minGHWCardMemory(gpus)
 	}
 
-	return 0, nil
+	return 0
 }
 
 // minNonZeroVRAM returns the smallest non-zero TotalVRAM across the given GPUs,
@@ -306,6 +311,20 @@ func DetectGPUVendor() (string, error) {
 	return "", nil
 }
 
+// HasUnifiedMemory reports whether a selected accelerator draws from system RAM.
+func HasUnifiedMemory() bool {
+	return hasUnifiedMemory(GetGPUMemoryUsage())
+}
+
+func hasUnifiedMemory(gpus []GPUMemoryInfo) bool {
+	for _, g := range selectedAccelerators(gpus) {
+		if isSharedMemoryGPU(g) {
+			return true
+		}
+	}
+	return false
+}
+
 // isUnifiedMemoryDevice checks if the given GPU name matches any known unified memory device
 func isUnifiedMemoryDevice(gpuName string) bool {
 	gpuNameUpper := strings.ToUpper(gpuName)
@@ -385,14 +404,16 @@ func GetGPUMemoryUsage() []GPUMemoryInfo {
 	return gpus
 }
 
-// GetGPUAggregateInfo returns aggregate GPU information across all GPUs
+// GetGPUAggregateInfo returns aggregate GPU information across the selected GPUs
 func GetGPUAggregateInfo() GPUAggregateInfo {
-	return aggregateGPUInfo(GetGPUMemoryUsage(), DefaultVRAMBudget())
+	return aggregateGPUInfo(GetGPUMemoryUsage(), VRAMTotalOverride(), DefaultVRAMBudget())
 }
 
-// aggregateGPUInfo sums the GPUs and applies the VRAM budget b.
-func aggregateGPUInfo(gpus []GPUMemoryInfo, b vrambudget.Budget) GPUAggregateInfo {
+// aggregateGPUInfo sums the GPUs, replaces the total with totalOverride when
+// it is set (LOCALAI_VRAM_TOTAL), and then applies the VRAM budget b.
+func aggregateGPUInfo(gpus []GPUMemoryInfo, totalOverride uint64, b vrambudget.Budget) GPUAggregateInfo {
 	var aggregate GPUAggregateInfo
+	gpus, _ = selectAccelerators(gpus, currentGPUPreference(b))
 	aggregate.GPUCount = len(gpus)
 
 	for _, gpu := range gpus {
@@ -407,6 +428,10 @@ func aggregateGPUInfo(gpus []GPUMemoryInfo, b vrambudget.Budget) GPUAggregateInf
 	if aggregate.TotalVRAM > 0 {
 		aggregate.UsagePercent = float64(aggregate.UsedVRAM) / float64(aggregate.TotalVRAM) * 100
 	}
+
+	// The operator's total wins over detection; the budget below is a share
+	// of it.
+	aggregate = applyVRAMTotalOverride(aggregate, totalOverride)
 
 	// Apply the process-wide allocation cap so scheduling/hardware-default
 	// consumers see budgeted capacity, not physical capacity.
@@ -809,7 +834,8 @@ func parseRocmSMIMemInfoCSV(output string) []GPUMemoryInfo {
 // the totals when the sizes match a shared-memory APU (#12058).
 func amdGPUMemoryInfo(index int, name string, vramTotal, vramUsed, gttTotal, gttUsed uint64) GPUMemoryInfo {
 	totalBytes, usedBytes := vramTotal, vramUsed
-	if amdSharedMemoryAPU(vramTotal, gttTotal) {
+	shared := amdSharedMemoryAPU(vramTotal, gttTotal)
+	if shared {
 		totalBytes = vramTotal + gttTotal
 		usedBytes = vramUsed + gttUsed
 		xlog.Debug("AMD shared-memory APU detected; folding GTT into VRAM totals",
@@ -834,6 +860,7 @@ func amdGPUMemoryInfo(index int, name string, vramTotal, vramUsed, gttTotal, gtt
 		UsedVRAM:     usedBytes,
 		FreeVRAM:     freeBytes,
 		UsagePercent: usagePercent,
+		SharedMemory: shared,
 	}
 }
 
@@ -1131,9 +1158,11 @@ func getNVIDIAIntegratedGPUMemory() []GPUMemoryInfo {
 func GetResourceInfo() ResourceInfo {
 	gpus := GetGPUMemoryUsage()
 
-	if len(gpus) > 0 {
+	// An operator-set VRAM total says the host has GPU memory even when no
+	// tool lists the devices.
+	if len(gpus) > 0 || VRAMTotalOverride() > 0 {
 		// GPU available - return GPU info, plus system RAM for the UI and CPU offload (#12834)
-		aggregate := GetGPUAggregateInfo()
+		aggregate := aggregateGPUInfo(gpus, VRAMTotalOverride(), DefaultVRAMBudget())
 		ramInfo, err := GetSystemRAMInfo()
 		if err != nil {
 			xlog.Debug("failed to get system RAM info", "error", err)
@@ -1184,7 +1213,7 @@ func GetResourceInfo() ResourceInfo {
 // This is used by the memory reclaimer to check memory usage
 func GetResourceAggregateInfo() AggregateMemoryInfo {
 	// The VRAM budget is applied exactly once, upstream: the GPU-branch
-	// Aggregate is sourced from GetGPUAggregateInfo, which already caps
+	// Aggregate is sourced from aggregateGPUInfo, which already caps
 	// total/free/used against DefaultVRAMBudget. Re-applying b.Apply here would
 	// double-cap: Apply resolves a percentage budget as a fraction of its input
 	// total, so a second pass shrinks the already-shrunk total again (P*(P*T)
@@ -1415,7 +1444,8 @@ func parseVulkanUintValue(line string) (uint64, bool) {
 }
 
 // getAppleGPUMemory detects Apple Silicon GPUs using system_profiler (macOS only).
-// Apple Silicon uses unified memory, so GPU memory is reported as system RAM.
+// Apple Silicon uses unified memory, so GPU memory is the part of the system
+// RAM that the GPU may wire.
 func getAppleGPUMemory() []GPUMemoryInfo {
 	if _, err := exec.LookPath("system_profiler"); err != nil {
 		return nil
@@ -1463,7 +1493,7 @@ func getAppleGPUMemory() []GPUMemoryInfo {
 			name = "Apple GPU"
 		}
 
-		// Apple Silicon uses unified memory — report system RAM
+		// Apple Silicon uses unified memory, of which the GPU may wire a part.
 		ramInfo, err := GetSystemRAMInfo()
 		if err != nil {
 			xlog.Debug("Apple GPU detected but failed to get system RAM", "error", err)
@@ -1475,21 +1505,10 @@ func getAppleGPUMemory() []GPUMemoryInfo {
 			continue
 		}
 
-		usagePercent := 0.0
-		if ramInfo.Total > 0 {
-			usagePercent = float64(ramInfo.Used) / float64(ramInfo.Total) * 100
-		}
-
-		xlog.Debug("Apple Silicon GPU detected (unified memory)", "device", name, "total_ram", ramInfo.Total)
-		gpus = append(gpus, GPUMemoryInfo{
-			Index:        i,
-			Name:         name,
-			Vendor:       VendorApple,
-			TotalVRAM:    ramInfo.Total,
-			UsedVRAM:     ramInfo.Used,
-			FreeVRAM:     ramInfo.Free,
-			UsagePercent: usagePercent,
-		})
+		info := appleGPUInfo(name, ramInfo, appleGPUMemoryLimit(ramInfo.Total))
+		info.Index = i
+		xlog.Debug("Apple Silicon GPU detected (unified memory)", "device", name, "total_ram", ramInfo.Total, "gpu_limit", info.TotalVRAM)
+		gpus = append(gpus, info)
 	}
 
 	return gpus

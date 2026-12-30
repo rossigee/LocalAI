@@ -167,7 +167,34 @@ func recipeNames() []string {
 // and description in the compact prompt and in the index) and upgrade_model in
 // safety rule 1; the measured size went from 9,680 to 9,889 bytes. No shorter
 // form keeps the rule and the recipe.
-const adminTurnPromptBudget = 9900
+// 9,900 to 10,000: the upgrade runs add upgrade_run_start and
+// upgrade_run_cancel to safety rule 1, and the recipe upgrade_backend names
+// the update of several items in its description (no new recipe); the
+// measured size went from 9,888 to 9,962 bytes. Safety rule 1 must name every
+// mutating tool.
+// 10,000 to 10,200: the skill apply_llama_cpp_command is listed in the index
+// (its name and one line); in CI the measured size went from 9,889 to 10,085
+// bytes before the upgrade runs, which add about 74 bytes more.
+// It is now apply_engine_command, with a name and a line that are 4 bytes
+// shorter, so the prompt did not grow; it still does not fit 10,000.
+// 10,200 to 10,400: the plugins tool adds the recipe manage_plugins (its name
+// and one line in the compact prompt and in the index) and `plugins` in
+// safety rule 1; the measured size went to 10,384 bytes. The tool has
+// mutating actions, so rule 1 must name it, and the recipe holds the steps
+// that keep code plugins in the browser.
+// 10,400 to 10,600: after the rebase of the plugins on master, master's own
+// rule 1 names more tools (set_p2p_user_pairing and drain_node among them)
+// and the measured size went to 10,503 bytes; the plugins part is
+// unchanged.
+// 10,600 to 10,700: 7a77eb5fbf added set_user_addons to safety rule 1 and the
+// manage-addon-access skill to the indexes; the measured size went from 10,510
+// to 10,685 bytes.
+// 10,700 to 10,720: reclaim_storage joined safety rule 1, which must name
+// every mutating tool; the measured size went from 10,685 to 10,704 bytes.
+// 10,720 to 10,960: install_model_file joined safety rule 1 and the recipe
+// install_image_lora is listed in the compact prompt and in the index; the
+// measured size is 10,941 bytes.
+const adminTurnPromptBudget = 10960
 
 var _ = Describe("the admin recipes as skills", func() {
 	ctx := context.Background()
@@ -334,6 +361,9 @@ var _ = Describe("the admin recipes as skills", func() {
 			Expect(err).NotTo(HaveOccurred())
 			rec, err := r.svc.CreateAs(ctx, "root", studio.CreateInput{Model: "m", AgentID: saved.ID}, studio.Origin{Kind: origin, ID: "x"})
 			Expect(err).NotTo(HaveOccurred(), origin)
+			if origin == session.OriginConnector {
+				asAskingSender(r.svc, rec.ID)
+			}
 			prompt := turn(r, "root", rec.ID)
 			listsNone(prompt)
 			Expect(prompt).To(ContainSubstring(indexLine("localai")), origin+": the client skill stays")

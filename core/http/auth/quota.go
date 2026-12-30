@@ -2,12 +2,17 @@ package auth
 
 import (
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+// maxQuotaWindowSeconds is the longest window whose seconds still convert to
+// a time.Duration without overflow.
+const maxQuotaWindowSeconds = int64(math.MaxInt64 / int64(time.Second))
 
 // QuotaRule defines a rate/token limit for a user, optionally scoped to a model.
 type QuotaRule struct {
@@ -38,6 +43,9 @@ type QuotaStatus struct {
 
 // CreateOrUpdateQuotaRule upserts a quota rule for the given user+model.
 func CreateOrUpdateQuotaRule(db *gorm.DB, userID, model string, maxReqs, maxTokens *int64, windowSecs int64) (*QuotaRule, error) {
+	if windowSecs < 1 || windowSecs > maxQuotaWindowSeconds {
+		return nil, fmt.Errorf("quota window must be between 1 and %d seconds", maxQuotaWindowSeconds)
+	}
 	var existing QuotaRule
 	err := db.Where("user_id = ? AND model = ?", userID, model).First(&existing).Error
 	if err == gorm.ErrRecordNotFound {
@@ -101,7 +109,11 @@ func getUsageSince(db *gorm.DB, userID string, since time.Time, model string) (u
 		Select("COUNT(*) as request_count, COALESCE(SUM(total_tokens), 0) as total_tokens").
 		Where("user_id = ? AND created_at >= ?", userID, since)
 	if model != "" {
-		q = q.Where("model = ?", model)
+		// A routed request carries three names: the compatibility column holds
+		// the selected candidate, requested_model the client's name, and
+		// served_model the model that actually ran (which can differ behind a
+		// failover chain). Count the row once for any matching name.
+		q = q.Where("(model = ? OR requested_model = ? OR served_model = ?)", model, model, model)
 	}
 	if err := q.Row().Scan(&result.RequestCount, &result.TotalTokens); err != nil {
 		return result, err
@@ -142,7 +154,23 @@ func GetQuotaStatuses(db *gorm.DB, userID string) ([]QuotaStatus, error) {
 // QuotaExceeded checks whether the user has exceeded any applicable quota rule.
 // Returns (exceeded bool, retryAfterSeconds int64, message string).
 func QuotaExceeded(db *gorm.DB, userID, model string) (bool, int64, string) {
-	rules := quotaCache.getRules(db, userID)
+	return checkQuotaRules(db, userID, model, quotaCache.getRules(db, userID))
+}
+
+// modelQuotaExceeded checks only the rules that name model. It is for a model
+// chosen after RequireQuota ran: the rules for all models were checked and
+// counted there, and a second pass would count the request twice.
+func modelQuotaExceeded(db *gorm.DB, userID, model string) (bool, int64, string) {
+	var rules []QuotaRule
+	for _, r := range quotaCache.getRules(db, userID) {
+		if r.Model == model {
+			rules = append(rules, r)
+		}
+	}
+	return checkQuotaRules(db, userID, model, rules)
+}
+
+func checkQuotaRules(db *gorm.DB, userID, model string, rules []QuotaRule) (bool, int64, string) {
 	if len(rules) == 0 {
 		return false, 0, ""
 	}
@@ -339,7 +367,10 @@ func ParseWindowDuration(s string) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("invalid window duration: %s", s)
 	}
-	return int64(d.Seconds()), nil
+	if d < time.Second {
+		return 0, fmt.Errorf("invalid window duration: %s: must be at least 1s", s)
+	}
+	return int64(d / time.Second), nil
 }
 
 // formatWindowDuration converts seconds to a human-friendly string.

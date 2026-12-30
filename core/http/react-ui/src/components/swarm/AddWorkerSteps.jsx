@@ -9,14 +9,17 @@ import { useImageSelector } from '../ImageSelector'
 import { joinCommand, shortPeer } from '../../utils/swarm'
 import {
   COMMAND_TABS, DEFAULT_MANY, EXPIRY_CHOICES, MAX_USES, WAYS, availability, chosenWeights, clampUses, commandOf, countdown, maskCommand, maskToken,
-  needsInvite, needsToken, secondsUntil, usesLeft,
+  isLoopbackUrl, localOperatorRefusal, needsInvite, needsToken, registerUrlOf, secondsUntil, usesLeft,
 } from '../../utils/addWorker'
 import { nodeConnections } from '../../utils/workerRoster'
 import { P2P_SETTINGS_PATH } from '../p2p/P2PTabs'
 import { Button, Callout, Segmented, StatusChip, Tabs } from '../ui'
 import Icon from '../Icon'
+import InviteRelayConsent from '../p2p/InviteRelayConsent'
 import CommandBlock from './CommandBlock'
+import LocalOperatorRefusal from './LocalOperatorRefusal'
 import ConnectionChips from './ConnectionChips'
+import ShareLinkPanel from './ShareLinkPanel'
 import NodeState from './NodeState'
 
 const WAY_ICON = { nats: 'bolt', websocket: 'globe', p2p: 'share' }
@@ -70,8 +73,8 @@ function WayCard({ way, checked, onToggle, info, weight }) {
   )
 }
 
-export function ChooseStep({ settings, p2pMode, ways, onWays, onContinue, onSplit }) {
-  const { t } = useTranslation('cluster')
+export function ChooseStep({ settings, p2pMode, ways, onWays, allowOpenRelay, onAllowOpenRelay, inviteBusy, onContinue, onSplit }) {
+  const { t } = useTranslation(['cluster', 'p2p'])
   const weights = Object.fromEntries(chosenWeights(WAYS, settings).map(entry => [entry.way, entry.weight]))
   const toggle = way => onWays(ways.includes(way) ? ways.filter(w => w !== way) : [...ways, way])
   return (
@@ -83,9 +86,10 @@ export function ChooseStep({ settings, p2pMode, ways, onWays, onContinue, onSpli
           <WayCard key={way} way={way} checked={ways.includes(way)} onToggle={toggle} info={availability(way, settings, p2pMode)} weight={weights[way]} />
         ))}
       </div>
+      {needsInvite(ways) && <InviteRelayConsent checked={allowOpenRelay} onChange={onAllowOpenRelay} disabled={inviteBusy} />}
       <div className="aw-foot">
         {ways.length === 0 && <span className="aw-foot__note" role="status">{t('add.choose.none')}</span>}
-        <Button variant="primary" iconEnd="arrow-right" disabled={ways.length === 0} onClick={onContinue} data-testid="add-continue">{t('add.continue')}</Button>
+        <Button variant="primary" iconEnd="arrow-right" disabled={ways.length === 0 || inviteBusy} onClick={onContinue} data-testid="add-continue">{t('add.continue')}</Button>
       </div>
       <div className="aw-split">
         <Icon name="boxes" />
@@ -223,7 +227,10 @@ function InvitePanel({ invite, addToast }) {
   )
 }
 
-export function CommandStep({ settings, ways, token, invite, uses, onUses, ttl, onTtl, addToast, onBack, onNext }) {
+// `pool` is the worker pool of a single machine: one connection (a WebSocket to
+// this server), so there is nothing to choose and no weights to show, and a
+// token that this machine alone may make when authentication is off.
+export function CommandStep({ settings, ways, token, invite, uses, onUses, ttl, onTtl, addToast, onBack, onNext, pool = false }) {
   const { t } = useTranslation('cluster')
   const [revealed, setRevealed] = useState(false)
   const now = useNow()
@@ -231,19 +238,29 @@ export function CommandStep({ settings, ways, token, invite, uses, onUses, ttl, 
   const expired = Boolean(minted) && secondsUntil(minted.expires_at, now) === 0
   const names = chosenWeights(ways, settings)
   const list = new Intl.ListFormat(undefined, { style: 'long', type: 'conjunction' })
+  const refusal = token.status === 'error' && token.errorStatus === 403 ? localOperatorRefusal({ status: 403, message: token.error }) : null
+  const registerUrl = minted ? registerUrlOf(minted.commands) : ''
   return (
     <section className="aw-panel" aria-labelledby="aw-run" data-testid="add-step-run">
       <h2 className="aw-panel__title" id="aw-run">{t('add.run.title')}</h2>
       <div className="aw-summary" data-testid="add-summary">
         <Icon name="nodes" />
-        <p>
-          <b>{t('add.run.attach', { ways: list.format(names.map(entry => t(`conn.name.${entry.way}`))) })}</b>
-          <span className="aw-summary__weights"> · {t('add.run.weights', { weights: list.format(names.map(entry => String(entry.weight))) })}</span>
-        </p>
-        <Button variant="ghost" size="sm" onClick={onBack} data-testid="add-change">{t('add.run.change')}</Button>
+        {pool
+          ? <p><b>{t('add.pool.attach')}</b></p>
+          : (
+            <p>
+              <b>{t('add.run.attach', { ways: list.format(names.map(entry => t(`conn.name.${entry.way}`))) })}</b>
+              <span className="aw-summary__weights"> · {t('add.run.weights', { weights: list.format(names.map(entry => String(entry.weight))) })}</span>
+            </p>
+          )}
+        {!pool && <Button variant="ghost" size="sm" onClick={onBack} data-testid="add-change">{t('add.run.change')}</Button>}
       </div>
 
-      {needsToken(ways) && token.status === 'error' && (
+      {refusal && <LocalOperatorRefusal refusal={refusal} onRetry={token.mintAgain} addToast={addToast} />}
+      {pool && minted && isLoopbackUrl(registerUrl) && (
+        <Callout tone="info" testId="pool-loopback-note">{t('add.pool.loopback', { url: registerUrl })}</Callout>
+      )}
+      {needsToken(ways) && token.status === 'error' && !refusal && (
         <Callout tone="error" role="alert" testId="mint-error" actions={<Button size="sm" icon="refresh" onClick={token.mintAgain}>{t('add.token.retry')}</Button>}>{t('add.token.failed', { message: token.error })}</Callout>
       )}
       {needsToken(ways) && !minted && token.status !== 'error' && <p className="aw-hint" role="status">{t('add.token.making')}</p>}
@@ -257,11 +274,12 @@ export function CommandStep({ settings, ways, token, invite, uses, onUses, ttl, 
           <TokenPanel token={token} uses={uses} onUses={onUses} ttl={ttl} onTtl={onTtl} expired={expired} revealed={revealed} onReveal={() => setRevealed(value => !value)} addToast={addToast} />
         </div>
       )}
+      {needsToken(ways) && minted?.share_link && <ShareLinkPanel key={minted.id} link={minted.share_link} expired={expired} addToast={addToast} />}
       {needsInvite(ways) && <InvitePanel invite={invite} addToast={addToast} />}
 
       <div className="aw-foot aw-foot--split">
-        <Button onClick={onBack} data-testid="add-back">{t('add.back')}</Button>
-        <Button variant="primary" iconEnd="arrow-right" onClick={onNext} data-testid="add-ran">{t('add.run.ran')}</Button>
+        {pool ? <span /> : <Button onClick={onBack} data-testid="add-back">{t('add.back')}</Button>}
+        <Button variant="primary" iconEnd="arrow-right" disabled={pool && !minted} onClick={onNext} data-testid="add-ran">{t('add.run.ran')}</Button>
       </div>
     </section>
   )
@@ -273,6 +291,8 @@ export function WaitStep({ nodes, baseline, token, ways, addToast, onApproved, o
   const { t } = useTranslation('cluster')
   const { t: ts } = useTranslation('swarm')
   const [approving, setApproving] = useState(null)
+  // The server refused an approval that did not come from its own machine.
+  const [refusal, setRefusal] = useState(null)
   const [startedAt] = useState(() => Date.now())
   const now = useNow()
   const [rows, setRows] = useState(null)
@@ -288,14 +308,20 @@ export function WaitStep({ nodes, baseline, token, ways, addToast, onApproved, o
   const left = minted ? usesLeft(row, arrived.length, minted.max_uses) : null
   const seconds = minted ? secondsUntil(minted.expires_at, now) : 0
 
+  // A refusal stays only while its worker still waits for approval.
+  const refused = refusal && arrived.some(node => node.id === refusal.node.id && node.status === 'pending') ? refusal : null
+
   const approve = async node => {
     setApproving(node.id)
+    setRefusal(null)
     try {
       await nodesApi.approve(node.id)
       addToast?.(ts('toast.approved', { name: node.name }), 'success')
       await onApproved?.()
     } catch (error) {
-      addToast?.(error.message, 'error')
+      const refused = localOperatorRefusal(error, node.id)
+      if (refused) setRefusal({ ...refused, node })
+      else addToast?.(error.message, 'error')
     } finally {
       setApproving(null)
     }
@@ -332,6 +358,7 @@ export function WaitStep({ nodes, baseline, token, ways, addToast, onApproved, o
           </div>
         </div>
       ))}
+      {refused && <LocalOperatorRefusal refusal={refused} onRetry={() => approve(refused.node)} addToast={addToast} testId="approve-refusal" />}
       {arrived.length > 0 && minted && (
         <p className="aw-hint" data-testid="uses-left">{left > 0 && seconds > 0 ? t('add.wait.usesLeft', { count: left }) : t('add.wait.usedUp')}</p>
       )}

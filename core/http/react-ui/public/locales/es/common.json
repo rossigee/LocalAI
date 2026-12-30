@@ -1,7 +1,11 @@
 {
+  "pageLoad": {
+    "connecting": "Conectando con LocalAI",
+    "waiting": "Esperando a LocalAI"
+  },
   "unsaved": {
-    "title": "Discard unsaved changes?",
-    "message": "You have unsaved changes that will be lost if you leave this page.",
+    "title": "¿Descartar los cambios sin guardar?",
+    "message": "Tienes cambios sin guardar que se perderán si abandonas esta página.",
     "leave": "Leave"
   },
   "actions": {
@@ -91,7 +95,8 @@
     "type": "Tipo",
     "value": "Valor",
     "search": "Buscar...",
-    "selectPlaceholder": "Selecciona una opción..."
+    "selectPlaceholder": "Selecciona una opción...",
+    "noMatch": "Sin coincidencias"
   },
   "time": {
     "now": "ahora",
@@ -139,7 +144,7 @@
     "intro": "Las personas que añadas lo verán en su propia lista.",
     "disabled": {
       "title": "Compartir no está disponible",
-      "text": "Este LocalAI funciona para un único propietario local, así que no hay otras cuentas con las que compartir."
+      "text": "Este {{appName}} funciona para un único propietario local, así que no hay otras cuentas con las que compartir."
     },
     "add": "Añadir personas",
     "search": "Buscar una persona por nombre",
@@ -153,7 +158,7 @@
     "granted": "{{name}} ya tiene acceso.",
     "changed": "{{name}} ahora es {{role}}.",
     "everyone": "Todos",
-    "everyoneHelp": "Todas las cuentas de este LocalAI, incluidas las nuevas.",
+    "everyoneHelp": "Todas las cuentas de este {{appName}}, incluidas las nuevas.",
     "everyoneAdd": "Compartir con todos",
     "people": "Personas con acceso",
     "loading": "Cargando quién tiene acceso",
@@ -212,6 +217,60 @@
     "loading": "Cargando",
     "empty": "Todavía no hay nada que elegir",
     "noMatch": "Sin coincidencias",
-    "clear": "Borrar"
+    "clear": "Borrar",
+    "removeNamed": "Quitar {{name}}",
+    "notInstalled": "No instalado"
+  },
+  "galleryWarnings": {
+    "unreadable": "No se pudo leer: {{source}}"
+  },
+  "viewer": {
+    "label": "Archivo {{name}}",
+    "actions": "Acciones del archivo",
+    "position": "{{n}} de {{total}}",
+    "zoomIn": "Acercar",
+    "zoomOut": "Alejar",
+    "fit": "Ajustar a la pantalla",
+    "download": "Descargar {{name}}",
+    "fullScreen": "Pantalla completa",
+    "exitFullScreen": "Salir de pantalla completa",
+    "close": "Cerrar",
+    "previous": "Archivo anterior",
+    "next": "Archivo siguiente",
+    "loading": "Cargando {{name}}",
+    "failed": "No se puede mostrar {{name}}. Puede que se haya movido o eliminado.",
+    "pdf": {
+      "gone": "Este archivo ya no está en tus archivos.",
+      "large": "Este PDF es demasiado grande para mostrarlo aquí. Descárgalo.",
+      "broken": "No se puede mostrar este PDF. Puede estar dañado o protegido."
+    }
+  },
+  "entity": {
+    "openModel": "Abrir la página del modelo",
+    "editConfig": "Editar configuración",
+    "viewLogs": "Ver registros",
+    "stopModel": "Detener modelo…",
+    "unloadWorker": "Descargar de este worker…",
+    "stopEverywhere": "Detener modelo en todas partes…",
+    "menu": "Acciones de {{name}}",
+    "menuTrigger": "Acciones para {{name}}",
+    "replicaMenu": "Acciones de la réplica {{n}} de {{name}}",
+    "replicaMenuTrigger": "Acciones para la réplica {{n}} de {{name}}",
+    "openWorker": "Abrir worker"
+  },
+  "distribution": {
+    "on_one": "en {{count}} nodo",
+    "on_other": "en {{count}} nodos",
+    "installedOn_one": "Instalado en {{count}} nodo",
+    "installedOn_other": "Instalado en {{count}} nodos",
+    "offline": "{{count}} sin conexión",
+    "drift": "{{count}} con desviación",
+    "modelLabel": "Distribución del modelo",
+    "backendLabel": "Distribución del backend",
+    "node": "Nodo",
+    "status": "Estado",
+    "state": "Situación",
+    "version": "Versión",
+    "digest": "Digest"
   }
 }

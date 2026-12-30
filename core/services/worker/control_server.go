@@ -13,23 +13,31 @@ import (
 type controlVerb string
 
 const (
-	verbBackendInstall controlVerb = workerctl.VerbBackendInstall
-	verbBackendUpgrade controlVerb = workerctl.VerbBackendUpgrade
-	verbBackendStop    controlVerb = workerctl.VerbBackendStop
-	verbBackendDelete  controlVerb = workerctl.VerbBackendDelete
-	verbBackendList    controlVerb = workerctl.VerbBackendList
-	verbModelsRunning  controlVerb = workerctl.VerbModelsRunning
-	verbModelUnload    controlVerb = workerctl.VerbModelUnload
-	verbModelStop      controlVerb = workerctl.VerbModelStop
-	verbModelDelete    controlVerb = workerctl.VerbModelDelete
-	verbModelPrefetch  controlVerb = workerctl.VerbModelPrefetch
-	verbModelOp        controlVerb = workerctl.VerbModelOp
-	verbNodeStop       controlVerb = workerctl.VerbNodeStop
-	verbFilesEnsure    controlVerb = workerctl.VerbFilesEnsure
-	verbFilesStage     controlVerb = workerctl.VerbFilesStage
-	verbFilesTemp      controlVerb = workerctl.VerbFilesTemp
-	verbFilesListDir   controlVerb = workerctl.VerbFilesListDir
-	verbFilesRelease   controlVerb = workerctl.VerbFilesRelease
+	verbBackendInstall  controlVerb = workerctl.VerbBackendInstall
+	verbBackendUpgrade  controlVerb = workerctl.VerbBackendUpgrade
+	verbBackendStop     controlVerb = workerctl.VerbBackendStop
+	verbBackendDelete   controlVerb = workerctl.VerbBackendDelete
+	verbBackendList     controlVerb = workerctl.VerbBackendList
+	verbBackendPrevious controlVerb = workerctl.VerbBackendPrevious
+	verbModelsRunning   controlVerb = workerctl.VerbModelsRunning
+	verbModelUnload     controlVerb = workerctl.VerbModelUnload
+	verbModelStop       controlVerb = workerctl.VerbModelStop
+	verbModelDelete     controlVerb = workerctl.VerbModelDelete
+	verbModelPrefetch   controlVerb = workerctl.VerbModelPrefetch
+	verbModelOp         controlVerb = workerctl.VerbModelOp
+	verbNodeStop        controlVerb = workerctl.VerbNodeStop
+	verbFilesEnsure     controlVerb = workerctl.VerbFilesEnsure
+	verbFilesStage      controlVerb = workerctl.VerbFilesStage
+	verbFilesTemp       controlVerb = workerctl.VerbFilesTemp
+	verbFilesListDir    controlVerb = workerctl.VerbFilesListDir
+	verbFilesRelease    controlVerb = workerctl.VerbFilesRelease
+
+	verbPromptCacheSync  controlVerb = workerctl.VerbPromptCacheSync
+	verbPromptCacheUsage controlVerb = workerctl.VerbPromptCacheUsage
+	verbPromptCachePull  controlVerb = workerctl.VerbPromptCachePull
+
+	verbReclaimStatus controlVerb = workerctl.VerbReclaimStatus
+	verbReclaimRun    controlVerb = workerctl.VerbReclaimRun
 )
 
 // progressSink receives install progress while a long-running verb runs.
@@ -56,8 +64,13 @@ type progressControlHandler func(ctx context.Context, body []byte, progress prog
 // goroutines).
 // handleWithProgress delivers each request on its own goroutine, because a verb
 // that runs for minutes must not hold up the next request of the same verb.
+//
+// handleConcurrent is handle for a verb whose handler may wait (model.stop
+// waits for a process that another stop is ending): every carrier delivers
+// its requests concurrently, so one wait does not hold up the next request.
 type controlServer interface {
 	handle(verb controlVerb, h controlHandler) error
+	handleConcurrent(verb controlVerb, h controlHandler) error
 	handleWithProgress(verb controlVerb, h progressControlHandler) error
 }
 

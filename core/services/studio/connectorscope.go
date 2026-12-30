@@ -51,6 +51,11 @@ func (c *Connectors) AuthorizeConnector(ctx context.Context, s ConnectorCallScop
 	} else if s.Purpose != ConnectorPurposeVerifyToken {
 		return deny()
 	}
+	// The scope matches the stored binding, if any, so these are its owner and
+	// add-on.
+	if err := c.addonAllowed(ctx, s.Principal, s.AddonID); err != nil {
+		return contract.ConnectorRequest{}, err
+	}
 	if s.Purpose == ConnectorPurposeVerifyToken {
 		only := contract.ConnectorRequest{Op: contract.ConnectorOpMe, Kind: s.Kind, Token: req.Token}
 		if req.Token == "" || !reflect.DeepEqual(req, only) {
@@ -78,7 +83,7 @@ func (c *Connectors) AuthorizeConnector(ctx context.Context, s ConnectorCallScop
 		if !b.Enabled {
 			return deny()
 		}
-	case contract.ConnectorOpMe, contract.ConnectorOpSend, contract.ConnectorOpEdit, contract.ConnectorOpTyping, contract.ConnectorOpDraft, contract.ConnectorOpMedia, contract.ConnectorOpSendFile, contract.ConnectorOpHistory, contract.ConnectorOpDelete:
+	case contract.ConnectorOpMe, contract.ConnectorOpSend, contract.ConnectorOpEdit, contract.ConnectorOpTyping, contract.ConnectorOpDraft, contract.ConnectorOpMedia, contract.ConnectorOpSendFile, contract.ConnectorOpHistory, contract.ConnectorOpDelete, contract.ConnectorOpPlaces:
 		// History reads the thread named by the request with the stored token,
 		// as a send writes to it: the binding is the whole authority, and a
 		// disabled binding keeps it, like for a send.

@@ -34,7 +34,7 @@ const RESOURCES = {
 // The cluster API is not mounted on a single node, so it answers 404.
 async function mockSingleNode(page, loaded) {
   const state = { loaded: [...loaded], shutdowns: [] }
-  await page.route('**/api/features', route => route.fulfill({ json: { distributed: false, agents: true, mcp: true } }))
+  await page.route('**/api/features', route => route.fulfill({ json: { distributed: false, worker_pool: false, agents: true, mcp: true } }))
   await page.route('**/api/nodes', route => route.fulfill({ status: 404, json: { message: 'Not Found' } }))
   await page.route('**/api/resources', route => route.fulfill({ json: RESOURCES }))
   await page.route('**/system', route => route.fulfill({ json: { backends: [], loaded_models: state.loaded } }))
@@ -142,15 +142,16 @@ test.describe('This machine (single node)', () => {
     await expect(page.getByLabel('VRAM capacity', { exact: true })).toContainText('No GPU detected', { timeout: 15_000 })
   })
 
-  test('the Overview card names this machine, counts the loaded models and links to the full view', async ({ page }) => {
+  test('the Overview counts the loaded models, and the card of this machine links to the full view', async ({ page }) => {
     await mockSingleNode(page, [1, 2, 3, 4, 5, 6].map(n => model(`m${n}`, 'llama-cpp', n, 1)))
     await page.goto('/app/operate')
 
-    // The card is a summary: loaded models and memory, not the list of models.
+    await expect(page.getByTestId('overview-models').locator('.ov-stat').filter({ hasText: 'Loaded' })).toContainText('6', { timeout: 15_000 })
+    // The card of the machine is its memory, not the list of models.
     const card = page.getByTestId('overview-cluster')
     await expect(card.getByRole('heading', { name: 'This machine' })).toBeVisible({ timeout: 15_000 })
-    await expect(card.locator('.ov-stat').filter({ hasText: 'Loaded' })).toContainText('6')
-    await expect(card.locator('.ov-stat').filter({ hasText: 'Memory' })).toContainText('75%')
+    await expect(card.locator('.ov-meter')).toHaveCount(2)
+    await expect(card.locator('.ov-meter').first()).toContainText('18.0 GB / 24.0 GB')
     await expect(card.getByTestId('local-model-row')).toHaveCount(0)
 
     const tab = adminItem(page, '/app/nodes')
@@ -225,15 +226,13 @@ test.describe('This machine layout', () => {
     await expect(page.getByTestId('local-machine')).not.toContainText(/temperature|power draw/i)
   })
 
-  test('Add a machine opens the real setup, and closes it again', async ({ page }) => {
+  test('a default install shows no distributed-mode setup', async ({ page }) => {
     await mockSingleNode(page, [])
     await page.goto('/app/nodes')
-    const button = page.getByRole('button', { name: 'Add a machine' })
-    await expect(button).toHaveAttribute('aria-expanded', 'false', { timeout: 15_000 })
-    await button.click()
-    await expect(page.getByTestId('scale-out')).toContainText('Distributed mode is not enabled')
-    await page.getByRole('button', { name: 'Hide setup' }).click()
+    await expect(page.getByTestId('local-machine')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByRole('button', { name: 'Add a machine' })).toHaveCount(0)
     await expect(page.getByTestId('scale-out')).toHaveCount(0)
+    await expect(page.getByText(/--distributed|Distributed mode is not enabled/)).toHaveCount(0)
   })
 
   test('fits a phone, with the running models as a table that keeps its actions', async ({ page }) => {

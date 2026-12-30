@@ -13,6 +13,7 @@ import (
 	"github.com/mudler/LocalAI/core/gallery"
 	"github.com/mudler/LocalAI/core/services/distributed"
 	"github.com/mudler/LocalAI/core/services/messaging"
+	"github.com/mudler/LocalAI/core/services/reclaim"
 	"github.com/mudler/LocalAI/pkg/xsync"
 	"github.com/mudler/xlog"
 )
@@ -52,6 +53,12 @@ type ManagementOp[T any, E any] struct {
 	// the install layer does not have to know whether inference is local or
 	// on workers.
 	BackendAvailability gallery.BackendAvailability
+	// SpaceReserver makes room on the disk before an install downloads. The
+	// service fills it in when the caller leaves it empty.
+	SpaceReserver gallery.SpaceReserver
+	// SpaceReserverGate tells whether SpaceReserver wants to run. The service
+	// fills it in together with SpaceReserver.
+	SpaceReserverGate gallery.SpaceReserverGate
 
 	// ModelLock is the cluster-wide lock of the model, taken around the commit
 	// of an install; set by the gallery service when it dispatches a model op.
@@ -72,7 +79,21 @@ type ManagementOp[T any, E any] struct {
 	// ModelUpgrade holds the options; the gallery service hands the op to
 	// its ModelUpgrader.
 	Upgrade bool
+	// Rollback goes back to the previous version that is kept. Upgrade is set
+	// too: a roll back fails, and is never cleaned up after, like an upgrade.
+	Rollback bool
+	// RollbackTo is the version a roll back goes back to, for the history.
+	RollbackTo string
 
+	// InRun is true for an operation that an upgrade run started. The run
+	// writes its own rows in the inbox, so OnOpFinished reports the end of
+	// such an operation with OpResult.InRun set.
+	InRun bool
+
+	// Origin says who asked for the operation, for the change log.
+	Origin Origin
+	// resumed marks a paused install that goes on: the change log has it.
+	resumed bool
 	// ModelUpgrade are the options of a model upgrade. Nil means the
 	// defaults.
 	ModelUpgrade *ModelUpgradeOptions
@@ -93,6 +114,14 @@ type ModelUpgradeOptions struct {
 	Choices map[string]string `json:"choices,omitempty"`
 	// Retry runs a failed upgrade again.
 	Retry bool `json:"retry,omitempty"`
+	// EndHold upgrades a held model and ends its hold.
+	EndHold bool `json:"end_hold,omitempty"`
+	// Rollback goes back to the previous version that is kept.
+	Rollback bool `json:"-"`
+	// InRun marks the upgrade as one of an upgrade run (ManagementOp.InRun).
+	InRun bool `json:"-"`
+	// Origin says who asked (ManagementOp.Origin).
+	Origin Origin `json:"-"`
 }
 
 // MessageCompleted is the Message of the final status of an operation that
@@ -100,25 +129,63 @@ type ModelUpgradeOptions struct {
 // of finished operations) compare with it, so every writer must use it.
 const MessageCompleted = "completed"
 
+// messageOtherInstance starts the message of an operation that did nothing
+// because another frontend already works on the same element.
+const messageOtherInstance = "already being processed by another instance"
+
 type OpStatus struct {
 	Deletion bool `json:"deletion"` // Deletion is true if the operation is a deletion
 	// Upgrade is true if the operation re-installs a backend to move it to a
 	// newer build. Without it an upgrade reads as an install: the UI needs the
 	// difference for its wording and for what Retry has to call.
-	Upgrade            bool    `json:"upgrade,omitempty"`
-	FileName           string  `json:"file_name"`
-	Error              error   `json:"-"` // see MarshalJSON: serialized to "error" as a string
-	Processed          bool    `json:"processed"`
-	Message            string  `json:"message"`
-	Progress           float64 `json:"progress"`
-	Phase              string  `json:"phase,omitempty"`
-	CurrentBytes       int64   `json:"current_bytes,omitempty"`
-	TotalBytes         int64   `json:"total_bytes,omitempty"`
-	TotalFileSize      string  `json:"file_size"`
-	DownloadedFileSize string  `json:"downloaded_size"`
-	GalleryElementName string  `json:"gallery_element_name"`
-	Cancelled          bool    `json:"cancelled"`   // Cancelled is true if the operation was cancelled
-	Cancellable        bool    `json:"cancellable"` // Cancellable is true if the operation can be cancelled
+	Upgrade bool `json:"upgrade,omitempty"`
+	// Rollback is true if the operation goes back to the previous version.
+	Rollback bool   `json:"rollback,omitempty"`
+	FileName string `json:"file_name"`
+	// FileIndex and FileCount place the file being downloaded in the files of
+	// the operation: file FileIndex (from 1) of FileCount. FileCount is 0 when
+	// the operation does not know its files ahead (a gallery install resolves
+	// them as it runs); FileIndex is then the order the files started in.
+	FileIndex int   `json:"file_index,omitempty"`
+	FileCount int   `json:"file_count,omitempty"`
+	Error     error `json:"-"` // see MarshalJSON: serialized to "error" as a string
+	// ErrorKey is the stable code of a failed backend upgrade (the string
+	// of a gallery.UpgradeFailureCode), next to the text of the failure. It
+	// is empty for every other outcome. Readers branch on it, never on the
+	// message.
+	ErrorKey string `json:"error_key,omitempty"`
+	// StorageLimit is set when the operation failed because storage reclaim
+	// cannot make room for its download within the limits.
+	StorageLimit *reclaim.LimitFailure `json:"storage_limit,omitempty"`
+	// RolledBack is true for a failed backend upgrade (or forced install)
+	// whose new build did not start and whose previous build was put back:
+	// the backend still runs the version it ran before. On a cluster it is
+	// true when every node that failed rolled back.
+	RolledBack bool `json:"rolled_back,omitempty"`
+	// Unconfirmed is true for a backend upgrade whose outcome is not known:
+	// a worker did not reply (a timeout, or a link that broke after it took
+	// the request). It is neither a failure nor a success; a later check of
+	// the node decides.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
+	// Warnings are notes the operation raised without failing: today, what the
+	// GGUF malware scan found in a downloaded file. They stay on the status
+	// (and on the history record) so the UI can show them next to the outcome.
+	Warnings           []string `json:"warnings,omitempty"`
+	Processed          bool     `json:"processed"`
+	Message            string   `json:"message"`
+	Progress           float64  `json:"progress"`
+	Phase              string   `json:"phase,omitempty"`
+	CurrentBytes       int64    `json:"current_bytes,omitempty"`
+	TotalBytes         int64    `json:"total_bytes,omitempty"`
+	TotalFileSize      string   `json:"file_size"`
+	DownloadedFileSize string   `json:"downloaded_size"`
+	GalleryElementName string   `json:"gallery_element_name"`
+	Cancelled          bool     `json:"cancelled"`   // Cancelled is true if the operation was cancelled
+	Cancellable        bool     `json:"cancellable"` // Cancellable is true if the operation can be cancelled
+	// Pausable is true for an install that a pause would keep and a resume
+	// continue. Admission sets it and it holds while the operation can be
+	// cancelled.
+	Pausable bool `json:"pausable,omitempty"`
 
 	// Nodes is the per-node breakdown for a fanned-out backend install.
 	// Populated by DistributedBackendManager (per-node terminal status)
@@ -136,29 +203,41 @@ type OpStatus struct {
 // the failure. opStatusWire serializes the error as its Error() string and
 // reconstructs it on read.
 type opStatusWire struct {
-	Deletion           bool           `json:"deletion"`
-	Upgrade            bool           `json:"upgrade,omitempty"`
-	FileName           string         `json:"file_name"`
-	ErrorMessage       string         `json:"error,omitempty"`
-	Processed          bool           `json:"processed"`
-	Message            string         `json:"message"`
-	Progress           float64        `json:"progress"`
-	Phase              string         `json:"phase,omitempty"`
-	CurrentBytes       int64          `json:"current_bytes,omitempty"`
-	TotalBytes         int64          `json:"total_bytes,omitempty"`
-	TotalFileSize      string         `json:"file_size"`
-	DownloadedFileSize string         `json:"downloaded_size"`
-	GalleryElementName string         `json:"gallery_element_name"`
-	Cancelled          bool           `json:"cancelled"`
-	Cancellable        bool           `json:"cancellable"`
-	Nodes              []NodeProgress `json:"nodes,omitempty"`
+	Deletion           bool                  `json:"deletion"`
+	Upgrade            bool                  `json:"upgrade,omitempty"`
+	Rollback           bool                  `json:"rollback,omitempty"`
+	FileName           string                `json:"file_name"`
+	FileIndex          int                   `json:"file_index,omitempty"`
+	FileCount          int                   `json:"file_count,omitempty"`
+	ErrorMessage       string                `json:"error,omitempty"`
+	ErrorKey           string                `json:"error_key,omitempty"`
+	StorageLimit       *reclaim.LimitFailure `json:"storage_limit,omitempty"`
+	RolledBack         bool                  `json:"rolled_back,omitempty"`
+	Unconfirmed        bool                  `json:"unconfirmed,omitempty"`
+	Warnings           []string              `json:"warnings,omitempty"`
+	Processed          bool                  `json:"processed"`
+	Message            string                `json:"message"`
+	Progress           float64               `json:"progress"`
+	Phase              string                `json:"phase,omitempty"`
+	CurrentBytes       int64                 `json:"current_bytes,omitempty"`
+	TotalBytes         int64                 `json:"total_bytes,omitempty"`
+	TotalFileSize      string                `json:"file_size"`
+	DownloadedFileSize string                `json:"downloaded_size"`
+	GalleryElementName string                `json:"gallery_element_name"`
+	Cancelled          bool                  `json:"cancelled"`
+	Cancellable        bool                  `json:"cancellable"`
+	Pausable           bool                  `json:"pausable,omitempty"`
+	Nodes              []NodeProgress        `json:"nodes,omitempty"`
 }
 
 func (o OpStatus) MarshalJSON() ([]byte, error) {
 	w := opStatusWire{
 		Deletion:           o.Deletion,
 		Upgrade:            o.Upgrade,
+		Rollback:           o.Rollback,
 		FileName:           o.FileName,
+		FileIndex:          o.FileIndex,
+		FileCount:          o.FileCount,
 		Processed:          o.Processed,
 		Message:            o.Message,
 		Progress:           o.Progress,
@@ -170,8 +249,14 @@ func (o OpStatus) MarshalJSON() ([]byte, error) {
 		GalleryElementName: o.GalleryElementName,
 		Cancelled:          o.Cancelled,
 		Cancellable:        o.Cancellable,
+		Pausable:           o.Pausable,
 		Nodes:              o.Nodes,
 	}
+	w.ErrorKey = o.ErrorKey
+	w.StorageLimit = o.StorageLimit
+	w.RolledBack = o.RolledBack
+	w.Unconfirmed = o.Unconfirmed
+	w.Warnings = o.Warnings
 	if o.Error != nil {
 		w.ErrorMessage = o.Error.Error()
 	}
@@ -185,7 +270,10 @@ func (o *OpStatus) UnmarshalJSON(data []byte) error {
 	}
 	o.Deletion = w.Deletion
 	o.Upgrade = w.Upgrade
+	o.Rollback = w.Rollback
 	o.FileName = w.FileName
+	o.FileIndex = w.FileIndex
+	o.FileCount = w.FileCount
 	o.Processed = w.Processed
 	o.Message = w.Message
 	o.Progress = w.Progress
@@ -197,7 +285,13 @@ func (o *OpStatus) UnmarshalJSON(data []byte) error {
 	o.GalleryElementName = w.GalleryElementName
 	o.Cancelled = w.Cancelled
 	o.Cancellable = w.Cancellable
+	o.Pausable = w.Pausable
 	o.Nodes = w.Nodes
+	o.ErrorKey = w.ErrorKey
+	o.StorageLimit = w.StorageLimit
+	o.RolledBack = w.RolledBack
+	o.Unconfirmed = w.Unconfirmed
+	o.Warnings = w.Warnings
 	if w.ErrorMessage != "" {
 		o.Error = errors.New(w.ErrorMessage)
 	} else {
@@ -245,6 +339,9 @@ const (
 	NodeStatusRunningOnWorker = "running_on_worker" // NATS round-trip timed out but worker is still installing
 	NodeStatusSuccess         = "success"           // install completed on this node
 	NodeStatusError           = "error"             // install failed on this node
+	// The two below are used by backend upgrades only.
+	NodeStatusRolledBack  = "rolled_back" // the new build did not start; the previous build is back
+	NodeStatusUnconfirmed = "unconfirmed" // the reply never arrived; the outcome is not known
 )
 
 // NodeProgress is a single node's contribution to a backend install
@@ -264,6 +361,9 @@ type NodeProgress struct {
 	Percentage float64 `json:"percentage"`
 	Phase      string  `json:"phase,omitempty"`
 	Error      string  `json:"error,omitempty"`
+	// ErrorKey is the gallery.UpgradeFailureCode of a failed backend upgrade
+	// on this node (status error or rolled_back).
+	ErrorKey string `json:"error_key,omitempty"`
 }
 
 type OpCache struct {
@@ -573,9 +673,13 @@ func (m *OpCache) recordTerminal(jobID string, src terminalSource) {
 	if status != nil {
 		if status.Deletion {
 			rec.TaskType = "deletion"
+		} else if status.Rollback {
+			rec.TaskType = TaskRollback
 		} else if status.Upgrade {
 			rec.TaskType = TaskUpgrade
 		}
+		rec.ErrorKey, rec.RolledBack, rec.Unconfirmed = status.ErrorKey, status.RolledBack, status.Unconfirmed
+		rec.Warnings = status.Warnings
 		switch {
 		case status.Error != nil:
 			rec.Outcome = OutcomeFailed
@@ -592,14 +696,33 @@ func (m *OpCache) recordTerminal(jobID string, src terminalSource) {
 	m.started.Delete(jobID)
 }
 
-// History returns finished operations, newest first.
+// History returns finished operations, newest first: the change log when the
+// server keeps one, else what this process or the gallery store remembers.
+func (m *OpCache) History() []OpRecord {
+	if m.galleryService != nil {
+		if s := m.galleryService.changeStore(); s != nil {
+			recs, err := s.Finished()
+			if err == nil {
+				out := make([]OpRecord, 0, len(recs))
+				for _, r := range recs {
+					out = append(out, recordFromChange(r))
+				}
+				return out
+			}
+			xlog.Warn("Could not read the change log; falling back to the operations in memory", "error", err)
+		}
+	}
+	return m.recentHistory()
+}
+
+// recentHistory is the history without a change log.
 //
 // With a gallery store wired the record comes from PostgreSQL, so every replica
 // answers with the same history: the in-memory ring only holds what this
 // replica happened to serve, which makes the page's contents depend on which
 // replica the poll was routed to and leaves a replica added by a scale-out or a
 // rolling deploy blank forever.
-func (m *OpCache) History() []OpRecord {
+func (m *OpCache) recentHistory() []OpRecord {
 	m.mu.RLock()
 	store := m.store
 	m.mu.RUnlock()
@@ -636,6 +759,13 @@ func (m *OpCache) History() []OpRecord {
 // failed delete makes the record vanish from the page and come straight back on
 // the next fetch, with nothing said about why.
 func (m *OpCache) ClearHistory() error {
+	if m.galleryService != nil {
+		if s := m.galleryService.changeStore(); s != nil {
+			if err := s.ClearFinished(); err != nil {
+				return fmt.Errorf("clearing the change log: %w", err)
+			}
+		}
+	}
 	m.mu.RLock()
 	store := m.store
 	m.mu.RUnlock()
@@ -658,6 +788,9 @@ func (m *OpCache) ClearHistory() error {
 func (m *OpCache) DeleteUUID(uuid string) {
 	// Before the keys go: they carry the name and the backend flag.
 	m.recordTerminal(uuid, terminalLocal)
+	if m.galleryService != nil {
+		m.galleryService.ForgetInstallRequest(uuid)
+	}
 
 	deleted := false
 	for _, k := range m.status.Keys() {
@@ -686,6 +819,19 @@ func (m *OpCache) Map() map[string]string {
 
 func (m *OpCache) Exists(key string) bool {
 	return m.status.Exists(key)
+}
+
+// ResolveAddonFailure retires a previous package failure after a direct
+// install or removal. Queued replacements already share the same cache key.
+// DeleteUUID preserves the failed outcome in history and informs peers.
+func (m *OpCache) ResolveAddonFailure(id string) {
+	job := m.Get(AddonOpKey(id))
+	if job == "" {
+		return
+	}
+	if status := m.galleryService.GetStatus(job); status != nil && status.Processed && status.Error != nil {
+		m.DeleteUUID(job)
+	}
 }
 
 func (m *OpCache) GetStatus() (map[string]string, map[string]string) {
@@ -751,6 +897,9 @@ func (m *OpCache) GetStatus() (map[string]string, map[string]string) {
 func operationDisplayName(key string) (name, nodeID string) {
 	name = key
 	if id, ok := ParseAddonOpKey(key); ok {
+		return id, ""
+	}
+	if id, ok := ParsePluginOpKey(key); ok {
 		return id, ""
 	}
 	if id, backend, ok := ParseNodeScopedKey(key); ok {

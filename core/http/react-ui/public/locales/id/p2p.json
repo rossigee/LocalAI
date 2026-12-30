@@ -1,4 +1,5 @@
 {
+  "lanInstance": "Instans LAN",
   "title": "Berbagi",
   "supporting": "Perangkat dan remote yang terhubung ke server ini lewat P2P, serta undangan yang mengizinkan mereka masuk.",
   "loadStatusFailed": "Tidak dapat membaca status P2P.",
@@ -6,7 +7,8 @@
     "label": "P2P",
     "devices": "Perangkat dan undangan",
     "federation": "Federasi",
-    "settings": "Pengaturan"
+    "settings": "Pengaturan",
+    "groups": "Grup"
   },
   "mode": {
     "off": {
@@ -39,9 +41,16 @@
   "ttl": {
     "600": "10 mnt",
     "3600": "1 jam",
-    "86400": "1 hari"
+    "86400": "1 hari",
+    "hours_one": "{{count}} jam",
+    "hours_other": "{{count}} jam",
+    "minutes_one": "{{count}} mnt",
+    "minutes_other": "{{count}} mnt"
   },
   "share": {
+    "allowOpenRelay": "Izinkan relai terbuka dalam undangan ini",
+    "allowOpenRelayHint": "Jika koneksi langsung gagal, relai terbuka yang diizinkan oleh undangan dan pengaturan server dapat meneruskan lalu lintas terenkripsi. Relai dapat melihat perangkat yang terhubung.",
+    "relayHintOnly": "Undangan ini hanya mengizinkan relai terbuka untuk membantu membangun koneksi langsung. Relai dapat melihat perangkat yang terhubung, tetapi tidak dapat meneruskan lalu lintasnya.",
     "open": "Bagikan instans ini…",
     "title": "Bagikan instans ini",
     "intro": "Buat tautan undangan sekali pakai. Pihak lain menempelkannya atau memindai kode QR-nya.",
@@ -127,7 +136,7 @@
       "singleUse": "sekali pakai",
       "serverPeer": "ID peer server",
       "devicePeer": "ID peer perangkat",
-      "relay": "Petunjuk relay",
+      "relay": "Relay",
       "relayGated": "{{relay}} (relay Anda, dengan kontrol akses)",
       "relayOpen": "{{relay}} (relay terbuka)",
       "none": "Tidak ada",
@@ -135,6 +144,10 @@
       "passOn": "Terdaftar di {{relay}}, berlaku {{ttl}}, sekali pakai",
       "passUnreachable": "Tidak ada: {{relay}} tidak menjawab",
       "passNone": "Tidak ada",
+      "hints": "Hole punching",
+      "hintsSome_one": "Lewat {{count}} relay publik",
+      "hintsSome_other": "Lewat {{count}} relay publik",
+      "hintsNone": "Tidak ada relay publik",
       "public": "Alamat publik",
       "publicYes": "Ya",
       "publicNo": "Tidak ada (di belakang NAT)",
@@ -157,16 +170,27 @@
       "noRelay": {
         "title": "Perangkat di belakang NAT ketat tidak dapat terhubung tanpa relay.",
         "body": "Server ini tidak punya relay. Sekitar 3 dari 10 jaringan memblokir koneksi langsung. Tambahkan relay atau jalankan sendiri.",
-        "add": "Tambah relay"
+        "add": "Tambah relay",
+        "userBody": "Server ini tidak punya relay. Sekitar 3 dari 10 jaringan memblokir koneksi langsung, jadi ponsel Anda mungkin tidak bisa terhubung dari luar jaringan Anda."
+      },
+      "punchOnly": {
+        "title": "Undangan ini hanya berfungsi di jaringan yang mengizinkan hole punching.",
+        "body": "Perangkat dapat terhubung dengan hole punching lewat relay publik. Sekitar 3 dari 10 jaringan memblokirnya. Tambahkan relay atau jalankan sendiri agar setiap perangkat dapat terhubung.",
+        "add": "Tambah relay",
+        "userBody": "Ponsel Anda terhubung dengan hole punching melalui relay publik. Sekitar 3 dari 10 jaringan memblokirnya."
       },
       "openRelay": {
         "title": "Undangan ini menyebut relay terbuka.",
-        "body": "Siapa pun dapat memakai {{relay}}, dan relay itu mungkin membatasi kecepatan setiap koneksi."
+        "body": "Relay terbuka dapat membawa trafik terenkripsi atau membantu membuat koneksi langsung. Dalam kedua kasus, ia dapat melihat perangkat yang terhubung."
       },
       "noPublic": {
         "title": "Server ini tidak punya alamat publik.",
-        "body": "Perangkat terhubung dengan hole punching, atau lewat relay jika itu gagal."
-      }
+        "punch": "Perangkat di luar jaringan Anda terhubung dengan hole punching lewat relay publik.",
+        "lan": "Hanya perangkat di jaringan yang sama yang dapat dipasangkan dengan undangan ini.",
+        "later": "Server belum menemukan relay publik untuk hole punching. Ini bisa memakan beberapa menit setelah server mulai: buat undangan lagi nanti, atau tambahkan relay.",
+        "noDht": "DHT publik mati, jadi server tidak menemukan relay publik untuk hole punching. Tambahkan relay, atau nyalakan DHT publik."
+      },
+      "askAdmin": "Minta administrator Anda menambahkan relay."
     },
     "connected": {
       "title": "{{label}} terhubung",
@@ -219,7 +243,8 @@
       "seen": "Terakhir terlihat",
       "path": "Jalur",
       "status": "Status",
-      "actions": "Tindakan"
+      "actions": "Tindakan",
+      "owner": "Pemilik"
     },
     "never": "Tidak pernah",
     "status": {
@@ -245,7 +270,14 @@
       "remote": "Remote langsung kehilangan kunci P2P dan kunci API-nya, dan koneksinya yang terbuka ditutup. Modelnya berhenti berfungsi di sisi lain. Perangkat lain tidak terpengaruh. Untuk menghubungkannya lagi, buat undangan baru.",
       "other": "Node langsung kehilangan kunci P2P-nya dan koneksinya yang terbuka ditutup. Perangkat lain tidak terpengaruh. Untuk menghubungkannya lagi, buat undangan baru."
     },
-    "revoked": "{{label}} dicabut."
+    "revoked": "{{label}} dicabut.",
+    "owner": {
+      "filter": "Pemilik",
+      "all": "Semua pemilik",
+      "none": "Tanpa akun"
+    },
+    "signsIn": "Masuk otomatis",
+    "signsInHint": "Perangkat ini masuk ke UI web sebagai pemiliknya."
   },
   "invite": {
     "connectWith": "Hubungkan dengan",
@@ -270,7 +302,6 @@
       "expires": "Kedaluwarsa",
       "expiresAt": "{{when}} · sekali pakai"
     },
-    "openRelay": "Tautan ini menyebut relay terbuka. Siapa pun dapat memakainya, dan relay itu mungkin membatasi kecepatan setiap koneksi.",
     "connect": "Hubungkan",
     "connecting": "Menghubungkan…",
     "connected": "Terhubung",
@@ -381,7 +412,7 @@
       "inFlightNote": "Permintaan berjalan adalah permintaan server ini. Setiap server dalam klaster menghitung miliknya sendiri.",
       "col": {
         "instance": "Instans",
-        "peer": "Peer ID",
+        "peer": "ID Peer",
         "path": "Jalur",
         "inFlight": "Berjalan",
         "models": "Model"
@@ -430,5 +461,145 @@
     "settings": "Mode dan relay ada di pengaturan P2P",
     "workersNote": "Worker yang bergabung lewat P2P ada di Workers.",
     "workersLink": "Buka Workers"
+  },
+  "my": {
+    "lede": "Memasangkan ponsel ini membuatnya masuk dengan akun Anda. Cabut di sini jika ponsel hilang.",
+    "count_one": "{{count}} dari {{max}} perangkat",
+    "count_other": "{{count}} dari {{max}} perangkat",
+    "phone": "Ponsel",
+    "revoked": "{{label}} dicabut.",
+    "renamed": "Diganti nama menjadi {{label}}.",
+    "revokeBody": "Ponsel kehilangan kunci P2P-nya sekarang, koneksinya yang terbuka ditutup dan sesinya berakhir. Perangkat Anda yang lain tidak terpengaruh. Untuk memakainya lagi, pasangkan lagi.",
+    "pair": {
+      "open": "Pasangkan ponsel",
+      "title": "Pasangkan ponsel",
+      "mint": "Buat undangan",
+      "labelPlaceholder": "Ponsel saya",
+      "labelHint": "Nama ponsel ini di daftar Anda."
+    },
+    "admin": {
+      "title": "Ponsel ini mendapat sesi admin.",
+      "body": "Anda administrator, jadi ponsel masuk dengan semua hak Anda. Kunci ponsel, dan cabut di sini jika hilang."
+    },
+    "blocked": {
+      "devices": "Anda punya {{max}} perangkat, jumlah maksimum. Cabut satu untuk memasangkan yang lain.",
+      "pending": "Anda punya {{max}} undangan yang menunggu, jumlah maksimum. Batalkan satu atau tunggu sampai kedaluwarsa."
+    },
+    "result": {
+      "title": "Pindai kode ini dengan {{label}}",
+      "sub": "Sekali pakai · {{ttl}}",
+      "how": "Di aplikasi LocalAI: Tambah server, lalu pindai kode ini atau tempel tautannya. Ponsel langsung masuk dengan akun Anda setelah terpasang.",
+      "waiting": "Menunggu ponsel… Batalkan undangan menghentikan undangan ini.",
+      "signsIn": "Masuk sebagai",
+      "asYou": "Anda"
+    },
+    "paired": {
+      "title": "{{label}} sudah terpasang",
+      "sub": "Ponsel sudah masuk dengan akun Anda.",
+      "body": "Anda bisa menemukannya di Perangkat saya, tempat Anda bisa mengganti nama atau mencabutnya. Jika bukan Anda yang memasangkan ponsel ini, cabut sekarang.",
+      "notMine": "Bukan ponsel saya, cabut"
+    },
+    "fail": {
+      "needsAccount": {
+        "title": "Perlu akun pengguna.",
+        "body": "Ponsel yang terpasang masuk dengan akun Anda. Masuk dengan akun pengguna, bukan dengan kunci API server."
+      },
+      "notShare": {
+        "title": "Pemasangan nonaktif di server ini.",
+        "body": "Server sedang tidak berbagi lewat P2P. Minta administrator Anda menyalakan berbagi."
+      },
+      "ttl": {
+        "title": "Masa berlaku ini terlalu lama.",
+        "body": "Administrator Anda mengizinkan undangan hingga {{max}}. Pilih yang lebih singkat."
+      },
+      "forbidden": {
+        "title": "Anda tidak bisa memasangkan perangkat.",
+        "body": "Akun Anda tidak punya izin memasangkan perangkatnya sendiri. Tanyakan administrator Anda."
+      },
+      "limit": {
+        "title": "Batas tercapai.",
+        "devices": "Anda punya {{max}} perangkat, jumlah maksimum. Cabut satu terlebih dahulu.",
+        "pending": "Anda punya {{pending}} undangan yang menunggu, jumlah maksimum. Batalkan satu atau tunggu sampai kedaluwarsa.",
+        "rate": "Anda bisa membuat {{mints}} undangan per jam, dan server membatasi undangan yang menunggu sekaligus. Coba lagi nanti."
+      }
+    },
+    "invites": {
+      "title": "Undangan menunggu",
+      "note": "Belum ada ponsel yang memakainya. Masing-masing berlaku sekali."
+    },
+    "devices": {
+      "title": "Ponsel terpasang",
+      "seen": "Terlihat {{when}}",
+      "empty": {
+        "title": "Belum ada ponsel terpasang",
+        "body": "Pasangkan ponsel untuk memakai server ini darinya, masuk dengan akun Anda."
+      }
+    },
+    "rename": {
+      "open": "Ganti nama",
+      "title": "Ganti nama ponsel",
+      "save": "Simpan"
+    }
+  },
+  "groups": {
+    "title": "Grup berbagi",
+    "loadFailed": "Tidak dapat membaca grup berbagi.",
+    "note": "Grup berbagi adalah kumpulan bernama berisi perangkat yang dipasangkan dan akun lokal, misalnya keluarga Anda. Setiap anggota melihat sumber daya yang dibagikan ke grup. Ini bukan grup federasi, yang melayani satu nama model dari beberapa instans.",
+    "new": "Grup baru",
+    "edit": "Ubah",
+    "delete": "Hapus",
+    "created": "Grup {{name}} dibuat.",
+    "saved": "Grup {{name}} disimpan.",
+    "deleted": "Grup {{name}} dihapus.",
+    "deleteTitle": "Hapus {{name}}?",
+    "deleteBody": "Anggotanya tidak lagi melihat apa yang hanya dibagikan oleh grup ini. Perangkat, akun, dan sumber daya tetap ada.",
+    "deleteConfirm": "Hapus grup",
+    "empty": {
+      "title": "Belum ada grup berbagi",
+      "body": "Buat grup dari perangkat yang dipasangkan, lalu pilih apa yang dibagikan kepadanya."
+    },
+    "list": {
+      "title": "Grup",
+      "caption": "Grup berbagi beserta anggotanya",
+      "col": {
+        "name": "Nama",
+        "members": "Perangkat",
+        "people": "Orang",
+        "shares": "Dibagikan",
+        "actions": "Tindakan"
+      },
+      "noMembers": "Tidak ada perangkat",
+      "noPeople": "Tidak ada",
+      "unpaired": "Tidak lagi dipasangkan: tidak melihat apa pun",
+      "unpairedShort": "tidak dipasangkan"
+    },
+    "kind": {
+      "remote": "Remote",
+      "federation": "Grup federasi",
+      "folder": "Folder",
+      "agent": "Agen"
+    },
+    "matrix": {
+      "title": "Apa yang dibagikan dan kepada siapa",
+      "note": "Centang sel untuk membagikan sumber daya ke grup. Anggota melihatnya di instans mereka.",
+      "caption": "Sumber daya menurut grup berbagi",
+      "resource": "Sumber daya",
+      "empty": "Belum ada yang bisa dibagikan. Tambahkan remote atau grup federasi terlebih dahulu.",
+      "cell": "Bagikan {{resource}} ke {{group}}",
+      "changeFailed": "Tidak dapat mengubah pembagian: {{message}}"
+    },
+    "sheet": {
+      "newTitle": "Grup berbagi baru",
+      "editTitle": "Ubah grup berbagi",
+      "description": "Pilih siapa yang termasuk dalam grup.",
+      "save": "Simpan",
+      "name": "Nama",
+      "namePlaceholder": "Keluarga",
+      "members": "Perangkat yang dipasangkan ({{count}})",
+      "membersHint": "Perangkat ini melihat apa yang dibagikan grup.",
+      "noDevices": "Belum ada perangkat yang dipasangkan. Pasangkan perangkat terlebih dahulu.",
+      "people": "Akun lokal ({{count}})",
+      "peopleHint": "Orang di instans ini yang termasuk dalam grup."
+    }
   }
 }

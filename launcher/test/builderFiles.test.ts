@@ -14,7 +14,7 @@ function localImports(file: string): string[] {
   const out: string[] = []
   for (const m of src.matchAll(/(?:from|import|require)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
     const base = path.resolve(path.dirname(file), m[1])
-    const hit = [`${base}.ts`, path.join(base, 'index.ts')].find((c) => fs.existsSync(c))
+    const hit = [...(base.endsWith('.json') ? [base] : []), `${base}.ts`, path.join(base, 'index.ts')].find((c) => fs.existsSync(c))
     if (!hit) throw new Error(`cannot resolve ${m[1]} from ${file}`)
     out.push(hit)
   }
@@ -61,23 +61,23 @@ describe('electron-builder files list', () => {
     expect(missingFrom(narrowed)).toContain('dist/node/main/supervisor.js')
   })
 
-  it('includes every module under src/main, src/preload and src/shared, imported or not yet', () => {
+  it('includes every module under src/core, src/main, src/preload and src/shared, imported or not yet', () => {
     // A module added now and imported later must not break only the packaged build.
-    const all = ['main', 'preload', 'shared'].flatMap((dir) =>
+    const all = ['core', 'main', 'preload', 'shared'].flatMap((dir) =>
       fs
         .readdirSync(path.join(root, 'src', dir))
         .filter((f) => f.endsWith('.ts') && !f.endsWith('.d.ts'))
         .map((f) => path.join(root, 'src', dir, f)),
     )
-    expect(all.length).toBeGreaterThanOrEqual(sources.length)
+    expect(all.length).toBeGreaterThanOrEqual(sources.filter((s) => s.endsWith('.ts')).length)
     const inc = makeMatcher(cfg.files)
     expect(all.map(compiled).filter((rel) => !inc(rel))).toEqual([])
   })
 
   it('reaches the modules added by the later lanes from the entry points', () => {
     const rel = sources.map((s) => path.relative(root, s))
-    for (const m of ['webuiView', 'webuiPolicy', 'webuiState', 'windowLayout', 'sandboxProbe', 'sandboxSetup', 'hostTools', 'selfUpdate', 'updaterStatus']) {
-      expect(rel).toContain(`src/main/${m}.ts`)
+    for (const m of ['main/webuiView', 'core/webuiPolicy', 'core/webuiState', 'main/windowLayout', 'main/sandboxProbe', 'main/sandboxSetup', 'main/hostTools', 'main/selfUpdate', 'main/updaterStatus']) {
+      expect(rel).toContain(`src/${m}.ts`)
     }
   })
 

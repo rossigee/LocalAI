@@ -23,7 +23,7 @@ Every change is a file, so it has a history and you can undo it. The settings pa
 | Saved setups of a new chat | "Save this as a setup called Coding" | `LocalAI/setups.json` |
 | The model for pictures, speech and other work | "Use kokoro for speech from now on" | `LocalAI/defaults.json` |
 | The widgets on Home | "Show my open tasks on Home" | `LocalAI/home.json` and a data file |
-| The look | "Use the light theme, a serif font and round corners" | `LocalAI/ui.json` |
+| The look | "Use the Nord theme in light mode, a serif font and round corners" | `LocalAI/ui.json` |
 | A few labels of the app | "Call the New chat button New thread" | `LocalAI/ui.json` |
 | The sidebar | "Hide Agents and rename Skills to Recipes" | `LocalAI/nav.json` |
 | Your own slash commands | "Add a /standup command that writes my standup" | `LocalAI/commands.json` |
@@ -204,13 +204,14 @@ chat starts from the defaults.
 
 ### Starting a chat from a setup
 
-On Home, the Setup chip is the first chip of the message box. Its menu lists
-your setups with the model and a short summary of each one. Pick one to load
-its model, tool switches and effort into the new chat. A line under the box
-shows what is loaded. When you change the model, a switch or the effort, the
-chip says "edited" and the line offers `Update "name"`, `Save as new…` and
-`Reset`. "Save current setup as…" and "Manage setups" are at the bottom of the
-menu. Manage lets you rename, reorder and delete setups and choose the default.
+On Home, your setups are tabs on top of the message box. The first four have a
+tab of their own, and the setup in use always has one. The menu at the end of
+the tabs lists every setup with its model and a short summary, with "Save
+current setup as…" and "Manage setups" at the bottom. Pick one to load its
+model, tool switches and effort into the new chat. A line under the box shows
+what is loaded. When you change the model, a switch or the effort, the tab says
+"edited" and the line offers `Update "name"`, `Save as new…` and `Reset`.
+Manage lets you rename, reorder and delete setups and choose the default.
 
 A new chat starts from the default setup. The default is the saved setup that
 was in use when you sent your last message. Sending with no setup in use
@@ -219,7 +220,7 @@ default; use Update to keep your edits. The first time you send a message with
 no setups, LocalAI saves the box as "My default" and offers a Rename action. If
 the model of a setup is not installed, the chat keeps the model it has and the line says so;
 the setup is not changed. A saved agent decides the model and tools of its
-chat, so the chip is off while you have one chosen. The line under the box
+chat, so the tabs are off while you have one chosen. The line under the box
 then says why and keeps "Manage setups" at hand.
 
 ## Default models
@@ -292,6 +293,41 @@ assistant**. A `home.json` with a headline and no widgets is valid.
 `pageArea` puts one of your pages in a full-width area below the composer, above
 the widgets. Pick it in **Edit layout** under **Page area**, or ask the
 assistant. See [A page in the page area of Home]({{% relref "/features/pages-and-home/pages-on-home#a-page-in-the-page-area-of-home" %}}).
+
+`sections` chooses which parts of Home show. Every key is optional, and a key
+you leave out uses the default:
+
+```json
+{
+  "sections": {
+    "recent": { "shown": true, "layout": "strip" },
+    "machine": false,
+    "shortcuts": true,
+    "pageArea": true,
+    "examples": false
+  }
+}
+```
+
+- `recent`: the chats to jump back into. `layout` is `strip` (a row of cards),
+  `list` or `split`. Default: shown, as a strip.
+- `machine`: the machine overview. Default: off, except for administrators on a
+  distributed server. Only administrators see it. When it is off, `/stop` on Home
+  still shows it until you leave the page, so you can stop a loaded model.
+- `shortcuts`: the shortcut chips under the composer. Default: on.
+- `pageArea`: the page area. Default: on. When an administrator turns the page
+  area off for everyone, that wins.
+- `examples`: the "Make LocalAI yours" examples. Default: only for a user with
+  no chats yet.
+
+Older files keep working without a change. When `sections` leaves a key out,
+the recent chats are hidden if `widgets` has a `chats` widget, the shortcuts are
+hidden if you saved an empty `shortcuts.json`, and the examples are hidden if
+you chose **Hide these**. A value in `sections` wins over these.
+
+A widget can have `"hidden": true`. It stays in the file with all its settings
+but Home does not draw it. A hidden widget still counts toward the limit of 12
+widgets.
 
 ```json
 { "headline": "{time_of_day}, {user.name}" }
@@ -431,7 +467,7 @@ widget, adds the widget, and proposes a schedule trigger with
 `propose_trigger`. Nothing runs until you confirm the trigger on its card. Each
 run is one chat turn on your model, so it uses your models and counts toward
 your usage; keep at least an hour between runs. Pause, resume or delete the
-trigger on the Triggers page (see [triggers]({{% relref "/features/chats-and-agents/chats-agents" %}})). A
+trigger on the Automations page (see [triggers]({{% relref "/features/chats-and-agents/chats-agents" %}})). A
 failed run keeps the last good data, marked as stale.
 
 ## Sharing pages
@@ -445,18 +481,54 @@ before they allow it, and a change by its author asks again. See
 `LocalAI/ui.json`, edited in **Account > Appearance**:
 
 ```json
-{ "theme": "light", "accent": "#3b82f6", "density": "compact" }
+{ "palette": "nord", "theme": "light", "accent": "#3b82f6", "density": "compact" }
 ```
 
-`theme` is `dark`, `light` or `system`. The Appearance tab applies a change at
+You choose two things separately: a theme (`palette`, the colours) and a mode
+(`theme`: `dark`, `light` or `system`). The Appearance tab applies a change at
 once and keeps it when you save. `pinnedPages` lists the pages pinned under **Pages** in the sidebar.
 
+### Themes
+
+**Account > Appearance** shows a small preview of each theme in the mode you
+picked. Each theme has a dark and a light variant.
+
+| Theme | `palette` |
+|---|---|
+| LocalAI (default) | `localai` |
+| Graphite | `graphite` |
+| Paper | `paper` |
+| Black | `black` |
+| High contrast | `high-contrast` |
+| Terminal (uses the monospace font) | `terminal` |
+| Dusk | `dusk` |
+| Neon | `neon` |
+| Nord | `nord` |
+| Dracula | `dracula` |
+| Solarized | `solarized` |
+
+- The sun and moon button switches between dark and light inside your theme.
+- The browser keeps a copy of your theme, per account, so a reload starts with
+  it. Without the chats feature, the Appearance tab keeps your theme and mode in
+  the browser only.
+- A theme in `ui.json` wins over the browser copy. An id that LocalAI does not
+  know shows the LocalAI theme.
+- A font you set in `look` replaces the monospace font of Terminal in messages
+  and the message box.
+- The accent colours that an administrator sets in the branding apply on every
+  theme, darkened or lightened as much as the theme needs.
+- Nord, Dracula (with its light variant, Alucard) and Solarized follow the
+  published palettes of their authors, under the MIT License. Some colours are
+  adjusted so that text stays readable.
+
+### Accent colour
+
 `accent` must keep a contrast of at least 4.5:1 against the page in the theme
-you use. The Appearance tab shows the ratio beside the colour and does not save
-a colour that fails. If the file holds an accent that fails in the current
-theme (for example a dark teal in the dark theme), LocalAI does not use it and
-shows the default accent; the Appearance tab says why. The check runs again
-when you change the theme. Text on a filled accent (a button) takes the text
+and mode you use. The Appearance tab shows the ratio beside the colour and does
+not save a colour that fails. If the file holds an accent that fails (for
+example a dark teal in a dark mode), LocalAI does not use it and shows the
+accent of the theme; the Appearance tab says why. The check runs again when you
+change the theme or the mode. Text on a filled accent (a button) takes the text
 or the page colour of the theme, whichever reads better.
 
 ### Fonts, corners, messages and code
@@ -509,14 +581,48 @@ Home can be renamed in two places: `nav.home` here, and a `label` on the
 `home` item of `nav.json` (see "Navigation"). The more specific one wins: a
 `nav.json` label beats `nav.home`, which beats the built-in label.
 
-### Home and chat backgrounds
+### Motion
 
-`homeBackground` puts a colour, a gradient, a picture or a video behind the Home page.
-`chatBackground` does the same behind the chat view: the messages and the
-message box. Each changes only its own page; every other page keeps its look,
-and you can set one, both or none. Pick them in **Account > Appearance**, or
-ask the assistant ("put the picture Pictures/sky.jpg behind my chats"). Both
-write the same file, and a change shows at once.
+LocalAI follows your device’s reduced motion setting. Turn it on to fold the
+sidebar and move between sections without sliding, and to keep background
+videos still. You can change the setting while LocalAI is open.
+
+When a page takes more than 200 ms to load, a soft ripple spreads from the centre
+of the screen to the corners. The background grain stays still as the wave
+passes over it. The ripple uses a pale highlight in light mode and your
+theme’s accent colour in dark mode. With reduced motion
+enabled, two faint rings stay still until the page loads.
+
+Admins can preview the ripple at `/app/ui-catalog/loading`. The preview
+keeps the main view loading until you navigate away. Use the sidebar to
+switch themes or leave the preview.
+
+### Page backgrounds
+
+In **Account > Appearance**, set **Home background**, **Chat background**
+and **Other pages** independently. The last setting applies to the rest of
+the app, including Account and add-on setup. Each starts with a subtle radial
+gradient that follows your theme and accent. Drag **Grain** to adjust the
+texture, or set it to zero for a smooth background. Choose **None** for a
+plain canvas and **Theme** to restore the default.
+
+Each background is a small card with a live preview, the name of the file
+and, for a video, its length. Press **Change** to open the picker. The left
+side shows your background behind a small Home, with **Intensity**, **Blur**,
+**Veil for the text**, **Grain** and **Fit**. The right side lists the files of
+your **Pictures** and **Videos** folders, 48 at a time. Search by name, filter
+by **All**, **Pictures**, **Videos** or **Mine** (the files you uploaded here
+on this device), and sort by newest or by name. Use **Upload**, or drop files
+on the list, to add pictures and videos. LocalAI reads the type from the file,
+so you never choose "picture" or "video". The other tiles are **Default** (the
+theme), **None**, **Colour** and **Gradient**. For a gradient, pick **Linear**
+or **Radial** under **Shape**. Linear gradients have an angle. Radial gradients
+run from the centre to the edges.
+
+Move through the list with the arrow keys, press **Enter** to try a file, and
+press **/** to search. Nothing changes until you press **Apply**; **Cancel**
+or **Escape** keeps the old background. Then save the Appearance tab. You can
+also ask the assistant to edit `LocalAI/ui.json`.
 
 ```json
 {
@@ -530,22 +636,28 @@ write the same file, and a change shows at once.
   },
   "chatBackground": {
     "gradient": { "from": "#0f172a", "to": "#3b82f6", "angle": 135 }
+  },
+  "pageBackground": {
+    "gradient": { "type": "radial", "from": "#334155", "to": "#0f172a" },
+    "grain": 0.15
   }
 }
 ```
 
-Both keys take the same values:
+All three keys take the same values.
 
 | Key | Meaning |
 |---|---|
 | `color` | A solid colour, `#rrggbb`. |
-| `gradient` | `{ "from": "#rrggbb", "to": "#rrggbb", "angle": 135 }`. The angle is 0 to 360 degrees; 180 runs from top to bottom. |
+| `gradient` | `{ "from": "#rrggbb", "to": "#rrggbb", "angle": 135 }`. The optional `type` is `linear` (default) or `radial`. Only linear gradients use the angle (0 to 360 degrees). |
+| `grain` | Texture strength from 0 to 1. Defaults to 0.12 on the theme gradient and 0 on custom backgrounds. |
+| `plain` | Set to `true` to turn off the default theme gradient. |
 | `image` | The path of a picture in your files, such as `Pictures/sky.jpg`. Write it without a leading slash. Allowed types: png, jpg, jpeg, webp, gif, avif. |
 | `video` | The path of a video in your files, such as `Videos/loop.mp4`. Same path rules as `image`. Allowed types: mp4, webm, mov. It plays muted and in a loop. If `image` is also set, the picture is shown before the video plays and while the system asks for reduced motion. |
 | `fit` | `cover` fills the page (default). `contain` shows the whole picture or video. |
 | `opacity` | 0 to 1. How strong the background is. Default 1. |
 | `blur` | 0 to 40 pixels. Default 0. |
-| `overlay` | 0 to 1. A veil in the colour of the theme, so text stays readable in the light and the dark theme. Default for Home: 0.55 for a picture or a video, 0.35 for a gradient, 0 for a plain colour. Default for the chat: 0.8 for a picture or a video, 0.6 for a gradient and 0 for a colour, because a chat is long text. |
+| `overlay` | 0 to 1. A veil in the colour of the theme, so text stays readable in the light and the dark theme. Default for Home: 0.55 for a picture or a video, 0.35 for a gradient, 0 for a plain colour. Default for chat and other pages: 0.8 for a picture or a video, 0.6 for a gradient and 0 for a colour, because a chat is long text. |
 
 The picture or video is read from your own files with your own rights. A path
 that starts with `/`, contains `..`, is a web address or does not end in an
@@ -557,8 +669,7 @@ Appearance tab. A video background stops while the browser tab is hidden. When t
 for reduced motion, it does not play: the page shows the `image` you set, or
 the first frame of the video. A short, small clip works best, because the
 browser loads it from your files like any other file.
-To remove a background, press **Remove the background** or
-delete its key.
+To restore the theme background, press **Remove** on its card or delete its key.
 
 ## Navigation
 
@@ -569,7 +680,11 @@ address. Ask the assistant ("move Models under a group called Tools and hide
 Agents") or use the tab: drag a row or use the arrows, rename it in place, hide
 it with the eye, press **Add group** or **Add link**. A live copy of the sidebar
 on the right shows the result as you edit. **Reset to default** is always there.
-Without the file the sidebar is the default one.
+Without the file the sidebar is the default one: New chat and Home, a
+**Workspace** group (Projects, Files, Pages, Knowledge), a **Build** group
+(Agents, Skills, Connections, Add-ons), the recent chats, and Models,
+Notifications and Administration at the bottom. With the file, the sidebar
+follows your order and your groups only.
 
 ```json
 {
@@ -587,32 +702,41 @@ Without the file the sidebar is the default one.
 }
 ```
 
-An item is exactly one of three kinds:
+An item is exactly one of four kinds:
 
 | Item | Meaning |
 |---|---|
-| `{ "id": "files" }` | A built-in entry. `label` renames it, `hidden: true` takes it out. The ids are `home`, `files`, `pages`, `agents`, `connections`, `memory`, `skills`, `models` and `addons`. LocalAI fixes this list: an id it does not know is ignored. |
+| `{ "id": "files" }` | A built-in entry. `label` renames it, `hidden: true` takes it out. The ids are `home`, `projects`, `files`, `pages`, `memory`, `agents`, `skills`, `connections`, `addons` and `models`. LocalAI fixes this list: an id it does not know is ignored. |
 | `{ "group": "Create" }` | A section title. The items after it, up to the next group, are listed under it. A group with nothing to show is not drawn. |
 | `{ "type": "page", "page": "task-board" }` | A link of your own. `type` is `page` (a page in `pages/`), `chat` (the id of a chat) or `url` (an `http` or `https` address, with no user name or password). `label` and `icon` are optional. |
+| `{ "addon": "tables" }` | Where a pinned add-on goes. `label` renames it, `hidden: true` takes it out of the sidebar but keeps the pin. It cannot pin an add-on: without a pin the row draws nothing. A save from the tab keeps such a row, so the entry returns to its place when the add-on is pinned again. **Reset to default** removes it. A pinned add-on with no row follows the **Add-ons** entry, also when that entry is hidden. See [Add-ons in the sidebar]({{% relref "/addons/manage-addons#add-ons-in-the-sidebar" %}}). |
 
 Some things never change. New chat, Chats (the recent chats and All chats), the
 settings entries and the search are not items, so the file cannot move, rename
 or hide them. Home can be moved and renamed but not hidden (a file with
 `{"id": "home", "hidden": true}` breaks the schema); its `nav.json` label wins over
 the `nav.home` text of `ui.json`. A built-in entry
-that the list does not name is added after the last item, in the default order,
+that the list does not name is added after the last item (in the order `home`,
+`files`, `projects`, `pages`, `agents`, `connections`, `memory`, `skills`,
+`models`, `addons`),
 so a short list never loses an entry. An entry that your account or this server
 does not offer (for example Models for a user who is not an administrator, or
 Pages while you have no page) stays out of the sidebar whatever the file says.
-The pinned pages stay under **Pages**, and the pinned apps under **Add-ons**; if
-you hide the entry, they go with it.
+The pinned pages stay under **Pages**; if you hide the entry, they go with it.
+Pinned add-ons are entries of their own and do not depend on **Add-ons**.
 
 A link to a page or a chat that no longer exists shows dimmed with "missing" in
 the editor and is skipped in the sidebar; it comes back if the page or chat does.
 A link to a web address asks before it leaves LocalAI, with the same question as
 the links of a page, and opens in a new tab. The list holds at most 60 items, 12
-groups and 30 links. The legacy navigation (`features.addon_navigation` off)
+groups and 30 links. The `addon` rows are not counted in the 60; there can be 32 of them. The legacy navigation (`features.addon_navigation` off)
 ignores this file.
+
+With no `nav.json` the sidebar shows Home, a **Workspace** group (Projects,
+Files, Pages, Knowledge), a **Build** group (Agents, Skills, Connections,
+Add-ons) and Models at the bottom. The editor starts from the same rows. Once
+you save a change, the file lists Models like any other entry, so it is the last
+entry of the Build group unless you move it.
 
 When the file has an error, the sidebar keeps the last good version and the
 editor says what is wrong, with **Revert**. A save from the tab merges your edit
@@ -722,7 +846,7 @@ in three places of the app, left to right:
 |---|---|---|
 | `chatHeader` | The bar over a chat, before find and settings | at most 4 |
 | `sidebarFooter` | The foot of the sidebar, on every screen (hidden while the sidebar is collapsed) | at most 3 |
-| `composerToolbar` | Beside the attach button of the message box of a chat | at most 6 |
+| `composerToolbar` | The toolbar of the message box of a chat, after the attach button and the add-on buttons | at most 6 |
 
 ```json
 {

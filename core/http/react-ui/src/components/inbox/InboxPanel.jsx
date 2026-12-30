@@ -5,20 +5,55 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import { useActivitySummary } from '../../hooks/useActivityFeed'
 import { usePendingChanges } from '../../hooks/usePendingChanges'
+import { useApprovals } from '../../hooks/useApprovals'
 import { disablePush, enablePush, pushState } from '../../utils/chatPush'
 import { relativeDate } from '../../utils/fileBrowser'
+import { cssVars } from '../../utils/modelLedger'
+import { settingsApi } from '../../utils/api'
+import { diskActionsOf } from '../../utils/promptCache'
 import {
-  failed, filterItems, groupByDay, iconOf, linkDisabled, reasonText, sourceOf, targetOf, textOf, toneOf,
+  addonOf, bodyOf, failed, filterItems, groupByDay, iconOf, linkDisabled, runItemKind, runProgressOf, sourceOf, targetOf, textOf, toneOf,
 } from '../../utils/inbox'
+import { isPending } from '../../utils/updates'
+import { useUpdates } from '../../contexts/UpdatesContext'
 import { openingTab } from '../../utils/opsActivity'
+import { useListedAddons } from '../../addons/useAddonRegistry'
+import { apiUrl } from '../../utils/basePath'
+import { AppIcon } from '../addons/AddonBits'
+import { localizedText } from '../addons/addonState'
 import ActionMenu from '../ActionMenu'
+import { useReclaimFlow } from '../settings/ReclaimFlow'
 import ActivityTab from './ActivityTab'
+import ApprovalsWaiting from './ApprovalsWaiting'
+import { WaitingRow } from '../addons/WaitingChanges'
 import Icon from '../Icon'
 import { Button, Callout, EmptyState, LoadError, Segmented, SkeletonRows, Tabs } from '../ui'
 import './inbox.css'
 
 // How long a notification that just came in keeps its highlight.
 const FRESH_MS = 4000
+
+// The add-on changes that wait for the person's confirmation, at the head of
+// the notifications: each with the Review and confirm button that opens the
+// add-on's approval, as on the Add-ons page. They run out after five minutes,
+// so they are not a link to another page. Nothing is drawn while none waits.
+function AddonWaiting({ rows, tc }) {
+  const { t } = useTranslation('addons')
+  const titleId = useId()
+  if (!rows || rows.length === 0) return null
+  return (
+    <section className="nx-awaiting" data-testid="inbox-addon-waiting" aria-labelledby={titleId}>
+      <span className="nx-tile nx-tile--warn" aria-hidden="true"><Icon name="edit" /></span>
+      <span className="nx-awaiting__text">
+        <h3 id={titleId} className="nx-item__title nx-awaiting__title">{t('waiting.title', { count: rows.length })}</h3>
+        <span className="nx-item__body">{t('waiting.supporting')}</span>
+      </span>
+      <ul className="nx-awaiting__list">
+        {rows.map(p => <WaitingRow key={p.id} proposal={p} t={t} tc={tc} cls="nx-awaiting" testId="inbox-addon-waiting-row" />)}
+      </ul>
+    </section>
+  )
+}
 
 // Browser notifications: a button that asks for permission and subscribes the
 // browser, or says why it cannot.
@@ -50,6 +85,20 @@ function PushSwitch({ t }) {
   )
 }
 
+// The way to the Changes page, for an administrator, with the number of
+// updates there: the same count as the page's own sentence.
+function UpdatesJump({ updates, t, onGo }) {
+  const pending = (updates.rows || []).filter(isPending).length
+  return (
+    <div className="nx-jump" data-testid="inbox-open-updates">
+      <Button variant="ghost" size="sm" iconEnd="arrow-right" to="/app/changes" onClick={onGo} data-testid="inbox-open-updates-link">{t('inbox.openUpdates')}</Button>
+      <span className="nx-foot__note" data-testid="inbox-updates-count">
+        {pending > 0 ? t('inbox.updatesPending', { count: pending }) : t('inbox.updatesNone')}
+      </span>
+    </div>
+  )
+}
+
 // When, as the list says it: under Today how long ago, under Yesterday the
 // time, under Earlier the date and time. The exact date is the tooltip.
 function whenText(iso, day, locale) {
@@ -66,17 +115,28 @@ function whenText(iso, day, locale) {
 
 // One notification: the row opens what it is about and marks it read; the
 // actions on the right mark it read or delete it.
-function InboxItem({ n, day, t, locale, fresh, busy, chatsOn, onOpen, onRead, onDelete }) {
+function InboxItem({ n, day, t, locale, fresh, busy, chatsOn, addons, diskFlow, onOpen, onRead, onDelete, onAct }) {
   const id = useId()
   const when = whenText(n.created, day, locale)
   const isFailed = failed(n)
   const target = targetOf(n, chatsOn)
   const noChats = linkDisabled(n, chatsOn)
   const source = sourceOf(n)
-  const text = textOf(n, t)
-  const body = isFailed ? reasonText(text.body) : text.body
+  // An add-on item is marked with the add-on as this server knows it: the name
+  // and icon of the apps list, or the name the server stored with the item.
+  const from = addonOf(n)
+  const app = from ? addons.find(a => a.id === from.id) : null
+  const fromName = from ? (app && localizedText(app, 'title', locale)) || from.name : ''
+  const text = textOf(n, t, locale)
+  const body = bodyOf(n, text)
   const name = n.read ? text.title : t('inbox.itemUnread', { title: text.title })
   const cls = ['nx-item', !n.read && 'is-unread', isFailed && 'is-failed', fresh && 'is-fresh'].filter(Boolean).join(' ')
+  // An update run: the live item has a bar, and both say where they lead.
+  const run = runItemKind(n)
+  const progress = runProgressOf(n)
+  // The buttons of a disk space item: free space now, turn the reclaim on, or
+  // open a page. They sit under the row, not inside it: a button in a button.
+  const acts = diskActionsOf(n)
   return (
     <li className={cls} data-testid="inbox-item" data-id={n.id} data-read={n.read ? 'true' : 'false'}>
       <button
@@ -87,7 +147,9 @@ function InboxItem({ n, day, t, locale, fresh, busy, chatsOn, onOpen, onRead, on
         aria-describedby={`${id}-body ${id}-meta`}
         onClick={() => onOpen(n)}
       >
-        <span className={`nx-tile nx-tile--${toneOf(n)}`} aria-hidden="true"><Icon name={iconOf(n)} /></span>
+        {from
+          ? <span className="nx-tile nx-tile--addon" aria-hidden="true" data-testid="inbox-addon-icon"><AppIcon src={app?.icon ? apiUrl(app.icon) : ''} id={from.id} name={fromName} size={32} /></span>
+          : <span className={`nx-tile nx-tile--${toneOf(n)}`} aria-hidden="true"><Icon name={iconOf(n)} /></span>}
         <span className="nx-item__text">
           <span className="nx-item__title">{text.title}</span>
           {body && (
@@ -96,16 +158,40 @@ function InboxItem({ n, day, t, locale, fresh, busy, chatsOn, onOpen, onRead, on
               <span className="nx-item__clamp">{body}</span>
             </span>
           )}
+          {progress != null && (
+            <span
+              className="nx-op__track nx-item__bar"
+              role="progressbar"
+              aria-valuenow={progress}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={t('inbox.runProgress', { title: text.title })}
+              data-testid="inbox-run-progress"
+            >
+              <span className="nx-op__fill" style={cssVars({ '--op-w': `${progress}%` })} />
+            </span>
+          )}
           <span id={`${id}-meta`} className="nx-item__meta">
-            <time dateTime={n.created} title={when.exact}>{when.label}</time>
+            <time dateTime={n.created} title={when.exact}>{run === 'live' ? t('inbox.runStarted', { when: when.label }) : when.label}</time>
             <span aria-hidden="true">·</span>
-            <span>{t(`inbox.source.${source}`)}</span>
+            {run
+              ? <strong className="nx-item__run" data-testid="inbox-run-link">{run === 'live' ? t('inbox.viewProgress') : t('inbox.seeRun')}</strong>
+              : from
+                ? <span data-testid="inbox-addon-name">{t('inbox.source.addon', { name: fromName })}</span>
+                : <span>{t(`inbox.source.${source}`)}</span>}
             {target && <Icon name="arrow-right" className="nx-item__go" />}
             {noChats && <><span aria-hidden="true">·</span><span data-testid="inbox-chats-off">{t('inbox.chatsOff')}</span></>}
           </span>
         </span>
         {!n.read && <span className="nx-item__dot" aria-hidden="true" />}
       </button>
+      {acts.length > 0 && (
+        <span className="nx-item__do" data-testid="inbox-item-actions">
+          {acts.map(a => a.kind === 'link'
+            ? <Button key={a.id} size="sm" variant="ghost" to={a.to} data-testid={`inbox-action-${a.id}`} onClick={() => onAct(n, a)}>{a.label}</Button>
+            : <Button key={a.id} size="sm" disabled={busy || (a.kind === 'reclaim' && diskFlow.planning)} data-testid={`inbox-action-${a.id}`} onClick={() => onAct(n, a)}>{a.label}</Button>)}
+        </span>
+      )}
       <span className="nx-item__acts">
         {!n.read && (
           <Button
@@ -130,7 +216,7 @@ function InboxItem({ n, day, t, locale, fresh, busy, chatsOn, onOpen, onRead, on
 // drawn only while open, so the language file and the code of this chunk load
 // on the first opening. The trigger that opened it (anchorEl) places it and is
 // ignored by the click-outside rule, so a second click on it closes the panel.
-export default function InboxPanel({ inbox, anchorEl, onClose, opsOnly = false, chatsOn = true }) {
+export default function InboxPanel({ inbox, addonWaiting = [], anchorEl, onClose, opsOnly = false, chatsOn = true }) {
   const { t, i18n } = useTranslation('chats')
   const navigate = useNavigate()
   const titleId = useId()
@@ -144,7 +230,11 @@ export default function InboxPanel({ inbox, anchorEl, onClose, opsOnly = false, 
   // nothing here asks the server for notifications. The change proposals are a
   // part of the chats: without them nothing asks for those either.
   const waiting = usePendingChanges({ enabled: !opsOnly && chatsOn })
+  // The requests of automations that wait for this person, own or of a shared project.
+  const approvals = useApprovals({ enabled: !opsOnly && chatsOn })
   const panelRef = useRef(null)
+  // The names and icons of the add-ons that sent something.
+  const addons = useListedAddons()
 
   // Administrators get a second tab, Activity, for the operations (installs,
   // updates, removals). Everyone else has the panel as it always was, with no
@@ -152,6 +242,7 @@ export default function InboxPanel({ inbox, anchorEl, onClose, opsOnly = false, 
   // on Notifications otherwise; a tab picked by hand holds while it stays open.
   const { isAdmin } = useAuth()
   const ops = useActivitySummary()
+  const updates = useUpdates()
   const [tab, setTab] = useState(() => (isAdmin ? openingTab(ops) : 'notifications'))
   const tabs = isAdmin && !opsOnly
   const onNotifications = !opsOnly && (!tabs || tab === 'notifications')
@@ -182,7 +273,7 @@ export default function InboxPanel({ inbox, anchorEl, onClose, opsOnly = false, 
   useEffect(() => {
     const onDown = (e) => {
       if (panelRef.current?.contains(e.target)) return
-      if (e.target?.closest?.('.popover, [data-inbox-trigger], .dk-toast-region')) return
+      if (e.target?.closest?.('.popover, [data-inbox-trigger], .dk-toast-region, .dk-veil')) return
       onClose(false)
     }
     const onKey = (e) => {
@@ -227,6 +318,24 @@ export default function InboxPanel({ inbox, anchorEl, onClose, opsOnly = false, 
     setDone('')
     setBusy(true)
     try { await call() } catch (e) { setError(e?.message || t('errors.send')) } finally { setBusy(false) }
+  }
+
+  // The actions of a disk space item. "Free space now" opens the dry run and
+  // the confirmation; the setting action saves the one switch it names.
+  const diskFlow = useReclaimFlow({
+    notify: (message, type) => (type === 'error' ? (setDone(''), setError(message)) : (setError(''), setDone(message))),
+    onDone: () => inbox.refresh(),
+  })
+  const actOn = async (n, a) => {
+    if (!n.read) inbox.markRead([n.id]).catch(() => {})
+    if (a.kind === 'link') { onClose(false); return }
+    if (a.kind === 'reclaim') { setError(''); setDone(''); await diskFlow.start(); return }
+    if (a.kind === 'setting') {
+      await attempt(async () => {
+        await settingsApi.save({ [a.key]: a.value })
+        setDone(t('inbox.diskReclaimOn', { defaultValue: 'Automatic reclaim is on.' }))
+      })
+    }
   }
 
   const openItem = async (n) => {
@@ -389,6 +498,8 @@ export default function InboxPanel({ inbox, anchorEl, onClose, opsOnly = false, 
           className="nx-body"
           {...(tabs ? { role: 'tabpanel', id: `${titleId}-panel-notifications`, 'aria-labelledby': `${titleId}-tab-notifications` } : {})}
         >
+          <ApprovalsWaiting approvals={approvals} />
+          <AddonWaiting rows={addonWaiting} tc={t} />
           {waiting.count > 0 && (
             <button
               type="button" className="nx-waiting" data-testid="inbox-proposals"
@@ -408,7 +519,7 @@ export default function InboxPanel({ inbox, anchorEl, onClose, opsOnly = false, 
             <LoadError className="nx-load-error" title={t('inbox.loadError')} error={inbox.error} onRetry={() => inbox.refresh()} testId="inbox-load-error" />
           )}
           {firstLoad && <SkeletonRows count={4} />}
-          {empty}
+          {approvals.items.length === 0 && empty}
           {ready && inbox.filter === 'all' && inbox.unread === 0 && shown.length > 0 && (
             <p className="nx-note" data-testid="inbox-caught-up-note"><Icon name="check-circle" />{t('inbox.caughtUp')}</p>
           )}
@@ -418,7 +529,8 @@ export default function InboxPanel({ inbox, anchorEl, onClose, opsOnly = false, 
               <ul className="nx-list">
                 {g.items.map(n => (
                   <InboxItem
-                    key={n.id} n={n} day={g.day} t={t} locale={i18n.language} fresh={fresh.has(n.id)} busy={busy} chatsOn={chatsOn}
+                    key={n.id} n={n} day={g.day} t={t} locale={i18n.language} fresh={fresh.has(n.id)} busy={busy} chatsOn={chatsOn} addons={addons}
+                    diskFlow={diskFlow} onAct={actOn}
                     onOpen={openItem}
                     onRead={(x) => attempt(() => inbox.markRead([x.id]))}
                     onDelete={(x) => attempt(() => inbox.remove([x.id]))}
@@ -434,12 +546,12 @@ export default function InboxPanel({ inbox, anchorEl, onClose, opsOnly = false, 
             </div>
           )}
         </div>}
-        {onNotifications && (
-          <footer className="nx-foot">
-            <PushSwitch t={t} />
-          </footer>
-        )}
+        <footer className="nx-foot">
+          {isAdmin && updates && updates.enabled && <UpdatesJump updates={updates} t={t} onGo={() => onClose(false)} />}
+          {onNotifications && <PushSwitch t={t} />}
+        </footer>
       </div>
+      {diskFlow.dialog}
     </>
   )
 }

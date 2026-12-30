@@ -35,6 +35,11 @@ type AddonOp struct {
 	AddonID string
 	// Upgrade is an upgrade of an installed add-on, not an install.
 	Upgrade bool
+	// InRun is true for an upgrade that an upgrade run started
+	// (ManagementOp.InRun).
+	InRun bool
+	// Origin says who asked (ManagementOp.Origin).
+	Origin Origin
 	// Context is the operation context; CancelFunc cancels it. EnqueueAddonOp
 	// makes them when Context is nil.
 	Context    context.Context
@@ -64,7 +69,8 @@ func (g *GalleryService) EnqueueAddonOp(op AddonOp) {
 	if op.CancelFunc != nil {
 		g.storeCancellation(op.ID, op.CancelFunc, op.CancelFunc)
 	}
-	g.markQueued(op.ID, op.AddonID, false, op.Upgrade)
+	g.StartChange(Change{JobID: op.ID, Kind: ChangeAddon, Action: installOrUpgrade(op.Upgrade), Element: op.AddonID, Origin: op.Origin, InRun: op.InRun})
+	g.markQueued(op.ID, op.AddonID, OpStatus{Upgrade: op.Upgrade})
 	abandon := func() {
 		g.abandonQueued(op.ID, op.AddonID)
 		g.abandonAddonOp(op)
@@ -143,12 +149,12 @@ func (g *GalleryService) runAddonOp(op AddonOp) {
 	default:
 		g.UpdateStatus(op.ID, &OpStatus{Processed: true, Progress: 100, Message: MessageCompleted, GalleryElementName: op.AddonID})
 	}
-	g.announceAddonOp(op.ID, op.AddonID, op.Upgrade, err)
+	g.announceAddonOp(op.ID, op.AddonID, op.Upgrade, op.InRun, err)
 	g.removeCancellation(op.ID)
 }
 
 // announceAddonOp is announceOp for an add-on install.
-func (g *GalleryService) announceAddonOp(id, name string, upgrade bool, err error) {
+func (g *GalleryService) announceAddonOp(id, name string, upgrade, inRun bool, err error) {
 	g.Lock()
 	cb := g.OnOpFinished
 	st := g.statuses[id]
@@ -156,7 +162,7 @@ func (g *GalleryService) announceAddonOp(id, name string, upgrade bool, err erro
 	if cb == nil || id == "" {
 		return
 	}
-	res := OpResult{ID: id, Name: name, Addon: true, Upgrade: upgrade}
+	res := OpResult{ID: id, Name: name, Addon: true, Upgrade: upgrade, InRun: inRun}
 	switch {
 	case st != nil && st.Cancelled:
 		res.Outcome = OpCancelled
@@ -189,6 +195,13 @@ func (e *AddonAttentionError) Error() string {
 func IsAddonAttention(err error) bool {
 	var a *AddonAttentionError
 	return errors.As(err, &a) || (err != nil && strings.HasPrefix(err.Error(), addonAttentionPrefix))
+}
+
+func installOrUpgrade(upgrade bool) string {
+	if upgrade {
+		return ActionUpgrade
+	}
+	return ActionInstall
 }
 
 // addonOpType is the operation type of the record in the gallery store.

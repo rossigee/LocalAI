@@ -6,10 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/http/middleware"
+	"github.com/mudler/LocalAI/core/privacy"
 	"github.com/mudler/LocalAI/core/schema"
 
 	"github.com/mudler/LocalAI/core/backend"
@@ -132,25 +134,22 @@ func ImageEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfi
 			config.Backend = model.StableDiffusionGGMLBackend
 		}
 
-		if !strings.Contains(input.Size, "x") {
-			input.Size = "512x512"
-			xlog.Warn("Invalid size, using default 512x512")
+		width, height, ok := parseImageSize(input.Size)
+		if !ok {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid value for 'size'")
+		}
+		// n and step are optional, so 0 keeps the default; a negative n would
+		// generate nothing and a negative step would reach the backend as-is.
+		if input.N < 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid value for 'n'")
+		}
+		if input.Step < 0 || input.Step > math.MaxInt32 {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid value for 'step'")
 		}
 
-		sizeParts := strings.Split(input.Size, "x")
-		if len(sizeParts) != 2 {
-			return fmt.Errorf("invalid value for 'size'")
-		}
-		width, err := strconv.Atoi(sizeParts[0])
-		if err != nil {
-			return fmt.Errorf("invalid value for 'size'")
-		}
-		height, err := strconv.Atoi(sizeParts[1])
-		if err != nil {
-			return fmt.Errorf("invalid value for 'size'")
-		}
-
-		b64JSON := config.ResponseFormat == "b64_json"
+		// A URL answer keeps the image in the generated-content directory; an
+		// incognito request that may not keep content gets it inline.
+		b64JSON := config.ResponseFormat == "b64_json" || !privacy.Allows(c.Request().Context(), privacy.StoreContent)
 
 		// src and clip_skip
 		var result []schema.Item
@@ -207,6 +206,7 @@ func ImageEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfi
 
 				fn, err := backend.ImageGeneration(c.Request().Context(), height, width, step, *config.Seed, positive_prompt, negative_prompt, inputSrc, output, ml, *config, appConfig, refImages)
 				if err != nil {
+					_ = os.Remove(output)
 					return err
 				}
 				if err := fn(); err != nil {

@@ -11,7 +11,7 @@ JOBS?=$(shell nproc --ignore=1 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || e
 
 # vllm.cpp version
 VLLM_CPP_REPO?=https://github.com/mudler/vllm.cpp
-VLLM_CPP_VERSION?=52c291adf170c4b761c7e3f973ad7931305beef0
+VLLM_CPP_VERSION?=7350b821a490d566181166611cdbe04367b2d85f
 
 # MLX GEMM provider (darwin/metal only; see the metal branch below for why).
 # Consumed as the prebuilt pip wheel: building MLX from source needs `xcrun
@@ -124,7 +124,12 @@ ifeq ($(UNAME_S),Darwin)
 	# Apple Clang diagnoses a pair of constant-folded array bounds in the Metal
 	# build as a GNU extension. Disable that diagnostic for both Objective-C and
 	# C++ because vllm.cpp appends target-local -Werror after these global flags.
-	CMAKE_ARGS+=-DCMAKE_CXX_FLAGS=-Wno-gnu-folding-constant
+	# Apple Clang also flags a lambda that captures 'this' only to call a static
+	# member (olala_ops.cpp), which GCC does not diagnose.
+	# Apple Clang does not know the GCC optimize pragmas in inkling2_ggml_dots.h.
+	# Keep that warning non-fatal: -Wno-unknown-pragmas would not work, because
+	# the target's own -Wall comes later and turns the warning on again.
+	CMAKE_ARGS+="-DCMAKE_CXX_FLAGS=-Wno-gnu-folding-constant -Wno-unused-lambda-capture -Wno-error=unknown-pragmas"
 	CMAKE_ARGS+=-DCMAKE_OBJC_FLAGS=-Wno-gnu-folding-constant
 	CMAKE_ARGS+=-DCMAKE_OBJCXX_FLAGS=-Wno-gnu-folding-constant
 else

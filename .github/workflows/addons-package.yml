@@ -9,10 +9,10 @@ name: 'add-on packages'
 #
 # Event policy (the rules live in scripts/addons/channel.sh):
 #   pull_request          validate and build legs, publish nothing, no secrets
-#   push to master        publish the development channel
+#   push to master        publish the development channel of the changed add-ons
 #   push to other branch  publish nothing
-#   push of a v<semver> tag  prepare the immutable version, move no alias
-#   release published     promote latest, for a stable non-draft release only
+#   push of a v<semver> tag  publish the immutable version and render its catalog
+#   release published     build nothing; finalize when both inputs are ready
 #
 # Every add-on has its own platform file (addons/<id>/package/platforms.yaml)
 # and its own package legs. All add-ons publish to one OCI repository, the
@@ -39,22 +39,33 @@ name: 'add-on packages'
 # LocalAI reads that file (core/services/addons/catalog/official.go), so it
 # installs the packages its own release built, not the moving development ones.
 #
-# Concurrency. Every run builds and publishes all add-ons from the whole tree,
-# and the development alias moves only in the promote job, so only the newest
-# master commit matters for the development channel. All pushes to master share
+# Concurrency. A tag push builds and publishes all add-ons. A pull request and
+# a master push build only the add-ons whose files changed (the plan job
+# selects them; a master push diffs against the last green master run), and the
+# development alias moves only in the promote job, so only the newest master
+# commit matters for the development channel. All pushes to master share
 # one group with cancel-in-progress off: a running publish is never cancelled
 # half-way through pushing images or moving an alias, and a newer queued run
 # replaces an older queued one (GitHub keeps one pending run per group). A pull
-# request groups by its number and cancels its own older runs. A tag push and a
-# release event group by SHA, so they never share the master group and are never
-# replaced.
+# request groups by its number and cancels its own older runs. Tag and release
+# events have separate groups keyed by full ref, even for tags on one commit.
 #
-# Sandbox guest image. The sandbox-image job (sandbox-images.yml) builds and
-# signs the guest image and exposes its reference by digest as the output
-# "image" (<repository>@sha256:<digest>). The package job passes it to the
-# Sandbox package as SANDBOX_GUEST_IMAGE; a publishing event fails without it.
-# An event that publishes nothing pushes no image, so its Sandbox leg is a
-# local-check build.
+# Sandbox guest image. The sandbox-image job (sandbox-images.yml) builds the
+# guest images and exposes their references by digest as the outputs "image",
+# "image_media" and "image_office" (<repository>@sha256:<digest>). The package
+# job passes them to the Sandbox package as SANDBOX_GUEST_IMAGE and
+# SANDBOX_GUEST_IMAGE_MEDIA/_OFFICE; a publishing event fails without the base
+# one. An event that publishes nothing pushes no image, so its Sandbox leg is a
+# local-check build. The executable keeps these digests for good, so no tag
+# that names them may move: sandbox-images.yml reuses a tag that exists, and a
+# v<semver> tag push gives the images release tags of their own.
+#
+# Two runs of a release, one build. The tag push builds, publishes and signs
+# every package and renders the release catalog. The release event of the same
+# tag builds and publishes nothing: validate, sandbox-image, package and
+# publish are skipped on it. Either event can finalize once the tag catalog
+# is green and the release is public; neither waits for the other. Only the
+# stable release designated latest may move the shared release aliases.
 #
 # Sandbox on macOS. The darwin/arm64 leg runs on a macOS runner, so the build,
 # the ad hoc signing with the virtualization entitlement (codesign, by
@@ -109,10 +120,14 @@ on:
     types: [published]
 
 concurrency:
-  # The release-event run has its own group. It waits for the tag-push run of
-  # the same commit, so it must not queue behind that run (or block a re-run of it).
-  group: ci-addons-package-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'master') || format('{0}-{1}', github.sha, github.event_name) }}-${{ github.repository }}
+  group: ci-addons-package-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'master') || format('{0}-{1}', github.ref, github.event_name) }}-${{ github.repository }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Runners at times cannot reach proxy.golang.org (dial timeouts on the macOS
+  # legs). With a comma, Go asks the next source only after a 404 or a 410; with
+  # a pipe it does so after any error. go.sum still checks every module.
+  GOPROXY: 'https://proxy.golang.org|direct'
 
 permissions:
   contents: read
@@ -120,6 +135,9 @@ permissions:
 jobs:
   validate:
     name: validate package rules
+    # The release event builds nothing; the tag push run of its commit, which
+    # renders the catalog, validated the packages it promotes.
+    if: github.event_name != 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -127,7 +145,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        addon: [tables, voice, face, fine-tuning, quantization, studio, talk, telegram, slack, discord, github, gdrive, gmail, home-assistant, jellyfin, calendar, contacts, mail, office, pikvm, pirateface-search, ollama-search, sandbox, ssh, web]
+        addon: [tables, voice, face, fine-tuning, quantization, studio, talk, talking-head, telegram, slack, discord, github, forgejo, gdrive, gmail, home-assistant, jellyfin, calendar, contacts, mail, office, pikvm, pirateface-search, nostrface-search, ollama-search, sandbox, ssh, kubernetes, web]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -179,6 +197,8 @@ jobs:
     # Builds the guest image of the Sandbox add-on. The reusable workflow
     # decides from the event whether it pushes and signs, as this workflow
     # does, and exposes the reference of the image by digest as "digest".
+    # The release event stamps no package, so it needs no guest image.
+    if: github.event_name != 'release'
     uses: ./.github/workflows/sandbox-images.yml
     secrets: inherit
     permissions:
@@ -188,12 +208,18 @@ jobs:
 
   plan:
     name: plan the event
+    # The rolling dev-master pre-release is not a release of the add-ons: its
+    # publish event must not start a run.
+    if: github.event_name != 'release' || github.event.release.tag_name != 'dev-master'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
+      # Read the previous successful master run, the base of the master diff.
+      actions: read
     env:
       ADDON_OCI_REPOSITORY: ${{ vars.ADDON_OCI_REPOSITORY }}
+      GH_TOKEN: ${{ github.token }}
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
       immutable: ${{ steps.plan.outputs.immutable }}
@@ -210,7 +236,9 @@ jobs:
           persist-credentials: false
           # A pull request checks out the merge commit; its first parent is the
           # base branch tip, so two commits are enough to list the changed files.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          # A master push needs the history back to the last published commit.
+          # A tag push and a release stay shallow: they build every add-on.
+          fetch-depth: ${{ (github.event_name == 'pull_request' && 2) || (github.event_name == 'push' && github.ref == 'refs/heads/master' && 0) || 1 }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -220,6 +248,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
           DRAFT: ${{ github.event.release.draft || false }}
           PRERELEASE: ${{ github.event.release.prerelease || false }}
         run: |
@@ -250,15 +279,36 @@ jobs:
           # that publishes nothing: that add-on gets no legs. On a publishing
           # event it fails the plan. A missing or malformed platform file, or
           # any other error, fails the plan on every event.
-          all_ids="tables voice face fine-tuning quantization studio talk telegram slack discord github gdrive gmail home-assistant jellyfin calendar contacts mail office pikvm pirateface-search ollama-search sandbox ssh web"
+          all_ids="tables voice face fine-tuning quantization studio talk talking-head telegram slack discord github forgejo gdrive gmail home-assistant jellyfin calendar contacts mail office pikvm pirateface-search nostrface-search ollama-search sandbox ssh kubernetes web"
           ids=$all_ids
+          changed=""
           if [ "$EVENT" = "pull_request" ]; then
-            # A pull request builds only the add-ons whose own files changed,
-            # plus the add-ons that import them. Any other changed file that
-            # can reach a package build (shared Go code, the build scripts, the
-            # module files, the workflow, the host UI build) selects every
-            # add-on. When the changed files cannot be listed, build them all.
-            if changed=$(git diff --name-only HEAD^1 HEAD 2>/dev/null) && [ -n "$changed" ]; then
+            changed=$(git diff --name-only HEAD^1 HEAD 2>/dev/null || true)
+          elif [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/master" ]; then
+            # Master builds the add-ons changed since the last master run of
+            # this workflow that finished green: every add-on up to that commit
+            # was published by it (or by an earlier green run), and a pending
+            # run replaced by a newer one is covered because the diff spans it.
+            # A failed run does not move the base, so its add-ons are rebuilt.
+            # No such run, or a base that is not in the history, builds all.
+            base=$(gh api "repos/$REPO/actions/workflows/addons-package.yml/runs?branch=master&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)
+            if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+              echo "master diff base: $base"
+              changed=$(git diff --name-only "$base" HEAD 2>/dev/null || true)
+            else
+              echo "no usable base commit; building every add-on"
+            fi
+          fi
+          # Tag pushes and releases never reach the selection: they build and
+          # publish every add-on.
+          if [ "$EVENT" = "pull_request" ] || { [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/master" ]; }; then
+            # A pull request or a master push builds only the add-ons whose own
+            # files changed, plus the add-ons that import them. Any other
+            # changed file that can reach a package build (shared Go code, the
+            # build scripts, the module files, the workflow, the host UI build)
+            # selects every add-on. When the changed files cannot be listed,
+            # build them all.
+            if [ -n "$changed" ]; then
               printf '%s\n' "$changed" > changed-files.txt
               # Files that no package build reads. The validate job still
               # checks the catalog and the packaging tests run elsewhere.
@@ -326,7 +376,7 @@ jobs:
   package:
     name: package ${{ matrix.addon }} ${{ matrix.platform }}
     needs: [plan, validate, sandbox-image]
-    if: needs.plan.outputs.has_platforms == 'true'
+    if: needs.plan.outputs.has_platforms == 'true' && github.event_name != 'release'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -433,8 +483,10 @@ jobs:
 
   publish:
     name: publish and sign ${{ matrix.addon }}
+    # The release event publishes nothing: promote-release promotes the
+    # index that the tag push run published.
     needs: [plan, validate, package]
-    if: needs.plan.outputs.publish == 'true'
+    if: needs.plan.outputs.publish == 'true' && github.event_name != 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     concurrency:
@@ -485,7 +537,10 @@ jobs:
           IMMUTABLE: ${{ needs.plan.outputs.immutable }}
         run: |
           set -eu
-          go run ./scripts/addons/cmd/addonpkg target --repository "$ADDON_OCI_REPOSITORY" --addon "$ADDON" --tag "$IMMUTABLE"
+          target=$(go run ./scripts/addons/cmd/addonpkg target --repository "$ADDON_OCI_REPOSITORY" --addon "$ADDON" --tag "$IMMUTABLE" | sed -n 's/^target=//p')
+          echo "target=$target"
+          # A re-run of a run that already pushed <id>-<version> rebuilds bytes
+          # that differ; it keeps the published index (--adopt-existing).
           go run ./scripts/addons/cmd/addonpkg publish --config "addons/$ADDON/package/platforms.yaml" \
             --layout merged --repository "$ADDON_OCI_REPOSITORY" --tag "$IMMUTABLE" --adopt-existing | tee push.txt
           echo "digest=$(sed -n 's/^digest=//p' push.txt)" >> "$GITHUB_OUTPUT"
@@ -541,8 +596,10 @@ jobs:
 
   promote:
     name: promote channel aliases ${{ matrix.addon }}
+    # The aliases of a push (development). A release event has no publish
+    # job of its own; promote-release moves its aliases.
     needs: [plan, validate, publish]
-    if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.aliases != ''
+    if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.aliases != '' && github.event_name != 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # One promotion at a time per channel, and a queued run never cancels a
@@ -598,12 +655,119 @@ jobs:
               --ref "$REF" --event "$EVENT" --git-dir .git
           done
 
+  tag-run:
+    name: resolve the public release and tag catalog
+    needs: [plan, catalog]
+    if: >-
+      !cancelled() && !failure() && needs.plan.outputs.publish == 'true' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      ((github.event_name == 'push' && needs.catalog.result == 'success') ||
+       (github.event_name == 'release' && github.event.action == 'published' && !github.event.release.draft && github.event.release.tag_name == github.ref_name))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+      release_id: ${{ steps.find.outputs.release_id }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: find
+        run: bash scripts/addons/finalize-release.sh resolve
+
+  promote-release:
+    name: verify release index and promote eligible aliases ${{ matrix.addon }}
+    needs: [plan, tag-run]
+    if: >-
+      !cancelled() && !failure() && needs.plan.outputs.publish == 'true' &&
+      needs.tag-run.result == 'success' && needs.tag-run.outputs.run != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # All version tags compete for the same alias. Queue contenders instead
+    # of cancelling a pending check (its release still needs a catalog).
+    concurrency:
+      group: addons-promote-${{ matrix.addon }}-latest
+      queue: max
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        addon: ${{ fromJSON(needs.plan.outputs.addons) }}
+    env:
+      ADDON_OCI_REPOSITORY: ${{ vars.ADDON_OCI_REPOSITORY }}
+      ADDON: ${{ matrix.addon }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Verify the index of the tag push
+        # Anonymously, as a host does: the index must be a complete package
+        # index of this add-on, version and commit, and it and every platform
+        # image must be signed by this workflow at refs/tags/v<version>.
+        id: published
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          SHA: ${{ github.sha }}
+          OWNER_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -eu
+          go run ./scripts/addons/cmd/addonpkg verify-published --config "addons/$ADDON/package/platforms.yaml" \
+            --repository "$ADDON_OCI_REPOSITORY" --version "$VERSION" --revision "$SHA" \
+            --owner-repo "$OWNER_REPO" | tee published.txt
+          echo "digest=$(sed -n 's/^digest=//p' published.txt)" >> "$GITHUB_OUTPUT"
+      - name: Registry login
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ needs.plan.outputs.registry }}
+          username: ${{ secrets.LOCALAI_REGISTRY_USERNAME }}
+          password: ${{ secrets.LOCALAI_REGISTRY_PASSWORD }}
+      - name: Move the aliases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          RELEASE_ID: ${{ needs.tag-run.outputs.release_id }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          EVENT: release
+          DIGEST: ${{ steps.published.outputs.digest }}
+        run: |
+          set -eu
+          case "$DIGEST" in
+            sha256:????????????????????????????????????????????????????????????????) ;;
+            *) echo "the digest of $ADDON is missing or malformed" >&2; exit 1 ;;
+          esac
+          ALIASES=$(bash scripts/addons/finalize-release.sh aliases)
+          for alias in $(echo "$ALIASES" | tr ',' ' '); do
+            go run ./scripts/addons/cmd/addonpkg promote \
+              --repository "$ADDON_OCI_REPOSITORY" --addon "$ADDON" --alias "$alias" \
+              --digest "$DIGEST" --version "$VERSION" --revision "$SHA" \
+              --ref "$REF" --event "$EVENT" --git-dir .git
+          done
+
   catalog:
     name: render the release catalog
     # Only the push of a v<semver> tag: the entries are pinned to the version
-    # that run published and signed. A release event rebuilds the packages and
-    # adopts the published ones, so its own layout is not the pinned content.
-    needs: [plan, publish]
+    # that run published and signed. The entries take the manifests from the
+    # merged layouts and the digests from the registry (catalog.sh
+    # --pin-registry): a re-run whose rebuild was adopted did not push the
+    # digests of its own layout.
+    needs: [plan, publish, sandbox-image]
     if: needs.plan.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -637,10 +801,27 @@ jobs:
             --version "$VERSION" --signer-ref "$REF" --owner-repo "$OWNER_REPO" \
             --merged-root roots --out addons-index.yaml
           grep -c '^- id:' addons-index.yaml
+      - name: List the guest images of the Sandbox package
+        # The references that package.sh stamped into the Sandbox executable.
+        # The release-index job checks that the registry still serves them.
+        env:
+          IMAGE: ${{ needs.sandbox-image.outputs.image }}
+          IMAGE_MEDIA: ${{ needs.sandbox-image.outputs.image_media }}
+          IMAGE_OFFICE: ${{ needs.sandbox-image.outputs.image_office }}
+        run: |
+          set -eu
+          : > sandbox-guest-images.txt
+          for ref in "$IMAGE" "$IMAGE_MEDIA" "$IMAGE_OFFICE"; do
+            [ -z "$ref" ] || echo "$ref" >> sandbox-guest-images.txt
+          done
+          cat sandbox-guest-images.txt
+          grep -qE '@sha256:[0-9a-f]{64}$' sandbox-guest-images.txt
       - uses: actions/upload-artifact@v7
         with:
           name: addons-release-index
-          path: addons-index.yaml
+          path: |
+            addons-index.yaml
+            sandbox-guest-images.txt
           if-no-files-found: error
           # The longest the service keeps an artifact. The release must be
           # published within this time of the tag.
@@ -648,12 +829,16 @@ jobs:
 
   release-index:
     name: attach the catalog to the release
-    # The release is public from here on, so the asset can be attached whether
-    # or not the release was a draft when the tag was pushed.
-    needs: [plan]
-    if: github.event_name == 'release' && !github.event.release.draft
+    needs: [plan, tag-run, promote-release]
+    if: >-
+      !cancelled() && !failure() && needs.tag-run.result == 'success' &&
+      needs.tag-run.outputs.run != '' && needs.promote-release.result == 'success'
+    concurrency:
+      group: addons-release-index-${{ github.ref }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 20
     permissions:
       contents: write
       actions: read
@@ -661,40 +846,65 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Find the tag run and attach its release index
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download the release index of the tag push run
         env:
-          TAG: ${{ github.event.release.tag_name }}
-          SHA: ${{ github.sha }}
+          RUN: ${{ needs.tag-run.outputs.run }}
         run: |
           set -eu
-          # The tag-push run builds and signs the packages. This run can start
-          # before it ends, and the push run can be re-run after a failure, so
-          # wait for it instead of failing at once.
-          deadline=$(( $(date +%s) + 220 * 60 ))
-          grace=900
-          failed_at=
-          while :; do
-            runs=$(gh run list --workflow addons-package.yml --event push --branch "$TAG" --limit 50 \
-              --json databaseId,headSha,status,conclusion --jq "[.[] | select(.headSha == \"$SHA\")]")
-            run=$(echo "$runs" | jq -r '[.[] | select(.status == "completed" and .conclusion == "success")][0].databaseId // empty')
-            [ -z "$run" ] || break
-            if [ "$(echo "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; then
-              failed_at=
-              echo "the add-on package run for $TAG at $SHA is still running; waiting"
-            elif [ "$(echo "$runs" | jq 'length')" -gt 0 ]; then
-              # Ended without success. Allow a short time for a re-run to start.
-              [ -n "$failed_at" ] || failed_at=$(date +%s)
-              if [ $(( $(date +%s) - failed_at )) -ge "$grace" ]; then
-                echo "the add-on package run for $TAG at $SHA did not succeed: $(echo "$runs" | jq -c '[.[] | {databaseId, conclusion}]')" >&2
-                exit 1
-              fi
-              echo "the add-on package run ended without success; waiting for a re-run"
-            else
-              echo "no add-on package run for $TAG at $SHA yet; waiting"
-            fi
-            [ "$(date +%s)" -lt "$deadline" ] || { echo "timed out waiting for a successful add-on package run for $TAG at $SHA" >&2; exit 1; }
-            sleep 60
-          done
-          gh run download "$run" --name addons-release-index --dir index
+          gh run download "$RUN" --name addons-release-index --dir index
           test -s index/addons-index.yaml
-          gh release upload "$TAG" index/addons-index.yaml --clobber
+      - name: Check that the registry serves every pinned digest
+        # A host installs a package by the digest of the catalog and pulls the
+        # guest images by the digests stamped in the Sandbox executable, both
+        # without credentials. A registry serves a digest only while a tag
+        # names it, so check each one anonymously before the catalog is public.
+        run: |
+          set -eu
+          refs=$(awk '
+            /^  artifact: "oci:\/\// { a = $2; gsub(/"/, "", a); sub(/^oci:\/\//, "", a); sub(/:[^:\/]*$/, "", a) }
+            /^  digest: "sha256:/ { d = $2; gsub(/"/, "", d); print a "@" d }
+          ' index/addons-index.yaml)
+          entries=$(grep -c '^- id:' index/addons-index.yaml)
+          [ "$(printf '%s\n' "$refs" | grep -c '@sha256:')" -eq "$entries" ] || {
+            echo "the catalog has $entries entries but not as many pinned digests" >&2
+            exit 1
+          }
+          # An index from a tag run before this check has no list of guest images.
+          if [ -f index/sandbox-guest-images.txt ]; then
+            refs="$refs
+          $(cat index/sandbox-guest-images.txt)"
+          fi
+          # check returns 0 when the registry serves ref, 1 when it answers
+          # that ref is unknown, and 2 when three tries end in another error.
+          check() {
+            for try in 1 2 3; do
+              if docker buildx imagetools inspect --raw "$1" > /dev/null 2> inspect.err; then
+                return 0
+              fi
+              if grep -qiE 'not found|manifest unknown' inspect.err; then
+                return 1
+              fi
+              [ "$try" -eq 3 ] || sleep 5
+            done
+            return 2
+          }
+          missing=0
+          for ref in $refs; do
+            rc=0
+            check "$ref" || rc=$?
+            case "$rc" in
+            0) echo "ok $ref" ;;
+            1) echo "the registry does not serve $ref: $(cat inspect.err)" >&2; missing=1 ;;
+            *) echo "cannot check $ref: $(cat inspect.err)" >&2; missing=1 ;;
+            esac
+          done
+          [ "$missing" -eq 0 ]
+      - name: Attach the catalog
+        env:
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          RELEASE_ID: ${{ needs.tag-run.outputs.release_id }}
+        run: bash scripts/addons/finalize-release.sh attach

@@ -20,7 +20,9 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/mudler/LocalAI/core/application"
 	"github.com/mudler/LocalAI/core/http/auth"
+	"github.com/mudler/LocalAI/core/privacy"
 	"github.com/mudler/LocalAI/core/schema"
+	"github.com/mudler/LocalAI/core/telemetry"
 	"github.com/mudler/LocalAI/core/trace/tracepersist"
 	"github.com/mudler/xlog"
 )
@@ -245,6 +247,10 @@ func TraceMiddleware(app *application.Application) echo.MiddlewareFunc {
 			if !app.ApplicationConfig().EnableTracing {
 				return next(c)
 			}
+			// A zero-retention request leaves no trace: it would hold the bodies.
+			if !privacy.Allows(c.Request().Context(), privacy.StoreTrace) {
+				return next(c)
+			}
 
 			// Biometric routes can carry vectors in either direction and JSON
 			// diarization carries base64 audio even without profile export.
@@ -307,6 +313,13 @@ func TraceMiddleware(app *application.Application) echo.MiddlewareFunc {
 				exchange.UserID = user.ID
 				exchange.UserName = user.Name
 			}
+			// Publish the exchange ID to the trace exporter. The OTel
+			// middleware stamps it on the server span once the handler
+			// returns, and backend spans read it from the request context, so
+			// a span in the collector can be joined to the captured
+			// request/response payload kept in-process.
+			c.Set(telemetry.ExchangeIDKey, exchange.ID)
+			c.SetRequest(c.Request().WithContext(telemetry.WithExchangeID(c.Request().Context(), exchange.ID)))
 			mu.Lock()
 			inFlightTraces[exchange.ID] = exchange
 			mu.Unlock()

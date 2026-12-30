@@ -132,8 +132,8 @@ place that decides what an event may publish. Its output is what the workflow us
 | Push to `master` | `sha-<12 hex of the commit>` | `development` |
 | Push to another branch | none | none: a branch push never publishes, whatever its name |
 | Push of a `v<semver>` tag | `<semver>` | none: a tag alone never advances `latest` |
-| Published, stable, non-draft release | `<semver>` | `latest`, after complete publication |
-| Published pre-release | `<semver>` | none |
+| Current latest stable, non-draft release | `<semver>`, the index of the tag push; nothing is built | `latest`, after complete publication |
+| Other published release (older stable or pre-release) | `<semver>`, the index of the tag push; nothing is built | none |
 
 The names in this table are the part after the add-on id. The registry tag is `<id>-<name>`,
 for example `tables-sha-4edf30cda051` or `voice-development`.
@@ -159,11 +159,24 @@ The workflow `.github/workflows/addons-package.yml` has these jobs.
 
 | Job | What it does | Credentials |
 |---|---|---|
-| `validate` | One leg for each add-on. Builds the UI of the add-on, and runs the packaging checks (which cover every add-on) on every event, including pushes and releases. A red `validate` stops `package`, `publish` and `promote`. | none |
+| `validate` | One leg for each add-on. Builds the UI of the add-on, and runs the packaging checks (which cover every add-on) on every event except the release event, which builds nothing. A red `validate` stops `package`, `publish` and `promote`. | none |
 | `plan` | Runs `channel.sh` and, for each add-on, checks its platform matrix. It joins the matrices into one list of legs and names the add-ons that have legs. It checks the registry input. | none |
 | `package` | Needs `plan` and `validate`. One native runner for each enabled platform of each add-on: builds the executable and UI, runs `package.sh` and the native runtime check, uploads the layout. | none |
-| `publish` | One leg for each add-on. Needs `plan`, `validate` and every package leg. Joins the legs of the add-on, pushes platform digests and the index by digest to the repository of the add-on, tags the immutable version, signs by digest (keyless, OCI 1.1 referrers, new bundle format) and verifies with the exact identity of this workflow. | registry login and `id-token: write`, in a protected environment |
-| `promote` | One leg for each add-on. Needs `publish`, and through it `validate`. Moves aliases, serialized by add-on and channel. | registry login, in a protected environment |
+| `publish` | One leg for each add-on. Needs `plan`, `validate` and every package leg. Joins the legs of the add-on, pushes platform digests and the index by digest to the repository of the add-on, tags the immutable version, signs by digest (keyless, OCI 1.1 referrers, new bundle format) and verifies with the exact identity of this workflow. | registry login and `id-token: write` |
+| `promote` | One leg for each add-on. Needs `publish`, and through it `validate`. Moves the aliases of a push, serialized by add-on and channel. | registry login |
+
+Release finalization needs two things: a public release and the pinned catalog from
+its matching tag push. If the tag build finishes first, the release event uses its
+artifact. If the release is already public when the tag run renders the catalog,
+that run can finish the release. Neither path polls for the other or rebuilds on
+the release event. A draft gets no catalog. Before attachment, the registry must
+serve the pinned package digests and Sandbox guest images.
+
+Each public release gets its own `addons-index.yaml`. Retrying with identical bytes
+is safe; a different existing catalog is an error, never an invitation to overwrite
+it. Only the current latest stable release can advance `<id>-latest`.
+`addonpkg verify-published` verifies the immutable add-on index, its revision and
+platform images against the signing identity of the tag before promotion.
 
 An add-on with no enabled platform gets no legs. On a pull request or a branch push this
 fails nothing. On an event that publishes, the plan fails for that add-on and nothing is
@@ -223,23 +236,33 @@ fetched) are two separate things, and the host tests them separately.
 
 An add-on that holds `sandbox=workspace.`, `office=workspace.` or `web=workspace.` in the host operation setting can ask for the files of the user it is working for:
 
-- `workspace.materialize` builds a read-only tree of some folders of the user in a directory of the add-on's own data directory.
+- `workspace.materialize` builds a read-only tree of some folders of the user in a directory of the add-on's own data directory. With the optional `paths` (clean relative paths in the terms of the mounts, at most 2000) it builds only those paths and the folders above them, so an add-on that keeps a tree can bring it up to date for the price of what changed. The host waits for the tree as long as an action call may run (30 minutes); the add-on ends the request earlier with a deadline of its own.
+- `workspace.materialize` with `"key": true` (host feature level 35) also answers `viewKey`, a name for the content that the access of the call resolves to: the user, the fence of the chat and the mounted folders. Without `dir` it only answers the key and builds nothing. With `dir` it builds the tree and answers the key of what the tree holds; when the access changed while it built, it refuses the call. Two calls with the same key reach the same files, so an add-on may build one tree and share it between them. Only the host can compute the key. A host older than level 35 refuses the argument as unknown, and the add-on then builds a tree of its own.
 - `workspace.commit` takes the `upper.tar` layer the add-on left in such a directory and commits it as one change set. It needs an `act` request.
-- `workspace.changes` lists the change sets after a revision.
+- `workspace.changes` lists the change sets after a revision. With the optional `mounts` (the same list `workspace.materialize` takes) it lists only the change sets that touch those folders, each with the `paths` it touched in the terms of the mounts, and `truncated` is true when more change sets exist than it listed. A change outside every mount is left out.
 - `workspace.admin` answers only when the user of the request is an administrator, and is refused for anyone else. An add-on uses it to guard a setting; it never decides who is an administrator itself.
 - `workspace.export` copies one file of the user into the data directory, and `workspace.import` (an `act` request) writes one file of the data directory into the files of the user, with the version check of the files API.
+- `workspace.import` with `"chatFolder": true` takes a file name as `path` and writes the file into the folder of the chat of the call (`Chats/<folder>/`, which the host makes when it is missing). A call that no chat made, or a chat that keeps no file (incognito), is refused. The apply of a write tool that declares `chatFiles` (feature level 16) may call `workspace.import` too, although it is an `apply` request and not an `act` request. That call must set `chatFolder` and must not set `overwrite` or `baseVersion`: it saves a new file in the folder of the chat that proposed the change and nowhere else. When the name is taken, the host keeps the file that is there and gives the new file another name (`conflictOf` names the one asked for). Any other `apply` request, a preview and a call that no chat made still cannot import.
 
 Every call runs as the user of the live request, never as a user named in the arguments. `dir` is a relative folder inside the add-on's data directory; an absolute path, a parent reference or a symbolic link is refused.
 
 What a call can reach depends on who made the request:
 
 - **A call from a chat.** The host binds every add-on call that a chat makes to that chat, for every tool kind: a read tool that names no resource (such as the Office add-on's `read-docx`) as well as an action or a change. The calls act with the chat's own access, the same access as the chat's file tools:
-  - In a chat whose agent has no folder, `/` is the user's home, as before.
+  - In a chat whose agent has no folder, `/` is the user's home. The add-on can also name the other places of the chat:
+    - the shared folders, `/workspace/shared-<name>/x`, with the access of the user's grant;
+    - in a chat of a project, the project's files, `/workspace/project/x`, and its memory, `/workspace/project-memory/x` (read only);
+    - the projects that the chat pulls, `/workspace/pulled-<slug>/x` and `/workspace/pulled-<slug>-memory/x`. The user's own project is read only there. The files of a project shared with the user follow the grant, and its memory is read only;
+    - the skill folders, `/workspace/shared-skills`, `/workspace/shared-builtin-skills`, `/workspace/shared-addon-skills` and `/workspace/shared-plugins` (read only).
+
+    "Read only" is about these names. A folder of the user's own project is also in the home, where its path in the home follows the access of the home.
+  - A path takes the same forms as in the chat's file tools: `/workspace/home/x`, `home/x`, `/x` and `x` are all `x` in `/`. Another path under `/workspace` that names no folder of the chat is refused, so a real folder named `workspace` inside `/` is named in full, as `/workspace/home/workspace/x`, and `workspace.import` answers with that form. A real folder named `home` is `/home/x` (or `/workspace/home/home/x`), and `workspace.import` answers `/home/x`. Only the form without the first `/`, `home/x`, means `x` in `/`.
   - In a chat whose agent has a folder (see [Folders of an agent]({{%relref "/features/chats-and-agents/chats-agents#folders-of-an-agent" %}})), `/` is the agent's folder. A path names a file inside it: `/Other/x` is `Other/x` inside the folder, not a folder of the home. The add-on can also name the chat's own folder as `/workspace/chat/x`, and the shared folders as `/workspace/shared-<name>/x` (read only). A path with a parent reference, NUL or a control character is refused. An encoded or look-alike separator (`..%2f`, `%2e%2e`, a backslash, U+2024, U+FF0F) is part of a name. A path outside these folders is not found. The agent's mode applies: a read-only folder takes no file.
   - When an add-on mounts its `/` at `home`, the host also mounts the chat's folder at `chat` in a chat whose agent has a folder, so the Sandbox sees `/workspace/home` and `/workspace/chat` as the chat's file tools do. No add-on needs a change for this.
   - `workspace.changes` lists only the change sets inside the chat's folders, and a `workspace.commit` entry outside every mount comes back as an `outside-view` conflict.
+  - A change that waits for a person keeps the chat it was proposed in. Its apply acts with that chat's access, also when the person confirms it later in the browser or in a messaging chat. A proposal stored by an older release has no chat and applies as a call that no chat made.
   - A call whose chat the host cannot resolve (the chat is gone, its agent's folder is missing, or the binding names another user than the actor) is refused with `bad_request`. It never falls back to the home. An action always works for one chat, so an action request that carries no binding and whose resource names no chat of the user is refused too.
-- **A call that no chat made**, such as a call from the add-on's own page or the OpenAI-compatible route, works on the user's whole home, as the Files page does. The person acts with their own rights there.
+- **A call that no chat made**, such as a call from the add-on's own page or the OpenAI-compatible route, works on the user's whole home, as the Files page does. The person acts with their own rights there. Its paths are paths of the home as they are written: `/workspace/x` is `x` in a folder named `workspace`.
 
 The binding stays on the host. It is kept next to the envelope of the live request, and between frontends it rides in the signed forwarded request (see [Owner forwarding and HTTP relays]({{% relref "/addons/contract-reference/owner-forwarding#owner-forwarding-and-http-relays" %}})). It is never a field of the envelope the add-on receives, which installed add-ons decode with unknown fields refused, so the add-on contract does not change. The access is resolved again from the stores at each call (stateless per request).
 
@@ -274,8 +297,8 @@ The Web add-on serves the chat tools `web_search` and `web_fetch` in place of th
 ones. Its tools `search` and `fetch` declare `"shadows": "web_search"` and
 `"shadows": "web_fetch"`, so a chat with the add-on on and running sees one `web_search` and
 one `web_fetch`, served by the add-on. It adds two things the built-in tools do not have:
-search providers that need a key (Brave Search, Tavily, Google Programmable Search), tried in
-an order the administrator chooses, and the text of PDF files. Both tools run the code of the
+additional search providers, tried in an order the administrator chooses, and the text of
+PDF files. Both tools run the code of the
 built-in tools for the rest: the same SSRF guard, limits and untrusted-content label. See
 [Web search and web pages]({{%relref "/features/chats-and-agents/web#the-web-add-on" %}}) for what it does in a
 chat and how to set it up.
@@ -284,7 +307,7 @@ chat and how to set it up.
 |---|---|---|
 | `search` | read | Replaces `web_search`. Arguments `query`, `maxResults`, `freshness`, `site`. |
 | `fetch` | read | Replaces `web_fetch`. Arguments `url`, `maxChars`, `format`. Reads PDF too. |
-| `status`, `set-settings`, `test-search` | read, page only (`uiOnly`) | The settings of the add-on, on the Settings tab of its details on the Add-ons page: the providers, their order and keys, and a test of each provider. A change and a test need an administrator, which the add-on asks the host with `workspace.admin`. |
+| `status`, `set-settings`, `test-search` | read, page only (`uiOnly`) | The settings of the add-on, on the Settings tab of its page in Add-ons: the providers, their order and keys, and a test of each provider. A change and a test need an administrator, which the add-on asks the host with `workspace.admin`. |
 
 The contract allows no underscore in an argument name, so the add-on's tools name
 `max_results` and `max_chars` of the built-in tools `maxResults` and `maxChars`. The model
@@ -292,9 +315,9 @@ reads the add-on's schema.
 
 The keys are kept in `settings.json` in the add-on's data folder (mode 0600). They are never
 returned by a tool, written to a log or put in a model's prompt or a tool result: the
-Settings tab shows only whether a key is set. A key reaches its provider in a request header
-(`X-Subscription-Token`, `Authorization` or `X-Goog-Api-Key`), never in a URL, and the clients
-of the keyed providers follow no redirect, so a key is never sent to another host.
+Settings tab shows only whether a key is set. A key reaches its provider in a request header,
+except for SerpApi, which requires an `api_key` query parameter over HTTPS. The clients of the
+keyed providers follow no redirects, so a key is never sent to another host.
 
 The add-on runs on the add-on owner, like every add-on. Its settings, its search cache and
 its rate limits live in that one process, so they are the same for every frontend of a

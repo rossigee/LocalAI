@@ -76,7 +76,7 @@ var Consumers = []Consumer{
 	{
 		ID:          "model-mcp-sessions",
 		Surface:     "MCP sessions built from a model's MCP configuration, cached by model name and shared by every user of the model",
-		Files:       []string{"core/http/endpoints/mcp/tools.go", "core/http/endpoints/mcp/toolcache.go", "core/http/endpoints/mcp/executor.go"},
+		Files:       []string{"core/http/endpoints/mcp/tools.go", "core/http/endpoints/mcp/toolcache.go", "core/http/endpoints/mcp/executor.go", "core/http/endpoints/mcp/discoverycache.go"},
 		Decision:    Reject,
 		Reason:      "a shared session has no current-user state, so it cannot carry an actor",
 		Enforcement: "DiscoverMCPTools drops a tool in the add-on namespace; ExecuteMCPToolCall and ExecuteMCPToolCallRemote refuse it with ErrAddonToolsUnsupported",
@@ -155,6 +155,14 @@ var Consumers = []Consumer{
 		Enforcement: "connector.inbound is authorized by the live credential of the add-on's own incarnation and by the stored binding, which must name that add-on and be on; the owner and the agent come from the binding, and an argument that names a user, an actor or an owner is refused; the route takes the bot token per call and the add-on keeps none",
 	},
 	{
+		ID:       "addon-tool-call",
+		Surface:  "the host operation tool.call: an add-on runs one reading tool of an agent the person delegated to it, with no model",
+		Files:    []string{"core/services/addons/hostops/toolcall.go"},
+		Evidence: []string{"core/services/studio/addoncall.go"},
+		Decision: Route,
+		Actor:    "the person of the stored delegation, never an argument of the add-on",
+	},
+	{
 		ID:          "studio-chats-assistant",
 		Surface:     "the LocalAI Assistant tools of an assistant chat on the server-side chat loop, offered to an administrator while the assistant setting is on",
 		Files:       []string{"core/application/studio_assistant.go", "core/services/studio/localaigroups.go"},
@@ -162,6 +170,14 @@ var Consumers = []Consumer{
 		Decision:    Reject,
 		Reason:      "they are the instance management tools of the in-process assistant server, not add-on tools; the add-on namespace is not part of that server",
 		Enforcement: "a turn gets the assistant tools only when the chat is flagged, the user is an administrator and the setting is on, checked again on every turn; sub-agents never get them; add-on tools of the chat still come through studio-chats-addons",
+	},
+	{
+		ID:          "studio-plugin-change",
+		Surface:     "the plugin change that the LocalAI Assistant proposes in a chat and its owner confirms on a card: the host runs the plugins tool of the assistant server once, as that owner",
+		Files:       []string{"core/services/studio/pluginchange.go"},
+		Decision:    Reject,
+		Reason:      "it runs one instance management tool of the in-process assistant server, localaitools.ToolPlugins, not an add-on tool; the add-on namespace is not part of that server",
+		Enforcement: "the tool name is the fixed localaitools.ToolPlugins, never taken from the proposal; the content must be one JSON object of the plugins tool arguments for an action that needs a confirmation; the tool runs as the owner of the proposal with the rights of the REST API",
 	},
 	{
 		ID:          "studio-chats-client-tools",

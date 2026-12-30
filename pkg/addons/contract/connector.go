@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -24,8 +25,9 @@ import (
 //     the add-on calls the host operation ConnectorInboundOp.
 //   - Outbound. The host calls "/connector" with the ops "send", "edit",
 //     "typing", "send_file" and "me", "media" to read a file a message
-//     carries, "draft" for a kind that declares drafts and "history" for a
-//     kind that declares history. The host passes the token on every call;
+//     carries, "draft" for a kind that declares drafts, "history" for a
+//     kind that declares history and "places" for the channels of the bot.
+//     The host passes the token on every call;
 //     the add-on never stores it.
 
 // Delivery says how messages reach the host.
@@ -65,7 +67,33 @@ const (
 	// host uses it to remove a preview that an answer could not replace. A
 	// kind that cannot delete refuses it; the host then leaves the message.
 	ConnectorOpDelete = "delete"
+	// ConnectorOpPlaces lists the channels that the bot is a member of and
+	// can post in. It is optional: an add-on whose platform cannot list them
+	// answers ConnectorUnsupported, and one that predates the op refuses it.
+	// Level ConnectorPlacesFeatureLevel.
+	ConnectorOpPlaces = "places"
 )
+
+// ConnectorPlacesFeatureLevel is the feature level of the op
+// ConnectorOpPlaces. It is not a manifest field, and an add-on need not
+// declare it: a host asks every kind and takes a refusal as "cannot list".
+const ConnectorPlacesFeatureLevel uint64 = 41
+
+// Bounds of the answer to ConnectorOpPlaces.
+const (
+	MaxConnectorPlaces    = 1000
+	MaxConnectorPlaceID   = 128 // bytes
+	MaxConnectorPlaceName = 200 // bytes
+)
+
+// ConnectorPlace is one channel that the bot is a member of. ID is what a
+// send takes as its chat. Name is what other people wrote: the host treats
+// it as untrusted.
+type ConnectorPlace struct {
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`
+	Private bool   `json:"private,omitempty"`
+}
 
 // Codes of a ConnectorError.
 const (
@@ -82,6 +110,11 @@ const (
 	ConnectorTooLarge = "too_large"
 	// ConnectorFailed is any other failure of the platform or of the network.
 	ConnectorFailed = "failed"
+	// ConnectorUnsupported means the platform of the add-on cannot do the op.
+	ConnectorUnsupported = "unsupported"
+	// ConnectorMissingScope means the app lacks a permission of the
+	// platform; ConnectorError.Scope names it.
+	ConnectorMissingScope = "missing_scope"
 )
 
 // Limits of the connector capability.
@@ -199,6 +232,10 @@ type ConnectorKind struct {
 	// grant to a role. A sensitive name may be listed to explain the pairing
 	// path, but it is never granted to a role.
 	Permissions []string `json:"permissions,omitempty"`
+	// Actions says that the kind shows the actions of a message as buttons
+	// and reports a tap (ConnectorMessage.Action). Without it the host
+	// writes a one-line hint with the words to reply instead. Level 12.
+	Actions bool `json:"actions,omitempty"`
 }
 
 // TokenGuard holds back a credential by its prefix until the person chose
@@ -316,6 +353,48 @@ func (k ConnectorKind) HistoryLimit(want int) int {
 	return want
 }
 
+// The options a kind may declare to let the owner of a binding size the
+// thread context of a new chat. The host knows them by ID, so the manifest
+// needs no new field. The value of HistoryMessagesOption is "unlimited" or
+// "m" and a message count (m30); the value of HistoryBytesOption is
+// "unlimited" or "k" and a size in KiB (k8). A binding that made no choice
+// keeps the manifest's maxMessages and the host's default size.
+const (
+	HistoryMessagesOption = "threadMessages"
+	HistoryBytesOption    = "threadBytes"
+	// HistoryUnlimited is the Limit of the op history, and the byte size of
+	// the thread context, that mean "no limit".
+	HistoryUnlimited = -1
+	// MaxHistoryKiB is the largest size that the value of HistoryBytesOption may name.
+	MaxHistoryKiB = 256
+)
+
+// ThreadContextLimits reads the choices of a binding for HistoryMessagesOption
+// and HistoryBytesOption: the most messages and the most bytes of the thread
+// context. Zero means no choice (the kind's maxMessages and the host's
+// default apply); HistoryUnlimited means no limit. A value that does not
+// parse is no choice.
+func (k ConnectorKind) ThreadContextLimits(chosen map[string]string) (messages, bytes int) {
+	if _, ok := k.Option(HistoryMessagesOption); ok {
+		messages = historyOptionValue(chosen[HistoryMessagesOption], "m", MaxHistoryMessages, 1)
+	}
+	if _, ok := k.Option(HistoryBytesOption); ok {
+		bytes = historyOptionValue(chosen[HistoryBytesOption], "k", MaxHistoryKiB, 1<<10)
+	}
+	return messages, bytes
+}
+
+func historyOptionValue(v, prefix string, most, unit int) int {
+	if v == "unlimited" {
+		return HistoryUnlimited
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(v, prefix))
+	if err != nil || !strings.HasPrefix(v, prefix) || n < 1 || n > most {
+		return 0
+	}
+	return n * unit
+}
+
 // ConnectorCapability is the manifest field capabilities.connector.
 type ConnectorCapability struct {
 	Kinds []ConnectorKind `json:"kinds"`
@@ -421,6 +500,11 @@ type ConnectorMessage struct {
 	// Direct tells that Chat is a conversation with one person. A message in a
 	// group is logged and never answered, unless Mention is set.
 	Direct bool `json:"direct,omitempty"`
+	// Group identifies a group conversation eligible for owner follow-ups.
+	// Set it only for known groups, including on their action callbacks.
+	// Leave it false for channels and unknown destinations. It excludes Direct
+	// and requires ConnectorGroupFeatureLevel.
+	Group bool `json:"group,omitempty"`
 	// Mention tells that a message in a group conversation is addressed to the
 	// bot: it names the bot, or it answers in a thread that the bot follows.
 	// The host answers it like a direct message.
@@ -462,6 +546,9 @@ type ConnectorMessage struct {
 	// such a file. An add-on that cannot tell the kinds leaves it out; a
 	// binding that accepts only some kinds then reads none of the files.
 	MediaKinds []string `json:"mediaKinds,omitempty"`
+	// Action is the ID of a button of a message of the bot that the sender
+	// tapped. The update has no text then, or the label of the button.
+	Action string `json:"action,omitempty"`
 }
 
 // ConnectorInbound is the argument object of ConnectorInboundOp. It names the
@@ -501,7 +588,8 @@ type ConnectorRequest struct {
 	// media: one reference of ConnectorMessage.Media.
 	Media string `json:"media,omitempty"`
 	// history: Chat and Thread name the thread. Limit is the most messages to
-	// return (1 to MaxHistoryMessages): the newest ones before Before. Before
+	// return (1 to MaxHistoryMessages, or HistoryUnlimited for all of them
+	// when the kind declares HistoryMessagesOption): the newest ones before Before. Before
 	// is the ID of the message that the host handles now; it and the later
 	// messages are not returned.
 	Limit  int    `json:"limit,omitempty"`
@@ -510,6 +598,10 @@ type ConnectorRequest struct {
 	// send_file. media: the add-on writes the file with ConnectorFilePutOp.
 	// send_file: the add-on reads the file with ConnectorFileGetOp.
 	Transfer *ConnectorTransfer `json:"transfer,omitempty"`
+	// Actions are the buttons of a message the host sends (op send), at
+	// most MaxMessageActions. A kind that declares actions shows them; a tap
+	// comes back as a ConnectorMessage with Action set.
+	Actions []MessageAction `json:"actions,omitempty"`
 }
 
 // ConnectorError is a failure the add-on reports. The host maps the code to
@@ -518,6 +610,8 @@ type ConnectorError struct {
 	Code       string `json:"code"`
 	Message    string `json:"message,omitempty"`
 	RetryAfter int    `json:"retryAfter,omitempty"`
+	// Scope names the permission that ConnectorMissingScope asks for.
+	Scope string `json:"scope,omitempty"`
 }
 
 func (e *ConnectorError) Error() string { return "connector " + e.Code + ": " + e.Message }
@@ -547,6 +641,8 @@ type ConnectorResponse struct {
 	// Truncated says that older messages exist that are not returned.
 	Messages  []ConnectorHistoryMessage `json:"messages,omitempty"`
 	Truncated bool                      `json:"truncated,omitempty"`
+	// places: at most MaxConnectorPlaces. Truncated says that there are more.
+	Places []ConnectorPlace `json:"places,omitempty"`
 }
 
 // ConnectorHistoryMessage is one earlier message of a thread. The text is

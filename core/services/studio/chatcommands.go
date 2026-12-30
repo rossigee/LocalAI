@@ -36,10 +36,18 @@ var (
 // Command is the slash command a message is sent with: at most one of Skill
 // and Agent is set.
 type Command struct {
-	// Skill is the name of a skill of the chat.
+	// Skill is the name of a skill of the chat, or of a plugin command
+	// ("<plugin>:<command>").
 	Skill string
 	// Agent is the id or the name of one of the user's saved agents.
 	Agent string
+	// Args are the arguments typed after a plugin command or skill, as
+	// typed. Empty: the text of the message.
+	Args string
+	// Typed says the owner of the chat typed this message at the web UI. Only
+	// the HTTP handler sets it, after it checked where the request comes from
+	// (see turnGrant.Typed). Nothing the server posts by itself has it.
+	Typed bool
 }
 
 func (c Command) empty() bool { return c.Skill == "" && c.Agent == "" }
@@ -54,7 +62,11 @@ func (s *Service) commandMessage(ctx context.Context, p string, rec session.Chat
 	case cmd.Skill != "" && cmd.Agent != "":
 		return "", nil, fmt.Errorf("%w: a message takes a skill or an agent, not both", ErrBadCommand)
 	case cmd.Skill != "":
-		return s.skillDirective(ctx, p, rec, cmd.Skill, strings.TrimSpace(text) == "")
+		args := cmd.Args
+		if args == "" {
+			args = text
+		}
+		return s.slashDirective(ctx, p, rec, cmd.Skill, args, strings.TrimSpace(text) == "")
 	default:
 		if strings.TrimSpace(text) == "" {
 			return "", nil, fmt.Errorf("%w: write the task for the agent after its name", ErrBadCommand)
@@ -80,9 +92,10 @@ func (s *Service) chatSkills(ctx context.Context, p string, rec session.ChatReco
 	if err != nil {
 		return nil, err
 	}
-	list, _, err := s.d.Files.ResolveSkills(ctx, p, s.d.Files.SkillRoots(p, slices.Concat(ad.roots(), s.projectSkillRoots(ctx, p, rec))...), ad.options(skills.Options{
+	pluginRoots, _ := s.pluginSkillRoots(ctx, p, rec, sc)
+	list, _, err := s.d.Files.ResolveSkills(ctx, p, s.d.Files.SkillRoots(p, slices.Concat(ad.roots(), pluginRoots, s.projectSkillRoots(ctx, p, rec))...), ad.options(skills.Options{
 		Off: func(sk skills.Skill) bool {
-			return skip(sk) || (sc != nil && !sc.skills[sk.Name] && !sc.hostGrants(sk) && sk.Layer != skills.LayerProject)
+			return skip(sk) || (sc != nil && !sc.skills[sk.Name] && !sc.hostGrants(sk) && sk.Layer != skills.LayerProject && sk.Layer != skills.LayerPlugin)
 		},
 		Logger: s.log,
 	}))
@@ -103,6 +116,15 @@ func (s *Service) chatSkills(ctx context.Context, p string, rec session.ChatReco
 // model gets the text the file tools would give it whether or not it has a
 // tool to load skills.
 func (s *Service) skillDirective(ctx context.Context, p string, rec session.ChatRecord, name string, noTask bool) (string, *session.Invocation, error) {
+	return s.slashDirective(ctx, p, rec, name, "", noTask)
+}
+
+// slashDirective is skillDirective for a name typed after /, with the
+// arguments typed after it: a skill of the chat, else a command of a plugin
+// that contributes to the chat. A skill and a command of one name: the skill
+// serves, as in the plugin format. An unknown name is ErrBadCommand with the
+// names the chat has.
+func (s *Service) slashDirective(ctx context.Context, p string, rec session.ChatRecord, name, args string, noTask bool) (string, *session.Invocation, error) {
 	list, err := s.chatSkills(ctx, p, rec)
 	if err != nil {
 		return "", nil, err
@@ -110,12 +132,24 @@ func (s *Service) skillDirective(ctx context.Context, p string, rec session.Chat
 	var found *skills.Skill
 	names := make([]string, 0, len(list))
 	for i := range list {
+		if list[i].NoMenu && list[i].Name != name {
+			continue // not offered after /
+		}
 		names = append(names, list[i].Name)
 		if list[i].Name == name {
 			found = &list[i]
 		}
 	}
 	if found == nil {
+		cmds := s.pluginCommands(ctx, p, rec)
+		for _, pc := range cmds {
+			if pc.name == name {
+				return s.pluginCommandDirective(ctx, p, rec, pc, args, noTask)
+			}
+		}
+		for _, pc := range cmds {
+			names = append(names, pc.name)
+		}
 		slices.Sort(names)
 		if len(names) == 0 {
 			return "", nil, fmt.Errorf("%w: no skill %q in this chat; it has no skills", ErrBadCommand, name)
@@ -123,7 +157,10 @@ func (s *Service) skillDirective(ctx context.Context, p string, rec session.Chat
 		if len(names) > maxListedNames {
 			names = append(names[:maxListedNames], "…")
 		}
-		return "", nil, fmt.Errorf("%w: no skill %q in this chat; its skills are: %s", ErrBadCommand, name, strings.Join(names, ", "))
+		return "", nil, fmt.Errorf("%w: no skill %q in this chat; its skills and commands are: %s", ErrBadCommand, name, strings.Join(names, ", "))
+	}
+	if found.NoMenu {
+		return "", nil, fmt.Errorf("%w: the skill %q is not started with /; the model uses it when a task needs it", ErrBadCommand, name)
 	}
 	if slices.Contains(found.Requires, skills.RequireExec) {
 		c, err := s.commandsFor(ctx, p, rec)
@@ -137,6 +174,12 @@ func (s *Service) skillDirective(ctx context.Context, p string, rec session.Chat
 	body, err := s.d.Files.ReadSkillFile(ctx, p, found.Path)
 	if err != nil {
 		return "", nil, fmt.Errorf("studio: read the skill %q: %w", name, err)
+	}
+	if found.Layer == skills.LayerPlugin {
+		var serr error
+		if body, serr = s.renderPluginSkill(ctx, p, rec, *found, body, args); serr != nil {
+			return "", nil, serr
+		}
 	}
 	return skillDirectiveText(found.Name, found.GuestPath, body, noTask), &session.Invocation{Kind: session.InvokeSkill, Name: found.Name}, nil
 }
@@ -176,6 +219,9 @@ func (s *Service) agentDirective(ctx context.Context, p string, rec session.Chat
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: you have no saved agent %q", ErrBadCommand, strings.TrimSpace(ref))
 	}
+	if ag.Paused {
+		return "", nil, ErrAgentPaused
+	}
 	directive := fmt.Sprintf("(System note: the user asked you to hand the task of this message to their saved agent %q. "+
 		"Call spawn_agent with agent=%q and the task, then tell the user what the agent answered.)", skills.Clean(ag.Name), ag.ID)
 	return directive, &session.Invocation{Kind: session.InvokeAgent, Name: ag.Name, ID: ag.ID}, nil
@@ -186,7 +232,7 @@ func (s *Service) agentDirective(ctx context.Context, p string, rec session.Chat
 // anything is saved; it does not wait for a running turn (ErrCommandBusy).
 func (s *Service) SendCommand(ctx context.Context, user, conv, text string, up []session.Upload, cmd Command) (SendResult, error) {
 	if cmd.empty() {
-		return s.SendWithFiles(ctx, user, conv, text, up)
+		return s.sendWithFiles(ctx, user, conv, text, up, "", nil, cmd.Typed)
 	}
 	p := principal(user)
 	rec, err := s.getChatEffective(ctx, p, conv)
@@ -203,7 +249,7 @@ func (s *Service) SendCommand(ctx context.Context, user, conv, text string, up [
 	if err != nil {
 		return SendResult{}, err
 	}
-	return s.sendWithFiles(ctx, user, conv, text, up, directive, inv)
+	return s.sendWithFiles(ctx, user, conv, text, up, directive, inv, cmd.Typed)
 }
 
 // isThread reports whether the model sees at least one message of the person

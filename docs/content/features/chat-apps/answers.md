@@ -72,9 +72,16 @@ the mention makes a new chat, and gives them to the agent with the first message
   chat keeps a copy for you to read (see
   [Reading a messaging chat in the web UI](#reading-a-messaging-chat-in-the-web-ui)),
   and that copy is never sent to the agent as a message.
-- **Bounded.** At most 30 messages and 8 KiB of text. If there are more, the newest are
-  kept, oldest first, one line `Label: text` each. The add-on can lower the number of
-  messages. A thread of more than 1,000 messages is not read at all.
+- **Bounded.** By default at most 30 messages and 8 KiB of text. If there are more, the
+  newest are kept, oldest first, one line `Label: text` each, and the first message of
+  the thread keeps up to half of the size. The agent is told when older messages are not
+  shown. A thread of more than 1,000 messages is not read at all, whatever you set.
+- **Your choice, per binding.** On a binding of an add-on that offers them (Slack does),
+  **Thread messages for a new chat** (`threadMessages` in `options`: `m10`, `m30`, `m100`,
+  `m200` or `unlimited`; default `m30`) sets the number of messages, and **Thread size
+  for a new chat** (`threadBytes`: `k2` to `k256` in KiB, or `unlimited`; default `k8`)
+  sets the size. **Unlimited** sends everything the add-on reads, which can make the
+  first turn very large: it costs context and time, and the model may not fit it.
 - **Labels.** What the person who mentioned the bot wrote earlier is labelled
   `The person asking (Name)`. The earlier answers of the bot are labelled
   `Assistant (you)`. Everyone else has their own name. So the agent can answer
@@ -138,10 +145,21 @@ server keeps the link only when it is https and short, and keeps nothing else of
 Each binding has four settings, in the group **Where it posts and how it replies** on the
 add-on page and in the API as `reply_mode`, `conversation` (with `window_minutes`),
 `send_files` and `reply_language`. The group lists, in this order: the places the bot may post
-(see [Where it posts]({{% relref "/features/chat-apps/access#where-it-posts" %}})), **Send my reminders and run results to**, **While the
+(see [Where it posts]({{% relref "/features/chat-apps/access#where-it-posts" %}})), **Send my reminders and notices to**, **While the
 agent works**, **Conversations** and **Send the files the agent makes**. The two settings that
 people change least, the reply language and the file size limits, sit in a closed group named
 **File sizes and reply language**. It opens by itself when one of them is set.
+
+### Work handed over to a saved agent
+
+When the bot hands work to another saved agent (see
+[Handover from a messaging app]({{% relref "/features/chats-and-agents/chats-sub-agents#handover-from-a-messaging-app" %}})),
+the server writes the result to the chat and thread where you asked for it, in
+the language of the chat: "Researcher finished (#K7QF):" and the answer, or "failed" or
+"was stopped" with the reason. It is sent like any message the server writes on its own, so the
+limit of 20 messages a minute for the binding holds, and the text is cut to 4000
+characters with `@everyone` and `@here` broken. A result that cannot be sent goes to the
+Inbox of the owner.
 
 ### While the agent works (`reply_mode`)
 
@@ -183,6 +201,31 @@ that part.
 | `chat` | One chat for each group, channel or private chat, shared by everyone who writes in it. A thread still has its own chat. |
 | `window` | As `sender`, but a message that comes `window_minutes` (1 to 10,080) or more after the same person's previous message starts a new chat. A thread keeps its chat. |
 | `thread` | Each message starts a new chat. A reply to an answer of the bot, or to the message that started a chat, goes on in that chat; on Slack, so does a thread under either one. |
+
+The `sender` and `window` modes keep each person's direct chat separate from
+each group or channel. When the connector identifies a group, each thread
+has its own conversation, including in `thread` mode.
+
+**Add-on replies in groups.** Your connector must support group replies
+(feature level 37). Pair your account and mark it **This is me**
+in the connection settings. Allow the add-on to post in conversations.
+Start a new conversation in the group or thread and mention the bot in your request.
+All members who can read the group can see the follow-up and its files.
+If another sender uses the same conversation, it stops accepting add-on replies.
+
+Conversations created before the upgrade have no verified group destination.
+Use the new chat command in the group or thread to start again. In `thread` mode,
+start a separate message or a new thread. Existing tasks keep their original settings.
+
+An answer goes to the chat and thread of the message that asked for it, and so do its preview, its
+files and what the host writes there during that turn. A chat can be written from two places, for
+example when a reply in another thread goes on in it. A message from another place does not join the
+running turn: it waits and gets a turn of its own, also when the running turn is stopped or fails. If
+LocalAI restarts while it waits, the bot asks its sender to send it again. With several frontends, a
+message that waits for a busy agent to be free is kept instead, and starts when the agent is free. The report of a sub-agent
+and the runs of a loop go to the place that asked for them. A turn that no message starts, such as a
+goal, answers where the chat was answered last. A question that waits for "yes" or "no" is answered in
+the place where the bot asked it.
 
 #### Start a new chat with `/new`
 
@@ -268,7 +311,14 @@ content. The files of one message may add up to three times the limit.
 
 On by default. After the answer, the files that the turn wrote or changed go to the
 sender: the files listed in the chat's **Files** with the turn's number, not the files
-the sender attached.
+the sender attached, and not the files that a tool of a connector returned.
+
+The files of [connector tools]({{% relref "/features/chat-apps/mcp-servers" %}}) are saved in
+the chat's files, but they are not sent with the answer, and no note names them. One goes
+only when the agent sends it with `attach_file`. This holds for the calls of sub-agents and
+of the worker of a task handed to another agent too. A move or a rename does not change
+this, also when a command renames the folder that holds the file. A file whose content the agent writes or edits itself in the turn, or a copy that it
+makes, goes like any other file of the agent.
 
 - At most 5 files a turn, each within the [file limit](#file-limits). A larger file
   stays in the chat's files, and the sender gets a sentence that names it and the limit.

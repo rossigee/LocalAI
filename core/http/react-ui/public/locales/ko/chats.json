@@ -10,9 +10,7 @@
     "folder": "감시할 폴더",
     "saveEdit": "저장",
     "cancelEdit": "취소",
-    "create": "트리거 만들기",
     "edit": "수정",
-    "dismiss": "거절",
     "receipt": {
       "scheduled": "예약됨:",
       "watching": "감시 중:",
@@ -67,8 +65,17 @@
       "stop": "트리거에서 끄거나 삭제하세요",
       "actsLabel": "권한",
       "limitLabel": "시간 제한",
-      "limitClamped": "{{limit}}, 관리자가 {{ceiling}}(으)로 제한"
-    }
+      "limitClamped": "{{limit}}, 관리자가 {{ceiling}}(으)로 제한",
+      "doesLabel": "하는 일",
+      "tellsYouLabel": "알려 주는 때",
+      "doesWatch": "{{source}}의 알림을 관리합니다. 기본값은 {{offset}}.",
+      "tellsWatch": "도움이 될 때만: 다른 사람이 바꾼 경우, 요약을 준비한 경우, 일정이 겹치는 경우.",
+      "tellsEvery": "매 실행 후.",
+      "tellsOnChange": "답이 이전 실행과 다를 때.",
+      "tellsOnProblem": "실행이 실패할 때만."
+    },
+    "approve": "승인",
+    "notNow": "나중에"
   },
   "mcpPage": {
     "title": "MCP 커넥터",
@@ -192,6 +199,8 @@
       "basics": "연결",
       "name": "이름",
       "nameHelp": "채팅의 도구 메뉴에 표시됩니다.",
+      "agentsOnly": "에이전트 전용",
+      "agentsOnlyHelp": "에이전트가 없는 채팅에는 제공되지 않습니다. 이 커넥터를 지정한 저장된 에이전트는 계속 사용합니다.",
       "url": "주소",
       "urlHelp": "사설 네트워크의 서버는 관리자가 허용하지 않으면 거부됩니다.",
       "command": "명령",
@@ -199,6 +208,9 @@
       "args": "인수",
       "argsHelp": "한 줄에 인수 하나.",
       "signIn": "로그인",
+      "oauthScopes": "OAuth 범위",
+      "oauthHint": "자동 설정을 사용하려면 두 필드를 비워 두세요. 연결하면 서버를 저장하고 제공업체 로그인 페이지를 엽니다.",
+      "oauthReplace": "OAuth로 저장하면 기존 토큰과 헤더가 교체됩니다.",
       "signInHelp": "서버가 키를 요구할 때만 입력하세요.",
       "envIntro": "명령이 받는 변수입니다. 예: API 키.",
       "token": "Bearer 토큰",
@@ -275,6 +287,13 @@
       "done": "{{count}}개를 가져왔습니다. 꺼져 있으니 아래에서 테스트하고 켜세요.",
       "failed": "{{name}}을(를) 가져오지 못했습니다: {{error}}",
       "left": "가져오지 못한 서버는 이 브라우저에 남아 있습니다."
+    },
+    "plugin": {
+      "tag": "플러그인: {{name}}",
+      "switch": "{{name}}은(는) 플러그인 {{plugin}}과(와) 함께 켜지고 꺼집니다",
+      "title": "플러그인 {{name}}에서 관리",
+      "body": "플러그인이 이 커넥터를 만들었으며 플러그인을 끄면 제거합니다. 여기서는 변경할 수 없습니다.",
+      "manage": "플러그인 열기"
     }
   },
   "connectorsPage": {
@@ -382,7 +401,25 @@
     "noAddonAccounts": "설치된 계정 애드온이 없습니다.",
     "noAddonAccountsHint": "계정 애드온은 서비스를 채팅과 에이전트에 연결합니다. 애드온 갤러리에서 설치하면 연결을 추가할 수 있습니다.",
     "noAddonMessaging": "설치된 메시징 애드온이 없습니다.",
-    "noAddonMessagingHint": "메시징 애드온은 채팅 플랫폼의 메시지를 전달합니다. 애드온 갤러리에서 설치하면 바인딩을 추가할 수 있습니다."
+    "noAddonMessagingHint": "메시징 애드온은 채팅 플랫폼의 메시지를 전달합니다. 애드온 갤러리에서 설치하면 바인딩을 추가할 수 있습니다.",
+    "empty": "커넥터가 아직 없습니다.",
+    "agentOf": "에이전트: {{name}}",
+    "accepts": "수신 가능 대상: {{who}}",
+    "modes": {
+      "anyone": "누구든",
+      "nobody": "아직 아무도 없음",
+      "listed_one": "등록된 발신자 1명",
+      "listed_other": "등록된 발신자 {{count}}명"
+    },
+    "on": "켜짐",
+    "onFor": "{{name}} 사용",
+    "intro": "커넥터는 메시징 플랫폼을 채팅과 연결하여 사용자가 그 플랫폼에서 에이전트와 대화할 수 있도록 합니다. 각 플랫폼은 커넥터 애드온에서 제공됩니다.",
+    "manage": "바인딩 추가 또는 변경",
+    "noAddon": "설치된 커넥터 애드온이 없습니다.",
+    "noAddonHint": "커넥터 애드온은 Telegram과 같은 플랫폼의 메시지를 전달합니다. 애드온 갤러리에서 설치하여 바인딩을 추가합니다.",
+    "gallery": "애드온 갤러리 열기",
+    "inactive": "실행 중이 아님: {{reason}}.",
+    "bindingsOf": "{{name}}의 바인딩"
   },
   "tools": {
     "commands": {
@@ -418,7 +455,7 @@
     },
     "consent": {
       "title": "이 명령을 이 컴퓨터에서 실행할까요?",
-      "body": "명령은 격리 없이 이 컴퓨터에서 실행됩니다. LocalAI가 읽을 수 있는 파일을 읽고 인터넷과 사용자 네트워크에 접속할 수 있습니다.",
+      "body": "명령은 격리 없이 이 컴퓨터에서 실행됩니다. {{appName}}가 읽을 수 있는 파일을 읽고 인터넷과 사용자 네트워크에 접속할 수 있습니다.",
       "once": "한 번 실행",
       "always": "이 인스턴스에서 항상",
       "deny": "실행 안 함",
@@ -448,11 +485,13 @@
       "changes": "제안된 변경",
       "memory": "메모리",
       "history": "이전 대화",
-      "localai_client": "LocalAI 클라이언트",
-      "localai_admin": "LocalAI 관리"
+      "localai_client": "{{appName}} 클라이언트",
+      "localai_admin": "{{appName}} 관리"
     },
     "builtinBy": "{{tools}} · 기본 제공",
     "onDemand": "필요할 때 불러옴",
+    "bySender": "작성자에 따라 다름",
+    "bySenderHelp": "이 채팅은 메시징 앱에 있습니다. MCP 및 {{appName}} 도구(이미지, 동영상, 음성, 저장된 목소리)는 여기에서 내가 입력한 내용에 작동합니다. 다른 사람은 그 사람에게 허용된 범위에 따라 다릅니다.",
     "builtinByAddon": "{{tools}} · {{provider}}이(가) 제공",
     "servedBy": "애드온 {{provider}}이(가) 제공",
     "servedByTool": "{{tool}}: {{provider}}",
@@ -605,7 +644,13 @@
       }
     },
     "fromProject": "프로젝트에서",
-    "fromProjectTitle": "프로젝트에 연결된 도구라 여기서는 항상 켜져 있습니다. 끄려면 프로젝트에서 연결을 해제하세요."
+    "fromProjectTitle": "프로젝트에 연결된 도구라 여기서는 항상 켜져 있습니다. 끄려면 프로젝트에서 연결을 해제하세요.",
+    "summary": "도구 ({{total}}개 중 {{on}}개 켜짐)",
+    "addons": "애드온",
+    "servers": "모델의 MCP 서버",
+    "connectors": "커넥터",
+    "manage": "커넥터 관리",
+    "tools": "도구 {{count}}개"
   },
   "vision": {
     "describedBy": "이 모델은 이미지를 볼 수 없습니다. 다른 모델을 선택하지 않으면 {{model}}이(가) 이미지를 설명합니다.",
@@ -631,6 +676,8 @@
     "rules": "이 채팅의 규칙",
     "cards": "이 채팅의 요청",
     "ruleAllow": "이 채팅에서 허용됨",
+    "removeSandboxLabel": "격리된 환경에서 실행되는 명령에 대한 {{host}} 차단 해제",
+    "ruleSandboxDeny": "이 채팅의 격리된 명령에서 접근 차단됨",
     "ruleDeny": "이 채팅에서 거부됨",
     "aboveLimit": "제한을 넘어 적용되지 않음",
     "remove": "삭제",
@@ -667,9 +714,10 @@
       "rowOff": "꺼짐: 관리자가 네트워크 접근을 허용하지 않았습니다.",
       "runner": "명령을 실행하는 애드온"
     },
-    "allowedHostsOff": "네트워크가 켜져 있을 때 적용됩니다.",
+    "allowedHostsOff": "이 채팅에서 네트워크를 끄지 않는 한 묻지 않고 허용됩니다.",
     "allowedHostsNote": "관리자가 추가한 도메인: {{count}}개.",
     "customDomains": "사용자 지정은 패키지 레지스트리와 관리자가 정한 다음 도메인에 연결됩니다:",
+    "denyDestination": "이 채팅에서 {{host}} 차단",
     "customEmpty": "사용자 지정은 패키지 레지스트리에만 연결됩니다. 관리자가 다른 도메인을 추가하지 않았습니다.",
     "customLabel": "사용자 지정 도메인",
     "customEdit": "도메인 편집",
@@ -726,7 +774,8 @@
     "source": {
       "trigger": "트리거",
       "connector": "커넥터",
-      "system": "LocalAI"
+      "system": "LocalAI",
+      "addon": "애드온: {{name}}"
     },
     "itemUnread": "{{title}}, 읽지 않음",
     "arrived": "새 알림: {{title}}",
@@ -772,22 +821,26 @@
         "kind": {
           "model": "모델",
           "backend": "백엔드",
-          "addon": "애드온"
+          "addon": "애드온",
+          "plugin": "플러그인"
         },
         "done": {
           "install": "{{kind}} {{name}} 설치됨",
           "delete": "{{kind}} {{name}} 제거됨",
-          "upgrade": "{{kind}} {{name}} 업데이트됨"
+          "upgrade": "{{kind}} {{name}} 업데이트됨",
+          "rollback": "{{kind}} {{name}} 되돌림"
         },
         "failed": {
           "install": "{{kind}} {{name}}: 설치 실패",
           "delete": "{{kind}} {{name}}: 제거 실패",
-          "upgrade": "{{kind}} {{name}}: 업데이트 실패"
+          "upgrade": "{{kind}} {{name}}: 업데이트 실패",
+          "rollback": "{{kind}} {{name}}: 되돌리기 실패"
         },
         "cancelled": {
           "install": "{{kind}} {{name}}: 설치 취소됨",
           "delete": "{{kind}} {{name}}: 제거 취소됨",
-          "upgrade": "{{kind}} {{name}}: 업데이트 취소됨"
+          "upgrade": "{{kind}} {{name}}: 업데이트 취소됨",
+          "rollback": "{{kind}} {{name}}: 되돌리기 취소됨"
         },
         "needsReview": {
           "install": "애드온 {{name}} 설치에 검토가 필요합니다"
@@ -813,7 +866,68 @@
           "title": "모델 {{name}}: 이전 버전 제거됨",
           "body_one": "이전 파일 {{count}}개를 삭제했습니다.",
           "body_other": "이전 파일 {{count}}개를 삭제했습니다."
+        },
+        "evicted": {
+          "title": "{{model}}을(를) 로드하려고 {{node}}에서 {{names}} 언로드함"
         }
+      },
+      "run": {
+        "title_one": "{{count}}개 업데이트 중",
+        "title_other": "{{count}}개 업데이트 중",
+        "titleAuto_one": "자동 업데이트: {{count}}개",
+        "titleAuto_other": "자동 업데이트: {{count}}개",
+        "updated_one": "{{count}}개 업데이트됨",
+        "updated_other": "{{count}}개 업데이트됨",
+        "running_one": "{{count}}개 진행 중",
+        "running_other": "{{count}}개 진행 중",
+        "waiting_one": "{{count}}개 대기 중",
+        "waiting_other": "{{count}}개 대기 중",
+        "done": "{{total}}개 중 {{done}}개 완료",
+        "end": {
+          "attention_one": "{{updated}}개 업데이트됨, {{count}}개 확인 필요",
+          "attention_other": "{{updated}}개 업데이트됨, {{count}}개 확인 필요",
+          "done_one": "{{count}}개 업데이트됨",
+          "done_other": "{{count}}개 업데이트됨",
+          "auto": "자동: {{text}}",
+          "first": "{{name}}은(는) 여전히 {{version}}입니다.",
+          "firstWhy": "{{name}}은(는) 여전히 {{version}}입니다: {{reason}}.",
+          "cancelled_one": "업데이트 실행 취소됨: {{count}}개 업데이트됨",
+          "cancelled_other": "업데이트 실행 취소됨: {{count}}개 업데이트됨",
+          "cancelledAttention_one": "업데이트 실행 취소됨: {{updated}}개 업데이트됨, {{count}}개 확인 필요",
+          "cancelledAttention_other": "업데이트 실행 취소됨: {{updated}}개 업데이트됨, {{count}}개 확인 필요",
+          "firstStart": "{{name}}은(는) 여전히 {{version}}입니다: 새 버전이 시작되지 않았습니다: {{reason}}."
+        }
+      },
+      "watch": {
+        "set": "\"{{title}}\" 알림을 설정했습니다: {{when}}.",
+        "changed": "\"{{title}}\" 알림을 바꿨습니다: {{when}}.",
+        "cancelled": "\"{{title}}\" 알림을 취소했습니다.",
+        "snoozed": "\"{{title}}\" 알림을 {{when}}(으)로 미뤘습니다.",
+        "snoozeUndone": "\"{{title}}\" 알림 미루기를 취소했습니다.",
+        "skipped": "\"{{title}}\" 알림을 건너뛰었습니다.",
+        "skipUndone": "\"{{title}}\" 알림 건너뛰기를 취소했습니다.",
+        "taskChanged": "\"{{title}}\" 알림의 할 일을 바꿨습니다.",
+        "restored": "\"{{title}}\" 알림을 되돌렸습니다: {{when}}.",
+        "next": "다음 \"{{title}}\" 알림을 설정했습니다: {{when}}.",
+        "moved": "\"{{title}}\" 알림을 {{when}}(으)로 옮겼습니다.",
+        "movedStarted": "\"{{title}}\"이(가) 옮겨졌고 이미 시작되어 알림이 없습니다.",
+        "removed": "\"{{title}}\" 알림을 취소했습니다: 삭제되었습니다.",
+        "woken": "\"{{title}}\"이(가) 바뀌었습니다. 지금 알림을 확인합니다.",
+        "movedBy": "\"{{title}}\"이(가) 옮겨졌습니다. {{when}}에 알려 드릴게요.",
+        "movedByStarted": "\"{{title}}\"이(가) 옮겨졌고 이미 시작되었습니다.",
+        "removedBy": "\"{{title}}\"이(가) 삭제되어 알림을 취소했습니다.",
+        "wokenBy": "\"{{title}}\"이(가) 바뀌었습니다. 알림이 아직 맞는지 확인하고 있습니다.",
+        "missed": "놓침: {{title}}. 알림 시간에 서버가 꺼져 있었습니다.",
+        "onHold": "이 감시가 일시 중지된 동안 \"{{title}}\" 알림은 대기합니다.",
+        "dropped": "\"{{title}}\" 알림이 감시와 함께 삭제되었습니다.",
+        "lastKnown": "다음 \"{{title}}\" 알림을 설정했습니다: {{when}}. 알려진 마지막 시간입니다. 항목을 바꾸면 그 뒤의 알림이 설정됩니다.",
+        "seriesEnded": "\"{{title}}\"의 이후 시간을 알 수 없어 지금은 알림이 없습니다. 항목을 바꾸면 다음 알림이 설정됩니다."
+      },
+      "approval": {
+        "title": "{{workflow}}이(가) 기다리고 있습니다",
+        "step": "{{step}}: 실행 전에 승인하거나 거부하세요.",
+        "agentCall": "{{step}}: 에이전트가 보내거나 삭제하는 호출을 하려고 합니다.",
+        "message": "{{step}}: {{message}}"
       }
     },
     "tabs": {
@@ -824,7 +938,7 @@
     "ops": {
       "needsAttention": "확인 필요",
       "inProgress": "진행 중",
-      "seeAll": "모든 활동 보기",
+      "seeAll": "모든 변경 사항 보기",
       "waiting": "대기 중",
       "node": "노드 {{total}}개 중 {{current}}번째",
       "emptyTitle": "진행 중인 작업 없음",
@@ -833,7 +947,8 @@
         "installing": "{{name}} 설치 중",
         "upgrading": "{{name}} 업데이트 중",
         "removing": "{{name}} 제거 중",
-        "staging": "{{name}} 전송 중"
+        "staging": "{{name}} 전송 중",
+        "rollingBack": "{{name}} 되돌리는 중"
       },
       "failedTitle": {
         "installing": "{{name}}을(를) 설치하지 못했습니다",
@@ -846,11 +961,40 @@
         "installed": "{{name}} 설치됨",
         "upgraded": "{{name}} 업데이트됨",
         "removed": "{{name}} 제거됨",
-        "staged": "{{name}} 전송됨"
+        "staged": "{{name}} 전송됨",
+        "rolledBack": "{{name}} 되돌림"
       }
     },
     "chatsOff": "채팅 세션이 꺼져 있음",
-    "emptyBodyNoChats": "업데이트와 완료된 작업이 여기에 표시됩니다."
+    "emptyBodyNoChats": "업데이트와 완료된 작업이 여기에 표시됩니다.",
+    "runProgress": "진행률: {{title}}",
+    "runStarted": "{{when}} 시작됨",
+    "viewProgress": "진행 상황 보기",
+    "seeRun": "실행 보기",
+    "openUpdates": "변경 사항 열기",
+    "updatesPending_one": "업데이트 {{count}}개 있음",
+    "updatesPending_other": "업데이트 {{count}}개 있음",
+    "updatesNone": "모두 최신입니다",
+    "approvals": {
+      "title": "답변을 기다리는 요청",
+      "stepTitle": "{{workflow}}: {{step}}",
+      "callTitle": "{{workflow}}이(가) {{tool}}을(를) 사용하려고 합니다",
+      "ofOwner": "{{name}} 님이 공유함",
+      "until": "{{when}} 닫힘",
+      "readOnly": "이 요청을 볼 수 있지만, 프로젝트를 편집할 수 있는 사람만 답변할 수 있습니다.",
+      "approve": "승인",
+      "approveEdited": "변경 후 승인",
+      "reject": "거부",
+      "edit": "먼저 변경",
+      "badJson": "{{field}}의 형식이 올바르지 않습니다. 괄호와 따옴표를 확인하세요.",
+      "offTitle": "이 서버에서는 승인이 꺼져 있습니다.",
+      "offBody": "관리자가 승인을 껐습니다. 자동화가 누구에게도 묻지 않고 보내고 삭제합니다.",
+      "receipt": {
+        "approved": "승인했습니다. 자동화가 계속됩니다.",
+        "rejected": "거부했습니다. 단계가 실행되지 않습니다.",
+        "closed": "다른 사람이 이미 답변했거나 요청이 닫혔습니다."
+      }
+    }
   },
   "change": {
     "loading": "트리거 변경 사항을 읽는 중...",
@@ -922,7 +1066,6 @@
     }
   },
   "loops": {
-    "region": "이 채팅의 반복",
     "unit": {
       "seconds_one": "{{count}}초",
       "seconds_other": "{{count}}초",
@@ -946,7 +1089,6 @@
       "cancel": "취소"
     },
     "chip": {
-      "name": "반복",
       "every": "{{every}}마다",
       "selfPaced": "모델이 시점 결정",
       "run_one": "{{count}}번째 실행",
@@ -987,12 +1129,8 @@
       "stopped_other": "반복 {{count}}개를 멈췄습니다."
     },
     "wait": {
-      "name": "대기 중",
       "kind": "대기",
-      "pending": "확인을 기다리는 중",
       "paused": "대기 일시 중지됨",
-      "stop": "대기 중지",
-      "details": "대기 세부 정보",
       "watching": "{{source}} 감시 중",
       "until": "{{condition}}까지",
       "notChecked": "아직 확인하지 않음",
@@ -1003,7 +1141,9 @@
       "outcome": {
         "unchanged": "변화 없음",
         "changed": "변경됨",
-        "error": "실패"
+        "error": "실패",
+        "baseline": "기준값 기록됨",
+        "not_yet": "아직 아님"
       },
       "ago": "{{span}} 전",
       "justNow": "방금",
@@ -1027,12 +1167,14 @@
         "failing_other": "중지됨: 소스가 연속 {{count}}번 실패했습니다",
         "timedOut": "시간 초과, 조건이 충족되지 않았습니다",
         "stopped": "대기 중지됨",
-        "jobGone": "중단됨: 작업이 노드와 함께 사라짐"
+        "jobGone": "중단됨: 작업이 노드와 함께 사라짐",
+        "notMet": "종료됨: 조건이 충족되지 않았습니다"
       },
       "waking": {
         "met": "조건이 충족되었습니다. 모델에게 다음 작업을 묻는 중입니다.",
         "failing": "소스가 실패했습니다. 모델에게 다음 작업을 묻는 중입니다.",
-        "timedOut": "시간 초과, 조건이 충족되지 않았습니다. 모델에게 다음 작업을 묻는 중입니다."
+        "timedOut": "시간 초과, 조건이 충족되지 않았습니다. 모델에게 다음 작업을 묻는 중입니다.",
+        "notMet": "조건이 충족되지 않았습니다. 모델에게 다음 작업을 묻는 중입니다."
       },
       "phase": {
         "waiting": "대기 중",
@@ -1045,25 +1187,13 @@
         "condition_met": "조건 충족",
         "source_failing": "소스 실패",
         "timed_out": "시간 초과",
-        "stopped": "중지됨"
+        "stopped": "중지됨",
+        "condition_not_met": "조건 미충족"
       },
-      "group": {
-        "collapse": "대기 목록 숨기기",
-        "deadline": "가장 가까운 기한 {{time}} ({{when}})",
-        "expand": "대기 목록 보기",
-        "lastCheck": "마지막 확인 {{ago}}",
-        "paused_one": "{{count}}개 일시중지",
-        "paused_other": "{{count}}개 일시중지",
-        "stopAll": "모두 중지",
-        "title_one": "대기 {{count}}개",
-        "title_other": "대기 {{count}}개"
-      }
+      "progress": "{{total}}개 중 {{matched}}개 완료"
     },
     "job": {
       "stop": "중지",
-      "details": "작업 세부 정보",
-      "done_one": "종료된 작업 {{count}}개",
-      "done_other": "종료된 작업 {{count}}개",
       "runTime": "{{span}} 동안 실행 중",
       "ranFor": "{{span}} 동안 실행됨",
       "lastOutput": "마지막 출력 {{ago}} 전",
@@ -1098,6 +1228,45 @@
         "shutdown": "종료됨: 서버가 중지됨",
         "start_failed": "시작할 수 없음"
       }
+    },
+    "tray": {
+      "region": "이 채팅의 활동",
+      "active": "진행 중",
+      "done": "완료",
+      "count_one": "작업 {{count}}개",
+      "count_other": "작업 {{count}}개",
+      "attention_one": "확인 필요 {{count}}개",
+      "attention_other": "확인 필요 {{count}}개",
+      "next": "다음 확인: {{when}}",
+      "soon": "다음: {{when}}",
+      "earlier_one": "이전 확인 {{count}}회",
+      "earlier_other": "이전 확인 {{count}}회",
+      "finished_one": "끝난 작업 {{count}}개",
+      "finished_other": "끝난 작업 {{count}}개",
+      "stopWaits": "대기 모두 중지",
+      "clear": "모두 지우기",
+      "data": "전체 데이터",
+      "waitedFor": "기다린 이유: {{reason}}",
+      "again": "{{time}}부터 다시 대기 중",
+      "name": {
+        "tool": "변경을 기다리는 중",
+        "url": "웹 페이지를 지켜보는 중",
+        "script": "명령을 기다리는 중",
+        "job": "백그라운드 작업을 기다리는 중",
+        "agent": "하위 에이전트를 기다리는 중"
+      },
+      "until": {
+        "change": "출력이 바뀔 때까지",
+        "match": "출력이 {{pattern}}와(과) 일치할 때까지",
+        "equals": "다음 값이 될 때까지: {{field}} = {{value}}",
+        "exitZero": "명령이 성공할 때까지",
+        "jobExit": "작업이 끝날 때까지",
+        "jobStall": "작업이 {{span}} 동안 아무것도 출력하지 않을 때까지",
+        "agentExit": "하위 에이전트가 끝날 때까지",
+        "agentStall": "하위 에이전트가 {{span}} 동안 진전이 없을 때까지",
+        "all": "모든 항목이 다음 값이 될 때까지: {{field}} = {{value}}",
+        "allSelected": "선택한 모든 항목이 다음 값이 될 때까지: {{field}} = {{value}}"
+      }
     }
   },
   "changes": {
@@ -1111,7 +1280,9 @@
       "page": "페이지",
       "dashboard": "대시보드",
       "knowledge": "지식",
-      "voice_profile": "음성 프로필"
+      "voice_profile": "음성 프로필",
+      "plugin": "플러그인",
+      "delivery": "전달 위치"
     },
     "scope": {
       "user": "내 모든 채팅",
@@ -1168,10 +1339,12 @@
     },
     "why": {
       "expired": "하루 넘게 기다렸습니다. 아무것도 저장되지 않았습니다.",
-      "stale": "제안 이후 파일이 바뀌어 아무것도 저장되지 않았습니다."
+      "stale": "제안 이후 파일이 바뀌어 아무것도 저장되지 않았습니다.",
+      "staleDelivery": "제안한 뒤에 전송 위치가 바뀌어 아무것도 저장하지 않았습니다."
     },
     "askAgain": "다시 요청",
     "askAgainText": "파일이 그 사이 바뀌었으니 이 변경을 다시 제안해 주세요: {{summary}} ({{target}})",
+    "askAgainDeliveryText": "이 변경을 다시 제안해 주세요: {{summary}}",
     "announce": {
       "applied": "변경을 적용했습니다.",
       "dismissed": "변경을 거절했습니다.",
@@ -1214,6 +1387,56 @@
       "thisProject": "이 프로젝트",
       "why": "편집 권한으로 프로젝트를 다시 공유한 뒤, 필요하면 노트를 다시 요청하세요.",
       "nameHint": "프로젝트 이름은 폴더에서 가져왔습니다"
+    },
+    "plugin": {
+      "label": "플러그인 작업",
+      "help": "어시스턴트가 요청했습니다. 확인하면 내 권한으로 실행됩니다. 원하는 작업인지 확인하세요. 어시스턴트는 누구나 게시할 수 있는 플러그인 마켓플레이스의 텍스트를 읽습니다.",
+      "action": "작업",
+      "plugin": "플러그인",
+      "scope": "대상",
+      "install": "설치",
+      "source": "출처",
+      "ref": "브랜치 또는 태그",
+      "marketplace": "마켓플레이스 ID"
+    },
+    "delivery": {
+      "help": "확인하기 전에는 아무것도 바뀌지 않습니다.",
+      "title": {
+        "add": "{{addon}} 메시지를 {{place}}(으)로 보낼까요?",
+        "remove": "{{addon}} 메시지를 {{place}}(으)로 그만 보낼까요?",
+        "answer": "{{place}}에서 {{addon}}에 답할 수 있는 사람을 {{old}}에서 {{new}}(으)로 바꿀까요?"
+      },
+      "addon": "애드온",
+      "place": "위치",
+      "before": "현재",
+      "after": "변경 후",
+      "answer": "답할 수 있는 사람",
+      "none": "위치 없음",
+      "another": "다른 곳 선택",
+      "cancel": "취소",
+      "answers": {
+        "me": "본인만",
+        "verified": "인증된 사람",
+        "everyone": "채팅의 모든 사람"
+      },
+      "type": {
+        "own": "내 채팅",
+        "direct": "1:1 채팅",
+        "chat": "채널",
+        "inbox": "LocalAI 알림"
+      },
+      "who": {
+        "me": "본인만",
+        "verified": "인증된 사람",
+        "everyone": "채팅의 모든 사람"
+      },
+      "warn": {
+        "readers": "인증하지 않은 사람을 포함해 그 채팅의 모든 사람이 읽을 수 있습니다.",
+        "any": "{{addon}}은(는) 그곳에 어떤 메시지든 보낼 수 있습니다.",
+        "everyone": "'모든 사람'을 선택하면 누구나 내 이름으로 작업을 승인할 수 있습니다.",
+        "still": "{{addon}}의 자체 설정에 따라 그곳이나 다른 곳으로 계속 보낼 수 있습니다.",
+        "stillDefault": "{{bots}}은(는) {{addon}}의 기본 연결이며 계속 메시지를 받습니다. 자체 설정에 따라 그곳이나 다른 곳으로 계속 보낼 수 있습니다."
+      }
     }
   },
   "proposalsPage": {
@@ -1230,6 +1453,8 @@
     "emptyTitle": "아직 메모가 없습니다",
     "emptyBody": "어시스턴트에게 무언가를 기억하도록 요청하고 확인하면 메모가 여기에 나타납니다.",
     "loadError": "메모를 불러오지 못했습니다.",
+    "readError": "이 파일을 읽을 수 없습니다.",
+    "tooLarge": "이 파일은 너무 커서 여기서 편집할 수 없습니다. 앞부분만 표시됩니다.",
     "use": "{{size}} / {{max}} · {{lines}} / {{maxLines}}줄",
     "useBytes": "{{size}} / {{max}}",
     "useLabel": "색인 크기와 한도",
@@ -1508,7 +1733,33 @@
   },
   "subAgents": {
     "waiting": "기다리는 중: {{what}}",
-    "looping": "반복 중"
+    "looping": "반복 중",
+    "waitingForYou": "응답을 기다리는 중",
+    "question": "질문 #{{code}}",
+    "change": "승인할 변경 #{{code}}",
+    "answerLabel": "답변",
+    "send": "답변하기",
+    "approve": "승인",
+    "deny": "거부",
+    "summaryOnly": "요약된 내용입니다. 전체 변경 사항은 애드온 페이지에서 확인하세요.",
+    "connection": "연결: {{name}}",
+    "ended": {
+      "stopped": "중지됨",
+      "failed": "실패",
+      "expired": "만료됨"
+    },
+    "label": "하위 에이전트",
+    "title": "이 대화에서 시작 된 하위 에이전트",
+    "heading": "{{running}}개 실행 중, 배경에서 최대 {{limit}}개",
+    "running": "실행 중",
+    "untitled": "하위 에이전트",
+    "show": "표시",
+    "hide": "숨기기",
+    "stop": "중지",
+    "loading": "읽는 중...",
+    "empty": "아직 없음.",
+    "task": "작업",
+    "answer": "답변"
   },
   "connectionsTabs": {
     "label": "연결 섹션",
@@ -1517,13 +1768,78 @@
     "mcp": "MCP 서버"
   },
   "triggersPage": {
-    "runLimit": "실행 시간 제한"
+    "runLimit": "실행 시간 제한",
+    "presets": {
+      "event": "이벤트가 도착할 때",
+      "daily": "매일",
+      "weekdays": "매 평일",
+      "weekly": "특정 요일",
+      "monthly": "월간",
+      "hourly": "매시간",
+      "everyHours": "몇 시간마다",
+      "everyMinutes": "몇 분마다",
+      "once": "1회",
+      "cron": "고급 (cron)",
+      "file": "파일이 도착할 때"
+    },
+    "title": "트리거",
+    "new": "새 트리거",
+    "edit": "트리거 편집",
+    "intro": "트리거는 사용자의 이름으로 채팅을 시작합니다: 지정된 시간, 또는 파일이 폴더에 도착했을 때. 각 실행은 열어보고 되돌릴 수 있는 일반 채팅입니다.",
+    "name": "이름",
+    "when": "시작 조건",
+    "time": "시간",
+    "dayOfMonth": "월의 날짜",
+    "date": "날짜",
+    "minute": "시간의 분",
+    "everyHours": "매시간 (시간)",
+    "everyMinutes": "매 (분)",
+    "cron": "Cron (5개 필드)",
+    "zone": "시간대",
+    "days": "일",
+    "folder": "파일의 폴더",
+    "quiet": "유예 시간 (초)",
+    "prompt": "할 일",
+    "agent": "에이전트",
+    "dailyCap": "일일 최대 실행 수",
+    "on": "켜짐",
+    "onFor": "{{name}} 사용",
+    "runNow": "지금 실행",
+    "runs": "실행",
+    "noRuns": "아직 실행 없음.",
+    "neverRan": "실행된 적 없음",
+    "openChat": "채팅 열기",
+    "next": "다음 {{time}}",
+    "nextRuns": "다음: {{times}}",
+    "empty": "트리거가 없습니다.",
+    "noAgentNote": "에이전트가 없으면 실행 시 채팅의 모델 및 토글만 사용되며, 즉시 동작하는 도구는 없습니다. 에이전트를 선택하면 더 많은 기능을 사용할 수 있습니다.",
+    "proposals": "채팅에서 제안",
+    "proposalsNote": "제안은 확인하기 전까지 아무것도 실행하지 않습니다.",
+    "confirm": "확인",
+    "dismiss": "닫기",
+    "status": {
+      "queued": "대기 중",
+      "running": "실행 중",
+      "done": "완료",
+      "failed": "실패",
+      "skipped": "건너뜀"
+    },
+    "day": {
+      "mon": "월",
+      "tue": "화",
+      "wed": "수",
+      "thu": "목",
+      "fri": "금",
+      "sat": "토",
+      "sun": "일"
+    }
   },
   "sandboxProfile": {
     "label": "샌드박스 프로필",
     "tools": "프로그램: {{tools}}",
     "notAllowed": "관리자가 이 프로필을 허용하지 않았습니다",
     "absent": "이 릴리스에는 이 프로필의 이미지가 없습니다",
+    "customAbsent": "이 호스트에서는 사용자 지정 이미지를 실행할 수 없습니다",
     "unavailable": "{{title}}을(를) 사용할 수 없습니다: {{reason}}.",
     "draft": "새 채팅은 {{title}}에서 시작합니다. 여기서 프로필을 고르거나 나중에 채팅에서 바꿀 수 있습니다.",
     "source": {
@@ -1534,7 +1850,7 @@
     "switchWarning": "바꾸면 샌드박스가 다시 시작됩니다. 파일은 그대로 남습니다. 실행 중인 프로세스와 설치한 패키지는 사라집니다.",
     "switchTo": "{{title}}(으)로 전환",
     "cancel": "취소",
-    "preparing": "{{title}} 이미지를 준비하는 중, {{percent}}%",
+    "preparing": "{{title}} 이미지를 준비하는 중",
     "failed": "{{title}} 이미지를 준비하지 못했습니다: {{error}}",
     "fallback": "{{title}}을(를) 사용할 수 없어 명령이 {{base}}에서 실행됩니다.",
     "newerImage": "더 새로운 이미지가 있습니다. 샌드박스를 다시 시작하면 적용됩니다.",
@@ -1568,7 +1884,50 @@
       "reload": "다시 불러오기",
       "ownerError": "소유자 설정을 사용할 수 없거나 바뀌었습니다: {{message}}",
       "save": "저장",
-      "loadError": "샌드박스 프로필을 읽지 못했습니다."
+      "loadError": "샌드박스 프로필을 읽지 못했습니다.",
+      "custom": {
+        "title": "사용자 지정 프로필",
+        "intro": "직접 만든 이미지를 사용하는 프로필입니다. 관리자만 추가할 수 있습니다. 각 이미지는 다이제스트로 지정해야 하며 익명 다운로드를 허용하는 레지스트리에 있어야 합니다.",
+        "new": "새 프로필",
+        "providerDefault": "제공자 기본값",
+        "toolsPlaceholder": "go, make",
+        "field": {
+          "id": "ID",
+          "title": "이름",
+          "description": "설명",
+          "image": "이미지 (이름@sha256:…)",
+          "cpus": "CPU",
+          "memory_mib": "메모리 (MiB)",
+          "disk_mib": "디스크 (MiB)",
+          "tools": "이미지가 추가하는 프로그램(쉼표로 구분)"
+        },
+        "error": {
+          "id": "ID: 소문자, 숫자, -를 사용하며 문자로 시작하고 최대 32자입니다. 중복되거나 base, media, office일 수 없습니다.",
+          "title": "이름: 1~40자의 일반 텍스트.",
+          "description": "설명: 1~200자의 일반 텍스트.",
+          "image": "이미지: 이름@sha256:<digest> 형식으로 최대 512자입니다. 태그는 사용할 수 없습니다.",
+          "cpus": "CPU: 0~64.",
+          "memory_mib": "메모리: 0 또는 256~262144 MiB.",
+          "disk_mib": "디스크: 0 또는 64~1048576 MiB.",
+          "tools": "프로그램: 최대 24개, 각각 최대 40자, 중복 불가.",
+          "count": "사용자 지정 프로필이 너무 많습니다."
+        },
+        "phase": {
+          "idle": "아직 준비되지 않음",
+          "ready": "준비됨",
+          "pulling": "준비 중, {{percent}}%",
+          "failed": "실패",
+          "absent": "이미지 없음"
+        },
+        "notOffered": "현재 백엔드에서 제공하지 않음",
+        "prepare": "지금 준비",
+        "cannotPrepare": "현재 백엔드에서는 이 이미지를 준비할 수 없습니다.",
+        "prepareError": "이미지를 준비할 수 없습니다: {{message}}",
+        "remove": "프로필 삭제",
+        "add": "프로필 추가",
+        "limit": "프로필은 최대 {{max}}개까지 추가할 수 있습니다.",
+        "unsupported": "직접 만든 이미지로 프로필을 추가하려면 이 애드온을 업데이트하세요."
+      }
     }
   },
   "harness": {
@@ -1593,5 +1952,478 @@
       "reason": "이 채팅의 설정은 {{window}}토큰이며 채팅에는 최소 {{minimum}}토큰이 필요합니다.",
       "fix": "모델의 창 사용"
     }
+  },
+  "event": {
+    "listening": "수신 대기 중:",
+    "announceAccepted": "{{name}}을(를) 만들었습니다. 지금 비밀 키를 복사하세요. 한 번만 표시됩니다.",
+    "sentence": {
+      "typed": "{{source}}이(가) {{type}}을(를) 보낼 때",
+      "any": "{{source}}이(가) 어떤 이벤트든 보낼 때",
+      "where": " 조건: {{matches}}",
+      "and": ", "
+    },
+    "hook": {
+      "title": "훅 주소와 비밀 키",
+      "urlLabel": "훅 URL",
+      "secretLabel": "비밀 키 (한 번만 표시)",
+      "curlLabel": "호출 예시",
+      "copy": "복사",
+      "copied": "복사됨",
+      "copyUrl": "훅 URL 복사",
+      "copySecret": "비밀 키 복사",
+      "copyCurl": "호출 예시 복사",
+      "paste": "URL과 비밀 키를 보내는 쪽의 웹훅 설정에 붙여 넣으세요. 비밀 키는 다시 표시되지 않습니다.",
+      "noSecret": "비밀 키는 다시 표시되지 않습니다. 새 키가 필요하면 교체하세요.",
+      "rotate": "비밀 키 교체",
+      "rotateTitle": "{{name}}의 비밀 키를 교체할까요?",
+      "rotateBody": "이전 비밀 키는 즉시 작동하지 않습니다. 다음 이벤트가 오기 전에 새 키를 보내는 쪽에 넣으세요.",
+      "rotateConfirm": "교체",
+      "rotated": "새 비밀 키를 만들었습니다.",
+      "rotateFailed": "비밀 키를 교체하지 못했습니다: {{message}}"
+    },
+    "form": {
+      "source": "보내는 쪽",
+      "sourceHint": "보내는 쪽의 이름입니다. 예: github.",
+      "sourceEmpty": "이벤트를 보내는 쪽의 이름을 입력하세요.",
+      "type": "이벤트 유형",
+      "typeHint": "비워 두면 모든 유형을 받습니다.",
+      "matches": "다음 조건일 때만 (줄마다 필드=값 하나)",
+      "matchesHint": "최대 8줄. 예: action=opened.",
+      "createdTitle": "{{name}} 준비됨",
+      "done": "완료"
+    }
+  },
+  "watch": {
+    "section": "감시",
+    "new": "새 감시",
+    "titleNew": "새 감시",
+    "titleEdit": "{{name}} 편집",
+    "source": "감시 대상",
+    "sourceHelp": "변경을 알리는 애드온만 표시됩니다.",
+    "sourcePick": "애드온 선택",
+    "types": "따를 변경",
+    "typesHelp": "모두 비워 두면 모든 변경을 따릅니다.",
+    "typeOneHelp": "변경 하나를 선택하세요. 자동화는 한 번에 하나만 받습니다.",
+    "typeAny": "모든 변경",
+    "offset": "알림 시간",
+    "none": "기본 알림 없음",
+    "atTime": "정시에",
+    "minutesBefore_one": "{{count}}분 전",
+    "minutesBefore_other": "{{count}}분 전",
+    "hoursBefore_one": "{{count}}시간 전",
+    "hoursBefore_other": "{{count}}시간 전",
+    "daysBefore_one": "{{count}}일 전",
+    "daysBefore_other": "{{count}}일 전",
+    "minutesAfter_one": "{{count}}분 후",
+    "minutesAfter_other": "{{count}}분 후",
+    "hoursAfter_one": "{{count}}시간 후",
+    "hoursAfter_other": "{{count}}시간 후",
+    "daysAfter_one": "{{count}}일 후",
+    "daysAfter_other": "{{count}}일 후",
+    "allDay": "종일 일정",
+    "allDayMorning": "당일 아침 08:00",
+    "allDayNone": "알림 없음",
+    "quiet": "방해 금지 시간",
+    "quietFrom": "시작",
+    "quietTo": "끝",
+    "quietHelp": "이 시간에 걸린 알림은 전날 저녁에 옵니다.",
+    "tasks": "기본 작업",
+    "tasksHelp": "직접 적어 주세요. 예: 다른 사람과의 통화는 30분 전에 요약을 준비.",
+    "problemSource": "감시할 대상을 고르세요.",
+    "problemQuiet": "방해 금지 시간에는 시작과 끝이 필요합니다.",
+    "emptyTitle": "아직 감시할 것이 없습니다",
+    "emptyBody": "변경을 알리는 설치된 애드온이 없습니다. 캘린더 애드온을 설치하면 일정 알림을 받을 수 있습니다.",
+    "summary": "{{source}}, {{offset}}",
+    "watches": "감시 대상",
+    "state": "상태",
+    "on": "켜짐",
+    "paused": "일시 중지",
+    "permissions": "권한 편집",
+    "reminders": "다가오는 알림",
+    "remindersEmpty": "아직 알림이 없습니다. 무언가 추가되면 감시가 알림을 만듭니다.",
+    "dueLine": "{{when}}, {{offset}}",
+    "adjQuiet": "방해 금지 시간을 피해 전날 저녁",
+    "adjAllDay": "당일 아침",
+    "skipped": "건너뜀",
+    "snoozed": "미룸",
+    "started": "이미 시작됨",
+    "open": "열기",
+    "snooze": "미루기",
+    "skip": "건너뛰기",
+    "changeTime": "시간 변경…",
+    "newTime": "새 시간",
+    "saveTime": "저장",
+    "save": "감시 저장",
+    "cancel": "취소",
+    "undo": "되돌리기",
+    "doneSnooze": "{{when}}(으)로 미뤘습니다.",
+    "doneSkip": "건너뛰었습니다. 항목이 옮겨지면 다시 알립니다.",
+    "doneRetime": "{{when}}(으)로 옮겼습니다.",
+    "doneUndo": "되돌렸습니다.",
+    "loadFailed": "알림을 읽을 수 없습니다: {{message}}",
+    "sourcesFailed": "변경을 알리는 애드온을 읽을 수 없습니다: {{message}}",
+    "viewWatch": "감시 보기",
+    "saved": "감시를 저장했습니다.",
+    "nameRequired": "감시에는 이름이 필요합니다.",
+    "promptRequired": "감시가 할 일을 적어 주세요.",
+    "promptHint": "감시가 실행될 때마다 이 글로 시작합니다.",
+    "enabledHint": "꺼진 감시는 알림을 유지하며, 다시 켜질 때까지 기다립니다.",
+    "change": {
+      "title": {
+        "create": "{{title}} 알림 설정",
+        "update": "{{title}} 알림 변경",
+        "delete": "{{title}} 알림 취소"
+      },
+      "help": "승인하기 전까지는 아무것도 바뀌지 않습니다.",
+      "stale": "요청 후 알림이 바뀌었습니다. 다시 요청하세요.",
+      "watch": "감시",
+      "when": "시간",
+      "task": "할 일",
+      "none": "없음",
+      "receipt": {
+        "create": "알림 설정됨:",
+        "update": "알림 변경됨:",
+        "delete": "알림 취소됨:",
+        "dismissed": "변경 안 함:",
+        "undone": "되돌림:"
+      },
+      "blocked": {
+        "expired": "되돌릴 수 있는 시간이 지났습니다. 감시 페이지에서 알림을 바꾸세요.",
+        "edited": "그 뒤로 알림이 바뀌었습니다. 감시 페이지에서 바꾸세요.",
+        "removed": "그 뒤로 알림이나 감시가 삭제되었습니다."
+      },
+      "announce": {
+        "applied": "{{title}} 알림 변경을 승인했습니다.",
+        "dismissed": "{{title}} 알림을 그대로 두었습니다.",
+        "undone": "{{title}} 알림 변경을 되돌렸습니다."
+      }
+    }
+  },
+  "incognito": {
+    "label": "시크릿",
+    "stateOff": "시크릿: 꺼짐",
+    "stateOn": "시크릿: {{level}}",
+    "about": "비공개 채팅입니다. 목록에 표시되지 않으며 나가면 종료됩니다.",
+    "aboutLocked": "이 채팅은 시크릿 모드입니다. 끄면 채팅이 종료되며, 수준은 바꿀 수 없습니다.",
+    "levelLabel": "시크릿 수준",
+    "levels": {
+      "memory-off": "메모리 끔",
+      "zero-retention": "보관 안 함"
+    },
+    "describe": {
+      "memory-off": "이 채팅은 메모리를 읽거나 저장하지 않습니다. 목록에 표시되지 않으며 나가면 종료됩니다. 로그와 추적은 평소처럼 보관됩니다.",
+      "zero-retention": "서버는 이 채팅의 내용을 보관하지 않고 사용량만 기록합니다. 메모리를 읽거나 저장하지 않고 첨부 파일을 받지 않으며 나가면 종료됩니다."
+    },
+    "blocked": "시크릿 채팅에서는 사용할 수 없습니다",
+    "noProject": "시크릿 채팅은 어떤 프로젝트에도 속하지 않습니다.",
+    "discardTitle": "시크릿 채팅을 끝낼까요?",
+    "discardMessage": "채팅이 삭제되며 다시 열 수 없습니다.",
+    "discardConfirm": "채팅 끝내기"
+  },
+  "tool": {
+    "card": {
+      "ran_one": "명령 1개 실행",
+      "ran_other": "명령 {{count}}개 실행",
+      "ranOn_one": "{{name}}에서 명령 1개 실행",
+      "ranOn_other": "{{name}}에서 명령 {{count}}개 실행",
+      "changed_one": "변경 1건",
+      "changed_other": "변경 {{count}}건",
+      "changedOn_one": "{{name}}에서 변경 1건",
+      "changedOn_other": "{{name}}에서 변경 {{count}}건",
+      "files_one": "출력 파일 1개",
+      "files_other": "출력 파일 {{count}}개",
+      "failed_one": "1개 실패",
+      "failed_other": "{{count}}개 실패",
+      "waiting_one": "1건 적용 안 됨",
+      "waiting_other": "{{count}}건 적용 안 됨",
+      "canUndo_one": "1건 실행 취소 가능",
+      "canUndo_other": "{{count}}건 실행 취소 가능",
+      "applied_one": "{{count}}건 적용",
+      "applied_other": "{{count}}건 적용",
+      "noUndoRun_one": "명령이 이미 실행되어 실행 취소할 수 없습니다.",
+      "noUndoRun_other": "명령이 이미 실행되어 실행 취소할 수 없습니다.",
+      "noUndo_one": "이 변경은 실행 취소할 수 없습니다.",
+      "noUndo_other": "이 변경들은 실행 취소할 수 없습니다.",
+      "noUndoWhy_one": "이 변경은 실행 취소할 수 없습니다: {{reason}}.",
+      "noUndoWhy_other": "이 변경들은 실행 취소할 수 없습니다: {{reason}}.",
+      "someNoUndo_one": "이 변경 중 1건은 실행 취소할 수 없습니다.",
+      "someNoUndo_other": "이 변경 중 {{count}}건은 실행 취소할 수 없습니다.",
+      "noUndoTag": "실행 취소 불가",
+      "download": "여기에는 파일의 앞부분만 표시됩니다. 전체를 보려면 다운로드하세요.",
+      "exit": "종료 코드 {{code}}",
+      "notApplied": "적용 안 됨",
+      "previewStart": "파일의 앞부분입니다.",
+      "pageNoDownload": "웹 페이지는 다운로드할 수 없습니다.",
+      "pageSealed": "이 파일은 다운로드하거나 미리 볼 수 없습니다.",
+      "downloadButton": "다운로드",
+      "downloadFile": "{{name}} 다운로드",
+      "review": "검토하고 확인",
+      "reviewUnavailable": "애드온이 꺼져 있거나 여기에서 승인을 보여줄 수 없어 이 변경 내용을 채팅에서 열 수 없습니다.",
+      "held_one": "변경 1건이 확인을 기다립니다",
+      "held_other": "변경 {{count}}건이 확인을 기다립니다"
+    },
+    "running": "실행 중",
+    "failed": "실패",
+    "undo": "취소",
+    "undoing": "되돌리는 중.",
+    "undoDone": "되돌렸습니다.",
+    "undoAlready": "이미 되돌렸습니다.",
+    "undoStale": "되돌리지 않았습니다. 이 변경 이후 데이터가 변경되어 되돌리면 이후 작업이 덮어써집니다. {{detail}}",
+    "undoNotFound": "되돌리지 않았습니다. 이 변경 기록이 사라졌습니다.",
+    "undoExpired": "되돌리지 않았습니다. 이 변경은 너무 오래되어 되돌릴 수 없습니다.",
+    "undoCannot": "되돌리지 않았습니다. {{detail}}",
+    "undoDenied": "되돌리지 않았습니다. 이 데이터에 대한 권한으로 볼 수 없습니다.",
+    "undoUnknown": "되돌리기 적용됐는지 확인할 수 없습니다. 되돌리기를 눌러 확인하세요. 두 번 실행되지는 않습니다.",
+    "undoUnavailable": "되돌리지 않았습니다. 애드온에 연결할 수 없습니다.",
+    "refused": {
+      "anAddon": "애드온",
+      "not_permitted": "이 작업에 필요한 {{addon}} 권한이 없습니다. 변경된 내용은 없습니다. 관리자가 권한을 부여할 수 있습니다.",
+      "resource_unreachable": "{{addon}}에서 해당 자원을 찾거나 접근할 수 없습니다. 변경된 내용은 없습니다.",
+      "not_running": "{{addon}}이(가) 시작 중이거나 중지되어 전송하지 못했습니다. 잠시 후 다시 시도하세요.",
+      "invalid_request": "{{addon}}에서 요청을 거부했습니다:",
+      "said": "알림: {{message}}"
+    }
+  },
+  "confirmDelete": {
+    "workflow": "워크플로와 실행 기록, 시작 조건이 삭제됩니다.",
+    "title": "{{name}}을(를) 삭제할까요?",
+    "chat": "대화 및 메시지가 완전히 삭제됩니다.",
+    "agent": "이 에이전트를 사용하는 대화는 보존됩니다. 이를 사용하는 트리거는 작동이 중단됩니다.",
+    "trigger": "트리거가 중단되고 실행 기록이 삭제됩니다.",
+    "skill": "스킬이 완전히 삭제됩니다.",
+    "confirm": "삭제",
+    "pending": "삭제하는 중",
+    "mcp": "커넥터가 저장된 토큰, 헤더, 환경설정과 함께 삭제됩니다. 이를 참조하는 저장된 에이전트는 더 이상 사용할 수 없습니다.",
+    "task": "작업이 삭제됩니다. 작업은 보존 기간이 지나면 삭제됩니다.",
+    "connector": "커넥터가 중단되고 설정이 삭제됩니다."
+  },
+  "title": "대화",
+  "list": {
+    "new": "새 채팅",
+    "label": "사용자 대화",
+    "empty": "아직 채팅이 없습니다.",
+    "untitled": "새 채팅",
+    "delete": "채팅 삭제",
+    "deleteNamed": "대화 {{title}} 삭제",
+    "toggle": "대화",
+    "working": "작업 중",
+    "agentPicker": "에이전트",
+    "noAgent": "에이전트 없음",
+    "agents": "에이전트",
+    "triggers": "트리거",
+    "library": "라이브러리",
+    "automation": "자동화",
+    "files": "파일",
+    "inbox": "받은 편지함",
+    "automatic": "트리거로 시작됨",
+    "unread": "읽지 않음",
+    "connectors": "커넥터"
+  },
+  "empty": {
+    "title": "채팅 시작",
+    "body": "모델을 선택하고 무엇이든 물어보세요. 작업 중에 계속 입력할 수 있습니다."
+  },
+  "model": "모델",
+  "transcript": "대화",
+  "composer": {
+    "label": "메시지",
+    "placeholder": "메시지. Enter는 전송, Shift+Enter는 줄바꿈합니다.",
+    "send": "보내기",
+    "stop": "중지",
+    "sendNow": "지금 전송"
+  },
+  "pending": {
+    "header_one": "메시지 1개 대기 중",
+    "header_other": "메시지 {{count}}개 대기 중",
+    "label": "대기 중인 메시지",
+    "next_one": "대기 중 · 다음 단계에 전달됩니다",
+    "next_other": "{{count}}개 대기 중 · 다음 단계에 함께 전달됩니다",
+    "loading_one": "대기 중 · 모델이 실행되면 전달됩니다",
+    "loading_other": "{{count}}개 대기 중 · 모델이 실행되면 함께 전달됩니다",
+    "held": "편집 중인 메시지와 그 뒤의 메시지는 편집이 끝날 때까지 기다립니다",
+    "stopped_one": "보류 중: 턴을 중단했습니다",
+    "stopped_other": "{{count}}개 보류 중: 턴을 중단했습니다",
+    "failed_one": "보류 중: 마지막 턴이 실패했습니다",
+    "failed_other": "{{count}}개 보류 중: 마지막 턴이 실패했습니다",
+    "lapsed_one": "보류 중: {{minutes}}분 동안 이 에이전트의 빈 실행이 없었습니다",
+    "lapsed_other": "{{count}}개 보류 중: {{minutes}}분 동안 이 에이전트의 빈 실행이 없었습니다",
+    "idle_one": "보류 중",
+    "idle_other": "{{count}}개 보류 중",
+    "also_one": "새 메시지를 보내면 함께 전송됩니다.",
+    "also_other": "새 메시지를 보내면 함께 전송됩니다.",
+    "earlier_one": "이전 메시지 1개",
+    "earlier_other": "이전 메시지 {{count}}개",
+    "showAll": "모두 보기",
+    "showLess": "간단히 보기",
+    "edit": "편집",
+    "editLabel": "대기 중인 메시지 편집",
+    "remove": "제거",
+    "removeAll": "모두 제거",
+    "removeAllTitle": "대기 중인 메시지 {{count}}개를 제거할까요?",
+    "removeAllText": "모델이 아직 읽지 않았습니다. 되돌릴 수 없습니다.",
+    "save": "저장",
+    "discard": "버리기",
+    "keys": "Enter로 저장, Shift+Enter로 줄 추가.",
+    "filesStay": "파일은 메시지에 그대로 남습니다.",
+    "elsewhere": "다른 창에서 편집 중",
+    "elsewhereError": "다른 창에서 이 메시지를 편집하고 있습니다. 입력한 텍스트는 그대로 있으니 그 편집이 끝난 뒤 저장하세요.",
+    "saveFailed": "저장되지 않음: {{message}}",
+    "taken": {
+      "boxed": "편집하는 동안 모델이 이 메시지를 가져갔습니다. 편집한 내용은 아래에 있으며 바로 보낼 수 있습니다.",
+      "kept": "편집하는 동안 모델이 이 메시지를 가져갔습니다. 편집한 내용은 전송되지 않았습니다:",
+      "same": "변경하기 전에 모델이 이 메시지를 가져갔습니다."
+    },
+    "removed": {
+      "boxed": "편집하는 동안 이 메시지가 제거되었습니다. 편집한 내용은 아래에 있으며 바로 보낼 수 있습니다.",
+      "kept": "편집하는 동안 이 메시지가 제거되었습니다. 편집한 내용은 전송되지 않았습니다:",
+      "same": "이 메시지가 제거되었습니다."
+    },
+    "filesWent": "파일은 처음 버전과 함께 전달되었습니다.",
+    "addToBox": "메시지 입력란에 추가",
+    "jump_one": "1개 대기 중",
+    "jump_other": "{{count}}개 대기 중",
+    "jumpHold_one": "1개 보류 중",
+    "jumpHold_other": "{{count}}개 보류 중",
+    "placeholder": "더 쓰거나 대기 중인 메시지를 보내세요.",
+    "line": {
+      "next": "다음 순서 · {{since}}부터 대기",
+      "place": "{{place}}번째 순서 · {{since}}부터 대기",
+      "agent": "이 에이전트의 실행 {{limit}}개 중 {{going}}개가 활성 상태입니다",
+      "server": "이 서버의 에이전트 실행 {{limit}}개 중 {{going}}개가 활성 상태입니다",
+      "stop": "대기 중단",
+      "placeholder": "메시지가 순서를 기다리고 있습니다. 계속 쓸 수 있습니다."
+    }
+  },
+  "status": {
+    "working": "작업 중…",
+    "stopped": "중지됨",
+    "failed": "마지막 턴이 실패했습니다.",
+    "interrupted": "마지막 턴이 중단되었습니다.",
+    "done": "완료"
+  },
+  "app": {
+    "title": "{{tool}} 대화형 보기",
+    "loading": "보기 로드 중",
+    "unavailable": "보기를 불러올 수 없습니다({{reason}}). 아래는 텍스트 형식의 결과입니다.",
+    "notRead": "현재 결과를 읽을 수 없습니다. 턴이 끝나면 페이지를 다시 시도합니다.",
+    "suggests": "앱에서 이 메시지를 제안합니다",
+    "send": "보내기",
+    "dismiss": "닫기",
+    "wantsLink": "앱에서 {{host}}를 열려고 합니다",
+    "open": "열기"
+  },
+  "reasoning": "생각",
+  "notes": {
+    "compacted": "공간을 확보하기 위해 대화를 압축했습니다({{before}} → {{after}} 토큰).",
+    "subAgentDone": "하위 에이전트 완료: {{title}}"
+  },
+  "errors": {
+    "send": "메시지를 전송할 수 없습니다.",
+    "delete": "대화를 삭제할 수 없습니다.",
+    "dismiss": "닫기"
+  },
+  "memoryNotice": "대화는 메모리에만 보존됩니다. 서버 재시작 시 사라집니다.",
+  "attach": {
+    "button": "파일 첨부",
+    "busy": "파일은 턴을 시작하는 메시지와 함께 전송됩니다. 이 작업이 끝나거나 중단할 때까지 기다립니다.",
+    "list": "첨부 파일",
+    "remove": "{{name}} 제거",
+    "off": "이 서버에서는 파일 기능이 꺼져 있습니다.",
+    "queued": "지금 보낸 파일은 메시지와 함께 대기하여 모델이 다음 단계에서 처리합니다."
+  },
+  "skills": {
+    "summary": "스킬 ({{on}}/{{total}}개 켜짐)",
+    "none": "스킬이 아직 없습니다.",
+    "manage": "스킬 관리",
+    "off": "이 대화에서는 꺼짐"
+  },
+  "addons": {
+    "summary": "애드온 ({{on}}/{{total}}개 켜짐)",
+    "tools": "도구 {{count}}개"
+  },
+  "skillsPage": {
+    "title": "스킬",
+    "intro": "스킬은 모델이 특정 유형의 작업을 수행하는 방법을 알려줍니다. 대화에는 사용할 수 있는 스킬이 표시되며, 모델은 작업이 일치할 때 해당 스킬을 읽습니다. 두 스킬의 이름이 같으면 가장 가까운 스킬이 적용됩니다.",
+    "new": "새 스킬",
+    "edit": "스킬 편집",
+    "editButton": "편집",
+    "delete": "삭제",
+    "save": "저장",
+    "cancel": "취소",
+    "layer": "위치",
+    "name": "이름",
+    "description": "설명",
+    "body": "지침",
+    "groups": {
+      "personal": "개인",
+      "folder": "사용자 폴더",
+      "shared": "공유",
+      "builtin": "내장"
+    },
+    "shadowed": "{{layer}}에서 재정의",
+    "invalid": "건너뜀: {{reason}}",
+    "empty": "스킬이 아직 없습니다.",
+    "back": "대화 목록"
+  },
+  "agentsPage": {
+    "title": "에이전트",
+    "new": "새 에이전트",
+    "edit": "에이전트 편집",
+    "intro": "에이전트는 저장된 지침과 도구의 세트입니다. 에이전트가 있는 대화는 목록에 지정된 항목과 현재 사용 가능한 항목만 사용할 수 있습니다.",
+    "name": "이름",
+    "description": "설명",
+    "instructions": "지침",
+    "model": "모델",
+    "grants": "이 에이전트와 함께하는 대화에서 사용할 수 있는 항목입니다. 빈 목록은 아무것도 제공하지 않습니다.",
+    "addons": "애드온",
+    "addonsHint": "애드온 ID",
+    "mcp": "모델의 MCP 서버",
+    "mcpHint": "모델 MCP 설정의 서버 이름",
+    "collections": "컬렉션",
+    "collectionsHint": "컬렉션 이름",
+    "skills": "스킬",
+    "skillsHint": "스킬 이름",
+    "save": "저장",
+    "cancel": "취소",
+    "editButton": "편집",
+    "delete": "삭제",
+    "chat": "채팅",
+    "empty": "에이전트가 아직 없습니다.",
+    "noGrants": "도구 없음",
+    "fixModel": "단일 모델 사용(그 외에는 각 대화에서 모델 선택)",
+    "mcpConnectors": "MCP 커넥터",
+    "connectorOff": "꺼짐",
+    "connectorGone": "{{id}} (삭제됨)",
+    "noConnectors": "MCP 커넥터가 없습니다.",
+    "manageConnectors": "커넥터 관리"
+  },
+  "title_agent": "에이전트: {{name}}",
+  "conversionPage": {
+    "title": "이전 채팅에서 변환됨",
+    "intro": "이전 채팅, 에이전트, 작업 및 기술이 이 서버가 시작될 때 변환되었습니다. 트리거는 사용자가 켤 때까지 꺼져 있습니다. 커넥터는 변환되지 않습니다: 커넥터 페이지에서 봇을 다시 추가하십시오. 채팅은 기억이 아닌 입력된 내용만 유지합니다.",
+    "notRun": "이 서버에서 변환이 실행된 적이 없습니다.",
+    "nothing": "변환이 필요한 항목이 없습니다.",
+    "allUsers": "모든 사용자:",
+    "count": {
+      "converted": "{{count}}개 변환됨",
+      "skipped": "{{count}}개 건너뜀",
+      "failed": "{{count}}개 실패",
+      "dropped": "{{count}}개 삭제됨"
+    },
+    "kind": {
+      "agent": "에이전트",
+      "trigger": "트리거",
+      "skill": "스킬",
+      "chat": "채팅",
+      "connector": "커넥터"
+    },
+    "status": {
+      "converted": "변환됨",
+      "skipped": "건너뜀",
+      "failed": "실패",
+      "dropped": "삭제됨"
+    },
+    "openTriggers": "트리거",
+    "openConnectors": "커넥터"
   }
 }

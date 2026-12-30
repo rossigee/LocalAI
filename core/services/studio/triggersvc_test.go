@@ -40,6 +40,8 @@ func (c *tclock) Advance(d time.Duration) {
 
 // shared is what two frontends of one cluster share: every store.
 type shared struct {
+	// opts changes the options of the trigger host, when set.
+	opts  func(*studio.TriggerOptions)
 	chats store.Store
 	files *files.Service
 	// transfers is the table of file handles over the blob store of files: the
@@ -62,11 +64,19 @@ func newShared() *shared {
 	ag, _ := agents.NewJSON("")
 	ns, _ := notify.NewJSON("")
 	ts, _ := triggers.NewJSON("")
-	fs, blobs := newFilesWithBlobs()
-	return &shared{chats: st, files: fs, transfers: hostops.NewTransfers(blobs), agents: ag, notices: ns, trg: ts,
+	fs, blobs, spool := newFilesWithBlobs()
+	transfers := hostops.NewTransfers(blobs)
+	transfers.UseSpool(spool)
+	return &shared{chats: st, files: fs, transfers: transfers, agents: ag, notices: ns, trg: ts,
 		clock:  &tclock{t: time.Date(2026, 10, 27, 7, 0, 0, 0, time.UTC)},
 		addons: &fakeAddons{tools: map[string][]studio.AddonTool{alice: {addonTool("office", "read-doc"), {Name: "addon__sandbox__bash", AddonID: "sandbox", Action: true, Description: "bash"}}}},
 	}
+}
+
+// withWatches lets the specs of other suites give the trigger host of a
+// shared rig sources and an add-on check.
+func (sh *shared) withWatches(gate *sourceGate) {
+	sh.opts = func(o *studio.TriggerOptions) { o.Sources, o.Access = twoSources, gate.check }
 }
 
 type trigRig struct {
@@ -94,6 +104,9 @@ func (sh *shared) rig(script func(workspace.Actor, string) []studiotest.ToolStep
 		}
 	})
 	o.Store, o.Clock = sh.trg, sh.clock.Now
+	if sh.opts != nil {
+		sh.opts(&o)
+	}
 	if o.Tick == 0 {
 		o.Tick = time.Hour // tests call Pass
 	}
@@ -169,6 +182,14 @@ func (r *trigRig) notes() []notify.Notification {
 	return ns
 }
 
+// ownerTold is notes after the run told its owner. The run is recorded as
+// ended before the notice is added, so the end of a run (waitEnded) does not
+// mean that the Inbox has it yet.
+func (r *trigRig) ownerTold() []notify.Notification {
+	until("the Inbox notice", func() bool { return len(r.notes()) > 0 })
+	return r.notes()
+}
+
 var saySummary = func(workspace.Actor, string) []studiotest.ToolStep {
 	return []studiotest.ToolStep{{Say: "All caught up."}}
 }
@@ -192,7 +213,7 @@ var _ = Describe("triggersvc", func() {
 		sent := r.h.Sent(rec.ID)
 		Expect(sent).To(HaveLen(1), "first message = %q", sent)
 		Expect(sent[0]).To(ContainSubstring("Review the open items."), "first message = %q", sent)
-		ns := r.notes()
+		ns := r.ownerTold()
 		Expect(ns).To(HaveLen(1), "notifications = %+v", ns)
 		Expect(ns[0].Kind).To(Equal(notify.KindRunEnded), "notifications = %+v", ns)
 		Expect(ns[0].Link).To(Equal(notify.ChatLink(rec.ID)), "notifications = %+v", ns)
@@ -361,7 +382,7 @@ var _ = Describe("triggersvc", func() {
 		run := r.waitEnded(tr.ID)
 		Expect(run.Status).To(Equal(triggers.StatusFailed), "run = %+v", run)
 		Expect(run.Reason).To(Equal(session.ReasonQuota), "run = %+v", run)
-		ns := r.notes()
+		ns := r.ownerTold()
 		Expect(ns).To(HaveLen(1), "notifications = %+v", ns)
 		Expect(ns[0].Kind).To(Equal(notify.KindRunFailed), "notifications = %+v", ns)
 		Expect(ns[0].Body).To(Equal(session.ReasonQuota), "notifications = %+v", ns)
@@ -374,6 +395,7 @@ var _ = Describe("triggersvc", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(r.svc.SetSkillsOff(ctx, alice, src.ID, []string{"noisy"})).To(Succeed())
 		Expect(r.svc.SetAddonsOff(ctx, alice, src.ID, []string{"office"})).To(Succeed())
+		Expect(r.svc.SetPluginsOff(ctx, alice, src.ID, []string{"inst-1"})).To(Succeed())
 		tr := r.schedule(studio.TriggerInput{Model: "none", SourceChatID: src.ID})
 		Expect(tr.Model).To(Equal("none"), "an explicit model wins over the source chat's")
 		tr, err = r.host.UpdateTrigger(ctx, alice, tr.ID, studio.TriggerInput{Name: "Nightly review", Prompt: "Go.", Kind: triggers.KindSchedule,
@@ -386,6 +408,7 @@ var _ = Describe("triggersvc", func() {
 		Expect(rec.Model).To(Equal("src-model"), "chat = %+v", rec)
 		Expect(rec.SkillsOff).To(Equal([]string{"noisy"}), "chat = %+v", rec)
 		Expect(rec.AddonsOff).To(Equal([]string{"office"}), "chat = %+v", rec)
+		Expect(rec.PluginsOff).To(Equal([]string{"inst-1"}), "a plugin switched off in the source chat stays off in its runs")
 		for _, n := range r.h.ToolNames(rec.ID) {
 			Expect(n).NotTo(HavePrefix("addon__"), "an unattended run with no agent got the add-on tool %s", n)
 		}

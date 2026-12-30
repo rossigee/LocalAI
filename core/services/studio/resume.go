@@ -23,7 +23,9 @@ import (
 // resumeEligible says whether the server may resume the interrupted turn of
 // this chat by itself.
 func (s *Service) resumeEligible(rec session.ChatRecord) bool {
-	return s.d.AutoResume && rec.Kind != session.KindSubAgent && rec.Origin != session.OriginConnector
+	// An add-on's agent run is not resumed: nothing would bound the resumed
+	// turn by the run limit, and its add-on reads the end of the run.
+	return s.d.AutoResume && rec.Kind != session.KindSubAgent && rec.Origin != session.OriginConnector && rec.Origin != session.OriginAddon
 }
 
 // keepResume is called when a turn has just been interrupted. It reports
@@ -119,12 +121,20 @@ func (s *Service) ResumeInterrupted(ctx context.Context, p, conv string) (SendRe
 			return SendResult{}, nil
 		}
 	}
+	// A paused agent too: nothing is claimed, so no attempt is spent.
+	if err := s.refusePausedChat(ctx, p, conv); errors.Is(err, ErrAgentPaused) {
+		return SendResult{}, nil
+	}
 	runID := newID()
 	switch err := s.d.Store.ClaimResume(ctx, p, conv, runID); {
 	case errors.Is(err, store.ErrTurnRunning), errors.Is(err, store.ErrNotResumable):
 		return SendResult{}, nil
 	case err != nil:
 		return SendResult{}, err
+	}
+	// Set once the turn is claimed: a resume that is not due gives nothing.
+	if g, ok := turnGrantFrom(ctx); ok {
+		s.access.set(conv, g)
 	}
 	if err := s.startClaimed(ctx, p, conv, runID, session.Message{Resume: true}); err != nil {
 		return SendResult{}, err

@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/mudler/LocalAI/core/config"
+	"github.com/mudler/LocalAI/pkg/functions"
 	pb "github.com/mudler/LocalAI/pkg/grpc/proto"
 	"github.com/mudler/LocalAI/pkg/model"
 	"github.com/mudler/LocalAI/pkg/reasoning"
@@ -13,7 +17,66 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"gopkg.in/yaml.v3"
 )
+
+var _ = Describe("grpcModelOpts embedded MTP origin", func() {
+	const marker = "localai_auto_mtp:true"
+	const mtp = "spec_type:draft-mtp"
+
+	load := func(c config.ModelConfig) []string {
+		threads := 1
+		c.Threads = &threads
+		return grpcModelOpts(c, "").Options
+	}
+
+	It("forwards the runtime default once without storing it in the model", func() {
+		cfg := config.ModelConfig{Backend: "llama-cpp", Options: []string{"gpu"}}
+		config.ApplyMTPDefaults(&cfg, 1)
+		config.ApplyMTPDefaults(&cfg, 1)
+		cfg.Options = append(cfg.Options, "parallel:4")
+		Expect(load(cfg)).To(Equal([]string{"gpu", mtp, "parallel:4", marker}))
+		Expect(cfg.Options).To(Equal([]string{"gpu", mtp, "parallel:4"}))
+
+		data, err := yaml.Marshal(cfg)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(data)).NotTo(ContainSubstring("localai_auto_mtp"))
+		var restored config.ModelConfig
+		Expect(yaml.Unmarshal(data, &restored)).To(Succeed())
+		config.ApplyMTPDefaults(&restored, 1)
+		Expect(load(restored)).NotTo(ContainElement(marker))
+	})
+
+	It("strips supplied markers including aliases recognized by the C++ tokenizer", func() {
+		cfg := config.ModelConfig{Options: []string{mtp, marker, ":localai_auto_mtp", "localai_auto_mtp\x00:true"}}
+		config.ApplyMTPDefaults(&cfg, 1)
+		Expect(load(cfg)).To(Equal([]string{mtp}))
+		Expect(cfg.Options).To(HaveLen(4))
+	})
+
+	It("preserves explicit controls, later overrides, sidecars and other backends", func() {
+		for _, option := range []string{
+			mtp, "speculative_type:draft-mtp", "spec_type:none", "spec_mode:auto",
+			"spec_mode:fixed", "spec_n_max:3", "spec_p_min:0.5", "--spec-type:draft-mtp", "--no-spec-auto",
+		} {
+			cfg := config.ModelConfig{Options: []string{option}}
+			config.ApplyMTPDefaults(&cfg, 1)
+			Expect(load(cfg)).NotTo(ContainElement(marker), option)
+		}
+		cfg := config.ModelConfig{}
+		config.ApplyMTPDefaults(&cfg, 1)
+		cfg.DraftModel = "draft.gguf"
+		Expect(load(cfg)).NotTo(ContainElement(marker))
+		cfg.DraftModel = ""
+		cfg.Backend = "vllm-cpp"
+		Expect(load(cfg)).NotTo(ContainElement(marker))
+		cfg.Backend = "llama-cpp"
+		cfg.Options = append(cfg.Options, mtp)
+		Expect(load(cfg)).NotTo(ContainElement(marker))
+		cfg.Options = nil
+		Expect(load(cfg)).To(BeEmpty())
+	})
+})
 
 var _ = Describe("grpcModelOpts EngineArgs", func() {
 	It("serialises engine_args as JSON preserving nested values", func() {
@@ -218,6 +281,30 @@ var _ = Describe("grpcModelOpts NBatch", func() {
 		Expect(opts.NBatch).To(BeEquivalentTo(1024))
 	})
 
+	It("carries parameters.batch from YAML to NBatch as an explicit value", func() {
+		var cfg config.ModelConfig
+		Expect(yaml.Unmarshal([]byte("name: m\nbackend: llama-cpp\nparameters:\n  batch: 2048\n"), &cfg)).To(Succeed())
+		cfg.Threads = &threads
+		cfg.ContextSize = &ctx
+		opts := grpcModelOpts(cfg, "/tmp/models")
+		Expect(opts.NBatch).To(BeEquivalentTo(2048))
+		Expect(opts.BatchManaged).To(BeFalse())
+	})
+
+	It("flags the stock batch as managed", func() {
+		cfg := config.ModelConfig{Threads: &threads, LLMConfig: config.LLMConfig{ContextSize: &ctx}}
+		opts := grpcModelOpts(cfg, "/tmp/models")
+		Expect(opts.BatchManaged).To(BeTrue())
+	})
+
+	It("flags a hardware-chosen batch as managed", func() {
+		cfg := config.ModelConfig{Threads: &threads, LLMConfig: config.LLMConfig{ContextSize: &ctx}}
+		config.ApplyHardwareDefaults(&cfg, config.GPU{ComputeCapability: "12.1", VRAM: 119 * gib, UnifiedMemory: true})
+		opts := grpcModelOpts(cfg, "/tmp/models")
+		Expect(opts.NBatch).To(BeEquivalentTo(config.BlackwellPhysicalBatch))
+		Expect(opts.BatchManaged).To(BeTrue())
+	})
+
 	It("sizes the batch to the context window for embedding models", func() {
 		// Embedding/rerank pool over the whole sequence in one physical batch
 		// (n_ubatch); without this the input is capped at the 512 default and
@@ -359,6 +446,76 @@ var _ = Describe("gRPCPredictOpts chat_template_kwargs metadata", func() {
 		Expect(blob).To(HaveKeyWithValue("enable_thinking", true))
 	})
 
+	DescribeTable("a model default of none against the request's enable_thinking",
+		func(requestEffort string, metadata map[string]string, forwarded string) {
+			cfg := baseCfg()
+			cfg.ReasoningEffort = "none" // the model's default
+			cfg.ApplyReasoningEffort(requestEffort)
+			cfg.RequestMetadata = metadata
+			opts := gRPCPredictOpts(cfg, "/tmp/models")
+			var blob map[string]any
+			Expect(json.Unmarshal([]byte(opts.Metadata["chat_template_kwargs"]), &blob)).To(Succeed())
+			if forwarded == "" {
+				Expect(opts.Metadata).ToNot(HaveKey("reasoning_effort"))
+				Expect(blob).ToNot(HaveKey("reasoning_effort"))
+				Expect(blob).To(HaveKeyWithValue("enable_thinking", true))
+				return
+			}
+			Expect(opts.Metadata).To(HaveKeyWithValue("reasoning_effort", forwarded))
+			Expect(blob).To(HaveKeyWithValue("reasoning_effort", forwarded))
+		},
+		Entry("the request asks to think", "", map[string]string{"enable_thinking": "true"}, ""),
+		Entry("no request override", "", nil, "none"),
+		Entry("the request turns thinking off", "", map[string]string{"enable_thinking": "false"}, "none"),
+		Entry("the request sends the effort too", "none", map[string]string{"enable_thinking": "true"}, "none"),
+		Entry("the request sends the effort as metadata", "", map[string]string{"enable_thinking": "true", "reasoning_effort": "none"}, "none"),
+	)
+
+	// reasoning_effort_map translates what reaches the chat template, while the
+	// enable_thinking toggle still follows the requested level.
+	DescribeTable("reasoning_effort_map",
+		func(effortMap map[string]string, requestEffort string, metadata map[string]string, wantEffort string, wantThinking bool) {
+			cfg := baseCfg()
+			cfg.ReasoningEffort = "low" // the model's default
+			cfg.ReasoningEffortMap = effortMap
+			cfg.ApplyReasoningEffort(requestEffort)
+			cfg.RequestMetadata = metadata
+			opts := gRPCPredictOpts(cfg, "/tmp/models")
+			var blob map[string]any
+			Expect(json.Unmarshal([]byte(opts.Metadata["chat_template_kwargs"]), &blob)).To(Succeed())
+			Expect(opts.Metadata).To(HaveKeyWithValue("reasoning_effort", wantEffort))
+			Expect(blob).To(HaveKeyWithValue("reasoning_effort", wantEffort))
+			Expect(blob).To(HaveKeyWithValue("enable_thinking", wantThinking))
+			Expect(opts.Metadata).To(HaveKeyWithValue("enable_thinking", fmt.Sprintf("%t", wantThinking)))
+		},
+		Entry("none maps to off and turns thinking off",
+			map[string]string{"none": "off", "medium": "high"}, "none", nil, "off", false),
+		Entry("medium maps to high and keeps thinking on",
+			map[string]string{"none": "off", "medium": "high"}, "medium", nil, "high", true),
+		Entry("keys match case-insensitively",
+			map[string]string{"None": "off"}, "NONE", nil, "off", false),
+		Entry("an unmapped level passes through",
+			map[string]string{"none": "off"}, "xhigh", nil, "xhigh", true),
+		Entry("the model default is mapped too",
+			map[string]string{"low": "medium"}, "", nil, "medium", true),
+		Entry("a client-sent metadata effort is mapped",
+			map[string]string{"medium": "high"}, "", map[string]string{"reasoning_effort": "medium"}, "high", true),
+		Entry("without a map the level is forwarded unchanged",
+			nil, "medium", nil, "medium", true),
+		Entry("off without a map disables thinking",
+			nil, "off", nil, "off", false),
+	)
+
+	It("drops a none effort from the config kwargs when the request asks to think", func() {
+		cfg := baseCfg()
+		cfg.ChatTemplateKwargs = map[string]any{"reasoning_effort": "none"}
+		cfg.RequestMetadata = map[string]string{"enable_thinking": "true"}
+		opts := gRPCPredictOpts(cfg, "/tmp/models")
+		var blob map[string]any
+		Expect(json.Unmarshal([]byte(opts.Metadata["chat_template_kwargs"]), &blob)).To(Succeed())
+		Expect(blob).ToNot(HaveKey("reasoning_effort"))
+	})
+
 	It("does not let a client clobber the blob via a chat_template_kwargs metadata key", func() {
 		cfg := baseCfg()
 		cfg.ChatTemplateKwargs = map[string]any{"preserve_thinking": true}
@@ -369,9 +526,45 @@ var _ = Describe("gRPCPredictOpts chat_template_kwargs metadata", func() {
 		Expect(blob).To(HaveKeyWithValue("preserve_thinking", true))
 	})
 
+	It("sends the llguidance form of a schema grammar, and never one from the client", func() {
+		cfg := baseCfg()
+		g, err := cfg.SchemaGrammar(functions.JSONFunctionStructure{AnyOf: []functions.Item{{
+			Type: "object", Properties: map[string]any{"a": map[string]any{"type": "string"}},
+		}}})
+		Expect(err).ToNot(HaveOccurred())
+		cfg.Grammar = g
+		cfg.RequestMetadata = map[string]string{"llguidance_grammar": "%llguidance {}\nstart: \"x\""}
+		opts := gRPCPredictOpts(cfg, "/tmp/models")
+		Expect(opts.Grammar).To(Equal(g))
+		Expect(opts.Metadata["llguidance_grammar"]).To(HavePrefix("%llguidance {}\nstart: %json "))
+		// It is not a chat template variable.
+		Expect(opts.Metadata).ToNot(HaveKey("chat_template_kwargs"))
+
+		cfg.Grammar = `root ::= "yes"`
+		opts = gRPCPredictOpts(cfg, "/tmp/models")
+		Expect(opts.Metadata).ToNot(HaveKey("llguidance_grammar"))
+	})
+
 	It("omits the blob when there is nothing to forward", func() {
 		opts := gRPCPredictOpts(baseCfg(), "/tmp/models")
 		Expect(opts.Metadata).ToNot(HaveKey("chat_template_kwargs"))
+	})
+
+	It("forwards response_format metadata only when ResponseFormatGrammar is set, ignoring client spoofing", func() {
+		cfg := baseCfg()
+		cfg.ResponseFormatMap = map[string]any{"type": "json_object"}
+		cfg.ResponseFormatGrammar = true
+		cfg.RequestMetadata = map[string]string{"response_format": "{\"type\":\"text\"}"}
+
+		opts := gRPCPredictOpts(cfg, "/tmp/models")
+		Expect(opts.Metadata).To(HaveKey("response_format"))
+		var rf map[string]any
+		Expect(json.Unmarshal([]byte(opts.Metadata["response_format"]), &rf)).To(Succeed())
+		Expect(rf).To(HaveKeyWithValue("type", "json_object"))
+
+		cfg.ResponseFormatGrammar = false
+		optsNoRF := gRPCPredictOpts(cfg, "/tmp/models")
+		Expect(optsNoRF.Metadata).ToNot(HaveKey("response_format"))
 	})
 })
 
@@ -599,5 +792,100 @@ var _ = Describe("proxy remote key", func() {
 			Expect(fin(context.Background(), "unknown", other)).To(Succeed())
 			Expect(fin(context.Background(), "unknown", nil)).To(Succeed())
 		})
+	})
+})
+
+// An unset mmap must reach llama-cpp as "managed" so llama.cpp can choose the
+// load mode, while MMap keeps the historic true for backends that ignore the
+// new field. An explicit value, or the SYCL override, is never managed.
+var _ = Describe("grpcModelOpts mmap", func() {
+	threads := 1
+	ctx := 4096
+	base := func(backend string, mmap *bool) config.ModelConfig {
+		cfg := config.ModelConfig{Threads: &threads, Backend: backend, LLMConfig: config.LLMConfig{ContextSize: &ctx}}
+		cfg.MMap = mmap
+		return cfg
+	}
+	yes, no := true, false
+
+	It("sends an unset mmap as true and managed", func() {
+		opts := grpcModelOpts(base("llama-cpp", nil), "/tmp/models")
+		Expect(opts.MMap).To(BeTrue())
+		Expect(opts.MMapManaged).To(BeTrue())
+	})
+
+	It("keeps an explicit mmap: true", func() {
+		opts := grpcModelOpts(base("llama-cpp", &yes), "/tmp/models")
+		Expect(opts.MMap).To(BeTrue())
+		Expect(opts.MMapManaged).To(BeFalse())
+	})
+
+	It("keeps an explicit mmap: false", func() {
+		opts := grpcModelOpts(base("llama-cpp", &no), "/tmp/models")
+		Expect(opts.MMap).To(BeFalse())
+		Expect(opts.MMapManaged).To(BeFalse())
+	})
+
+	It("forces mmap off for SYCL backends, even when unset", func() {
+		opts := grpcModelOpts(base("intel-sycl-f16-llama-cpp", nil), "/tmp/models")
+		Expect(opts.MMap).To(BeFalse())
+		Expect(opts.MMapManaged).To(BeFalse())
+	})
+
+	It("does not panic on an unset mmap in the predict options", func() {
+		cfg := config.ModelConfig{}
+		cfg.SetDefaults()
+		Expect(cfg.MMap).To(BeNil())
+		Expect(gRPCPredictOpts(cfg, "/tmp/models").MMap).To(BeTrue())
+	})
+})
+
+var _ = Describe("grpcModelOpts gpu_layers", func() {
+	opts := func(layers *int) *pb.ModelOptions {
+		threads := 1
+		cfg := config.ModelConfig{Threads: &threads}
+		cfg.NGPULayers = layers
+		return grpcModelOpts(cfg, "/tmp/models")
+	}
+
+	It("sends the unset value when the model config has no gpu_layers", func() {
+		Expect(opts(nil).NGPULayers).To(Equal(int32(config.DefaultNGPULayers)))
+	})
+
+	It("keeps an explicit gpu_layers, a preset's 999 included", func() {
+		for _, n := range []int{0, 20, 999, config.DefaultNGPULayers - 1} {
+			Expect(opts(&n).NGPULayers).To(Equal(int32(n)), "gpu_layers %d", n)
+		}
+	})
+
+	// The llama.cpp backend maps the unset value to its auto value (-1) so
+	// that its memory fit can place layers and experts. The two constants
+	// live in different languages; this keeps them equal.
+	It("matches the unset value the llama.cpp backend maps to auto", func() {
+		src, err := os.ReadFile(filepath.Join("..", "..", "backend", "cpp", "llama-cpp", "fit_report.h"))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(string(src)).To(ContainSubstring(fmt.Sprintf("kUnsetGPULayers = %d;", config.DefaultNGPULayers)))
+	})
+})
+
+var _ = Describe("gRPCPredictOpts repeat_last_n", func() {
+	It("sends repeat_last_n=64 with penalties when repeat_last_n is omitted", func() {
+		cfg := config.ModelConfig{}
+		cfg.FrequencyPenalty = 2
+		cfg.PresencePenalty = -2
+		cfg.SetDefaults()
+		opts := gRPCPredictOpts(cfg, "/tmp/models")
+		Expect(opts.Repeat).To(Equal(int32(64)))
+		Expect(opts.FrequencyPenalty).To(Equal(float32(2)))
+		Expect(opts.PresencePenalty).To(Equal(float32(-2)))
+	})
+
+	It("preserves explicit positive and negative repeat_last_n values", func() {
+		for _, n := range []int{256, -1} {
+			cfg := config.ModelConfig{}
+			cfg.RepeatLastN = n
+			cfg.SetDefaults()
+			Expect(gRPCPredictOpts(cfg, "/tmp/models").Repeat).To(Equal(int32(n)))
+		}
 	})
 })

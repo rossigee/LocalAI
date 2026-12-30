@@ -13,7 +13,11 @@ import (
 	"time"
 
 	"github.com/mudler/LocalAI/core/config"
+	"github.com/mudler/LocalAI/core/priority"
+	"github.com/mudler/LocalAI/core/privacy"
+	"github.com/mudler/LocalAI/core/promptcache"
 	"github.com/mudler/LocalAI/core/trace"
+	"github.com/mudler/LocalAI/pkg/distributedhdr"
 	"github.com/mudler/LocalAI/pkg/downloader"
 	pb "github.com/mudler/LocalAI/pkg/grpc/proto"
 	"github.com/mudler/LocalAI/pkg/model"
@@ -225,6 +229,18 @@ func ModelOptions(c config.ModelConfig, so *config.ApplicationConfig, opts ...mo
 	c.Threads = &threads
 
 	grpcOpts := grpcModelOpts(c, so.SystemState.Model.ModelsPath)
+	// A thread count that nobody set is this host's default. In distributed
+	// mode the node that runs the model replaces it with its own.
+	grpcOpts.ThreadsManaged = c.ThreadsAreDefault() && so.ThreadsAutoDetected
+	// The disk prompt cache settings are global and change at runtime: they
+	// reach the backend at load, and an option of the model wins.
+	pcCfg := so.PromptCache
+	if pcCfg.UserQuotaMiB == 0 && so.PromptCacheAutoQuota != nil {
+		if q := so.PromptCacheAutoQuota(); q > 0 {
+			pcCfg.UserQuotaMiB = int(max(q>>20, 1))
+		}
+	}
+	grpcOpts.Options = config.WithPromptCacheDiskOptions(grpcOpts.Options, c.Backend, pcCfg)
 	defOpts = append(defOpts, model.WithLoadGRPCLoadModelOpts(grpcOpts))
 	if c.IsRemoteProxy() && c.Proxy.Remote != "" {
 		// The model loader runs this finalizer only for a load in this
@@ -250,12 +266,15 @@ func ModelOptions(c config.ModelConfig, so *config.ApplicationConfig, opts ...mo
 	}
 
 	for k, v := range so.ExternalGRPCBackends {
-		defOpts = append(defOpts, model.WithExternalBackend(k, v))
+		defOpts = append(defOpts, model.WithExternalBackend(model.ResolveBrandName(k), v))
 	}
 
-	if sizeBytes := estimateModelSizeBytes(c, so.SystemState.Model.ModelsPath); sizeBytes > 0 {
-		defOpts = append(defOpts, model.WithModelSizeBytes(sizeBytes))
-	}
+	// The estimate reads the model files and is needed only for a load, so
+	// it runs only then. ModelOptions runs for every request.
+	modelsPath := so.SystemState.Model.ModelsPath
+	defOpts = append(defOpts, model.WithModelSizeEstimate(func() int64 {
+		return estimateModelSizeBytes(c, modelsPath)
+	}))
 
 	if c.Environment != nil && len(c.Environment) > 0 {
 		defOpts = append(defOpts, model.WithEnvVars(c.Environment))
@@ -308,7 +327,27 @@ func EffectiveContextSize(c config.ModelConfig) int {
 //
 // Clients read this through /v1/models/capabilities to budget a request, so it
 // must be the per-request limit, not the size of the whole KV cache.
+//
+// Zero means unknown (a proxied model without context_size): callers must not
+// limit or refuse a request on it.
 func EffectiveRequestContextSize(c config.ModelConfig) int {
+	// A chain answers from any target, so a request must fit the smallest.
+	if targets := c.ChainTargets(); len(targets) > 0 {
+		smallest := 0
+		for _, t := range targets {
+			if t.ContextSize == nil {
+				t.ContextSize = c.ContextSize
+			}
+			// A target of unknown window cannot bound the chain.
+			if n := EffectiveRequestContextSize(t); n > 0 && (smallest == 0 || n < smallest) {
+				smallest = n
+			}
+		}
+		return smallest
+	}
+	if c.ContextWindowUnknown() {
+		return 0
+	}
 	ctx := EffectiveContextSize(c)
 	parallel, unified := 1, true
 	for _, o := range c.Options {
@@ -410,6 +449,18 @@ func withCompanionArtifactOptions(options []string, artifacts []modelartifacts.S
 }
 
 func grpcModelOpts(c config.ModelConfig, modelPath string) *pb.ModelOptions {
+	// Only the GGUF loader can mark an embedded head as automatic. Strip any
+	// supplied marker on the cloned slice, including C-style token aliases.
+	options := withCompanionArtifactOptions(c.Options, c.Artifacts)
+	options = slices.DeleteFunc(options, func(option string) bool {
+		key, _, _ := strings.Cut(strings.TrimLeft(option, ":"), ":")
+		key, _, _ = strings.Cut(key, "\x00")
+		return key == "localai_auto_mtp"
+	})
+	if c.AutomaticMTP() {
+		options = append(options, "localai_auto_mtp:true")
+	}
+
 	ctxSize := EffectiveContextSize(c)
 	b := EffectiveBatchSize(c)
 
@@ -439,17 +490,17 @@ func grpcModelOpts(c config.ModelConfig, modelPath string) *pb.ModelOptions {
 		reranking = *c.Reranking
 	}
 
-	mmap := false
-	if c.MMap != nil {
-		mmap = *c.MMap
-	}
+	// An unset mmap goes out as true, the historic default, so backends that
+	// do not read MMapManaged load as before; llama-cpp reads MMapManaged and
+	// lets llama.cpp choose the load mode instead.
+	mmap, mmapManaged := mmapOption(c)
 
 	// Intel SYCL backend has issues with mmap enabled
 	// See: https://github.com/mudler/LocalAI/issues/9012
 	// Automatically disable mmap for Intel SYCL backends
 	if c.Backend != "" {
 		if strings.Contains(strings.ToLower(c.Backend), "intel") || strings.Contains(strings.ToLower(c.Backend), "sycl") {
-			mmap = false
+			mmap, mmapManaged = false, false
 			xlog.Info("Auto-disabling mmap for Intel SYCL backend", "backend", c.Backend)
 		}
 	}
@@ -499,7 +550,7 @@ func grpcModelOpts(c config.ModelConfig, modelPath string) *pb.ModelOptions {
 		IMG2IMG:              c.Diffusers.IMG2IMG,
 		CLIPModel:            c.Diffusers.ClipModel,
 		CLIPSubfolder:        c.Diffusers.ClipSubFolder,
-		Options:              withCompanionArtifactOptions(c.Options, c.Artifacts),
+		Options:              options,
 		Overrides:            c.Overrides,
 		EngineArgs:           engineArgsJSON,
 		EnableScore:          c.HasUsecases(config.FLAG_SCORE),
@@ -507,8 +558,10 @@ func grpcModelOpts(c config.ModelConfig, modelPath string) *pb.ModelOptions {
 		ControlNet:           c.Diffusers.ControlNet,
 		OriginalConfigFile:   c.Diffusers.OriginalConfigFile,
 		ContextSize:          int32(ctxSize),
+		AutoContextTarget:    int32(c.AutoContextTargetUsed()),
 		Seed:                 getSeed(c),
 		NBatch:               int32(b),
+		BatchManaged:         c.BatchIsManaged(),
 		NoMulMatQ:            c.NoMulMatQ,
 		DraftModel:           c.DraftModel,
 		AudioPath:            c.AudioPath,
@@ -547,6 +600,7 @@ func grpcModelOpts(c config.ModelConfig, modelPath string) *pb.ModelOptions {
 		LowVRAM:             lowVRAM,
 		NGPULayers:          int32(nGPULayers),
 		MMap:                mmap,
+		MMapManaged:         mmapManaged,
 		MainGPU:             c.MainGPU,
 		Threads:             int32(*c.Threads),
 		TensorSplit:         c.TensorSplit,
@@ -650,6 +704,63 @@ func LoadOptionsFinalizer(configs ModelConfigGetter) func(ctx context.Context, m
 	}
 }
 
+// withRequestPrivacy drops every cache that would outlive a request that may
+// not keep content: the prompt cache file of the model goes, and the backend
+// is told with NoPromptCache (see backend.proto).
+func withRequestPrivacy(ctx context.Context, opts *pb.PredictOptions) {
+	if privacy.Allows(ctx, privacy.StoreContent) {
+		return
+	}
+	opts.NoPromptCache = true
+	opts.PromptCachePath = ""
+	opts.PromptCacheAll = false
+	opts.PromptCacheRO = false
+}
+
+// withRequestPriority sets the priority class of the request (see
+// core/priority). The class comes from the context only: request Metadata is
+// merged into the options later and is the caller's to write, so it must never
+// decide the class.
+func withRequestPriority(ctx context.Context, opts *pb.PredictOptions) {
+	opts.Priority = int32(priority.Of(ctx))
+}
+
+// withPromptCacheSalt sets the salt of the disk prompt cache namespace of the
+// request (see core/promptcache). The namespace comes from the context only,
+// which the request middleware fills from the authenticated principal:
+// request Metadata is merged later and is the caller's to write, so it must
+// never decide whose cache a request reads. A request that may not keep
+// content still carries the salt: the backend keeps it in RAM only.
+func withPromptCacheSalt(ctx context.Context, opts *pb.PredictOptions, c config.ModelConfig, o *config.ApplicationConfig) {
+	opts.PromptCacheSalt = promptCacheSalt(ctx, c, o)
+}
+
+func promptCacheSalt(ctx context.Context, c config.ModelConfig, o *config.ApplicationConfig) string {
+	ns := promptcache.NamespaceFrom(ctx)
+	if o != nil && config.PromptCacheShared(c.Options, o.PromptCache) {
+		ns = promptcache.Shared
+	}
+	return promptcache.Salt(ns)
+}
+
+// withPromptCacheHint names the disk prompt cache entries of the request for
+// the distributed router, which asks the picked node to fetch them from the
+// cluster copy. There is no hint when the copy is off, for a model that is kept
+// out of it or has its disk tier off, and for a request that may not keep content. The prompt length is a
+// rough estimate, four bytes to a token: it only weighs a wait.
+func withPromptCacheHint(ctx context.Context, c config.ModelConfig, o *config.ApplicationConfig, prompt string) context.Context {
+	if o == nil || !o.PromptCache.Cluster || o.PromptCache.DiskDisabled ||
+		!config.UsesLlamaCppServingOptions(c.Backend) || !config.PromptCacheModelCluster(c.Options) ||
+		!config.PromptCacheModelDisk(c.Options) ||
+		!privacy.Allows(ctx, privacy.StoreContent) {
+		return ctx
+	}
+	return distributedhdr.WithPromptCacheHint(ctx, distributedhdr.PromptCacheHint{
+		NSID:         promptcache.NSID(promptCacheSalt(ctx, c, o)),
+		PromptTokens: int64(len(prompt) / 4),
+	})
+}
+
 func gRPCPredictOpts(c config.ModelConfig, modelPath string) *pb.PredictOptions {
 	promptCachePath := ""
 	if c.PromptCachePath != "" {
@@ -709,7 +820,7 @@ func gRPCPredictOpts(c config.ModelConfig, modelPath string) *pb.PredictOptions 
 		IgnoreEOS:           c.IgnoreEOS,
 		Seed:                getSeed(c),
 		MLock:               *c.MMlock,
-		MMap:                *c.MMap,
+		MMap:                mmapEnabled(c),
 		MainGPU:             c.MainGPU,
 		TensorSplit:         c.TensorSplit,
 		TailFreeSamplingZ:   float32(*c.TFZ),
@@ -734,14 +845,30 @@ func gRPCPredictOpts(c config.ModelConfig, modelPath string) *pb.PredictOptions 
 	// reaches every backend through these standalone string keys (Python backends
 	// read them directly). The reserved blob key is server-owned and skipped.
 	for k, v := range c.RequestMetadata {
-		if k == "chat_template_kwargs" {
+		if k == "chat_template_kwargs" || k == llguidanceGrammarMetadataKey || k == responseFormatMetadataKey {
 			continue
 		}
 		metadata[k] = v
 	}
 	// Build the generic chat_template_kwargs blob (model config map + coerced
 	// metadata) for llama.cpp and write it LAST so a client cannot clobber it.
-	if blob := c.ResolveChatTemplateKwargs(metadata); len(blob) > 0 {
+	blob := c.ResolveChatTemplateKwargs(metadata)
+	// A model default of "none" must not undo a request's enable_thinking=true.
+	// It can come from reasoning_effort or from the chat_template_kwargs map.
+	if effort, ok := blob["reasoning_effort"].(string); ok && c.DefaultEffortOverridden(effort) {
+		delete(blob, "reasoning_effort")
+		delete(metadata, "reasoning_effort")
+	}
+	// Translate the effort into the chat template's own vocabulary only now:
+	// enable_thinking above was derived from the requested level, so e.g.
+	// none->off still yields enable_thinking=false next to reasoning_effort=off.
+	if effort, ok := metadata["reasoning_effort"]; ok {
+		metadata["reasoning_effort"] = c.MapReasoningEffort(effort)
+	}
+	if effort, ok := blob["reasoning_effort"].(string); ok {
+		blob["reasoning_effort"] = c.MapReasoningEffort(effort)
+	}
+	if len(blob) > 0 {
 		b, err := json.Marshal(blob)
 		if err != nil {
 			xlog.Warn("failed to marshal chat_template_kwargs", "error", err)
@@ -749,8 +876,60 @@ func gRPCPredictOpts(c config.ModelConfig, modelPath string) *pb.PredictOptions 
 			metadata["chat_template_kwargs"] = string(b)
 		}
 	}
+	// The llguidance form of a grammar LocalAI built from a JSON schema. The
+	// llama.cpp backend uses it instead of the GBNF grammar when its build has
+	// llguidance and grammar_engine allows it; other backends ignore it. Set
+	// after chat_template_kwargs so it never enters the template variables.
+	if llg := c.LLGuidanceGrammar(); llg != "" {
+		metadata[llguidanceGrammarMetadataKey] = llg
+	}
+	// Forward serialized response_format when Grammar was built from it so backends
+	// whose Jinja chat templates generate thinking-aware output constraints (llama-cpp)
+	// can preserve reasoning before applying the JSON constraint.
+	if c.ResponseFormatGrammar && c.ResponseFormatMap != nil {
+		b, err := json.Marshal(c.ResponseFormatMap)
+		if err != nil {
+			xlog.Warn("failed to marshal response_format", "error", err)
+		} else {
+			metadata[responseFormatMetadataKey] = string(b)
+		}
+	}
 	pbOpts.Metadata = metadata
 
 	// Logprobs and TopLogprobs are set by the caller if provided
 	return pbOpts
+}
+
+// mergeRequestMetadata lets request metadata override config defaults, except
+// for the keys gRPCPredictOpts derives from the grammar and response_format:
+// backends constrain output from those, so they must not come from the client.
+func mergeRequestMetadata(opts *pb.PredictOptions, metadata map[string]string) {
+	for k, v := range metadata {
+		if k == llguidanceGrammarMetadataKey || k == responseFormatMetadataKey {
+			continue
+		}
+		opts.Metadata[k] = v
+	}
+}
+
+// llguidanceGrammarMetadataKey is the PredictOptions metadata key of the
+// llguidance form of the grammar (backend/cpp/llama-cpp/grammar_engine.h).
+const llguidanceGrammarMetadataKey = "llguidance_grammar"
+
+// responseFormatMetadataKey carries the serialized OpenAI response_format map
+// when Grammar was derived from it (backend/cpp/llama-cpp/grammar_engine.h).
+const responseFormatMetadataKey = "response_format"
+
+// mmapOption returns the mmap value to send to a backend and whether LocalAI
+// chose it (the model config leaves mmap unset) rather than the user.
+func mmapOption(c config.ModelConfig) (mmap, managed bool) {
+	if c.MMap == nil {
+		return true, true
+	}
+	return *c.MMap, false
+}
+
+func mmapEnabled(c config.ModelConfig) bool {
+	mmap, _ := mmapOption(c)
+	return mmap
 }

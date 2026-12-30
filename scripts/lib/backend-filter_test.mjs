@@ -26,6 +26,11 @@ test("gemxcpp maps to its native Go wrapper on Linux and Darwin", () => {
   assert.equal(inferBackendPathDarwin({ backend: "gemxcpp", lang: "go" }), "backend/go/gemxcpp/");
 });
 
+test("ds4 maps to its Go backend on Linux and Darwin", () => {
+  assert.equal(inferBackendPath({ backend: "ds4", dockerfile: "./backend/Dockerfile.golang" }), "backend/go/ds4/");
+  assert.equal(inferBackendPathDarwin({ backend: "ds4", lang: "go" }), "backend/go/ds4/");
+});
+
 test("trellis2cpp maps to its Go backend source directory", () => {
   assert.equal(
     inferBackendPath({
@@ -60,6 +65,12 @@ const includes = [
     "base-image": "ubuntu:24.04",
   },
   {
+    backend: "ds4",
+    dockerfile: "./backend/Dockerfile.golang",
+    "tag-suffix": "-cpu-ds4",
+    "base-image": "nvidia/cuda:13.0.0-devel-ubuntu24.04",
+  },
+  {
     backend: "kokoros",
     dockerfile: "./backend/Dockerfile.rust",
     "tag-suffix": "-kokoros",
@@ -69,12 +80,6 @@ const includes = [
     backend: "llama-cpp",
     dockerfile: "./backend/Dockerfile.llama-cpp",
     "tag-suffix": "-llama-cpp",
-    "base-image": "ubuntu:24.04",
-  },
-  {
-    backend: "turboquant",
-    dockerfile: "./backend/Dockerfile.turboquant",
-    "tag-suffix": "-turboquant",
     "base-image": "ubuntu:24.04",
   },
   {
@@ -95,12 +100,26 @@ const includesDarwin = [
 
 const includesWindows = [
   { backend: "llama-cpp", lang: "go", "tag-suffix": "-windows-amd64-llama-cpp" },
+  { backend: "localai-proxy", lang: "go", "tag-suffix": "-windows-amd64-localai-proxy" },
+  { backend: "cloud-proxy", lang: "go", "tag-suffix": "-windows-amd64-cloud-proxy" },
 ];
 
 const run = (changedFiles, previousMatrix) =>
   filterMatrix({ includes, includesDarwin, includesWindows, changedFiles, previousMatrix });
 
 const names = entries => entries.map(e => e.backend).sort();
+
+test("llama.cpp gRPC test recipes select the E2E job without selecting images", () => {
+  const result = run(["tests/e2e-backends/llama-cpp-grpc.mk"]);
+  assert.equal(result.testLlamaCppGrpc, true);
+  assert.deepEqual(result.filtered, []);
+  assert.deepEqual(result.filteredDarwin, []);
+  assert.deepEqual(result.filteredWindows, []);
+  assert.equal(result.changedBackends.size, 0);
+  assert.equal(run(["Makefile"]).testLlamaCppGrpc, false);
+  assert.equal(run(["backend/python/vllm/backend.py"]).testLlamaCppGrpc, false);
+  assert.equal(run(["backend/cpp/llama-cpp/grpc-server.cpp"]).testLlamaCppGrpc, true);
+});
 
 test("a change to only package-gpu-libs.sh rebuilds every Linux image", () => {
   // The PR #10946 regression: this script decides which GPU libraries end up
@@ -157,6 +176,37 @@ test("a change to only rocm-compat-links.sh rebuilds the hipblas images and noth
   assert.deepEqual(filteredDarwin, []);
 });
 
+test("a change to the NCCL scripts rebuilds the llama-cpp images and nothing else", () => {
+  // Both scripts sit outside backend/cpp/llama-cpp/. check-nccl-bundle.sh is
+  // under scripts/build/, so without its own rule it would hit the catch-all.
+  const withLlama = [
+    ...includes,
+    {
+      backend: "llama-cpp",
+      dockerfile: "./backend/Dockerfile.llama-cpp",
+      "tag-suffix": "-gpu-nvidia-cuda-12-llama-cpp",
+      "build-type": "cublas",
+    },
+    {
+      backend: "ik-llama-cpp",
+      dockerfile: "./backend/Dockerfile.ik-llama-cpp",
+      "tag-suffix": "-gpu-nvidia-cuda-12-ik-llama-cpp",
+      "build-type": "cublas",
+    },
+  ];
+  for (const file of [".docker/install-nccl.sh", "scripts/build/check-nccl-bundle.sh"]) {
+    const { filtered, filteredDarwin } = filterMatrix({
+      includes: withLlama,
+      includesDarwin,
+      changedFiles: [file],
+    });
+    assert.ok(filtered.length > 0, file);
+    assert.ok(filtered.every(e => e.dockerfile === "./backend/Dockerfile.llama-cpp"), file);
+    assert.ok(filtered.some(e => e["tag-suffix"] === "-gpu-nvidia-cuda-12-llama-cpp"), file);
+    assert.deepEqual(filteredDarwin, [], file);
+  }
+});
+
 test("docs- and README-only changes never produce a matrix", () => {
   const { filtered, filteredDarwin, changedBackends } = run([
     "README.md",
@@ -186,7 +236,7 @@ test("Dockerfile.python rebuilds Python images and nothing else", () => {
 test("Dockerfile.golang rebuilds Go images and nothing else", () => {
   const { filtered } = run(["backend/Dockerfile.golang"]);
 
-  assert.deepEqual(names(filtered), ["ced"]);
+  assert.deepEqual(names(filtered), ["ced", "ds4"]);
 });
 
 test("a per-family Dockerfile rebuilds only its own family", () => {
@@ -263,12 +313,6 @@ test("tests for the packaging scripts do not rebuild anything", () => {
   assert.deepEqual(filteredDarwin, []);
 });
 
-test("turboquant still retriggers on llama-cpp source changes", () => {
-  const { filtered } = run(["backend/cpp/llama-cpp/grpc-server.cpp"]);
-
-  assert.deepEqual(names(filtered), ["llama-cpp", "turboquant"]);
-});
-
 // ---------------------------------------------------------------------------
 // audio-cpp: a C++ backend whose Dockerfile suffix is its only Linux marker
 // ---------------------------------------------------------------------------
@@ -330,7 +374,7 @@ test("llama-cpp source changes trigger the Windows build", () => {
     "backend/cpp/llama-cpp/grpc-server.cpp",
   ]);
 
-  assert.deepEqual(names(filtered), ["llama-cpp", "turboquant"]);
+  assert.deepEqual(names(filtered), ["llama-cpp"]);
   assert.deepEqual(names(filteredDarwin), ["llama-cpp"]);
   assert.deepEqual(names(filteredWindows), ["llama-cpp"]);
   assert.ok(changedBackends.has("llama-cpp"));
@@ -372,20 +416,73 @@ test("the Windows llama-cpp PowerShell dispatcher rebuilds only its backend", ()
   assert.deepEqual(names(filteredWindows), ["llama-cpp"]);
 });
 
-test("a pkg/ subtree change never rebuilds the Windows entry", () => {
-  // The launcher is the run.ps1 script (no Go, no compile) and local-ai.exe
-  // is rebuilt in the workflow itself, so the shipped image does not depend on
-  // LocalAI pkg/ code.
+test("a pkg/ subtree change rebuilds only the pure-Go Windows entries", () => {
+  // llama-cpp's launcher is the run.ps1 script (no Go, no compile), so its
+  // image does not depend on LocalAI pkg/ code. localai-proxy and
+  // cloud-proxy compile pkg/ into their .exe.
   const { filteredWindows } = run(["pkg/grpc/server.go"]);
 
-  assert.deepEqual(filteredWindows, []);
+  assert.deepEqual(names(filteredWindows), ["cloud-proxy", "localai-proxy"]);
+});
+
+test("localai-proxy resolves to backend/go on Windows", () => {
+  assert.equal(
+    inferBackendPathWindows({
+      backend: "localai-proxy",
+      lang: "go",
+      "tag-suffix": "-windows-amd64-localai-proxy",
+    }),
+    "backend/go/localai-proxy/"
+  );
+});
+
+test("localai-proxy source changes trigger only its Windows build", () => {
+  const { filteredWindows, changedBackends } = run([
+    "backend/go/localai-proxy/run.ps1",
+  ]);
+
+  assert.deepEqual(names(filteredWindows), ["localai-proxy"]);
+  assert.ok(changedBackends.has("localai-proxy"));
+});
+
+test("cloud-proxy resolves to backend/go on Windows", () => {
+  assert.equal(
+    inferBackendPathWindows({
+      backend: "cloud-proxy",
+      lang: "go",
+      "tag-suffix": "-windows-amd64-cloud-proxy",
+    }),
+    "backend/go/cloud-proxy/"
+  );
+});
+
+test("cloud-proxy source changes trigger only its Windows build", () => {
+  const { filteredWindows, changedBackends } = run([
+    "backend/go/cloud-proxy/run.ps1",
+  ]);
+
+  assert.deepEqual(names(filteredWindows), ["cloud-proxy"]);
+  assert.ok(changedBackends.has("cloud-proxy"));
+});
+
+test("the Windows Go build script rebuilds only the Go Windows entries", () => {
+  const { filtered, filteredDarwin, filteredWindows } = run([
+    "scripts/build/golang-windows.sh",
+  ]);
+
+  assert.deepEqual(filtered, []);
+  assert.deepEqual(filteredDarwin, []);
+  assert.deepEqual(names(filteredWindows), ["cloud-proxy", "localai-proxy"]);
 });
 
 test("editing the Windows matrix entry rebuilds it", () => {
   const previousMatrix = previousOf(
     e => e,
     e => e,
-    e => ({ ...e, "tag-suffix": "-windows-amd64-llama-cpp-old" })
+    e =>
+      e.backend === "llama-cpp"
+        ? { ...e, "tag-suffix": "-windows-amd64-llama-cpp-old" }
+        : e
   );
 
   const { filtered, filteredDarwin, filteredWindows } = run(
@@ -411,17 +508,19 @@ test("a pkg/ subtree Go backends link rebuilds Go images on both OSes", () => {
   ]);
 
   assert.notEqual(filtered.length, 0, "expected a non-empty Linux matrix");
-  assert.deepEqual(names(filtered), ["ced"]);
-  // Darwin's bespoke builders (llama-cpp, ds4) are C++ and link no Go.
-  assert.deepEqual(names(filteredDarwin), ["whisper"]);
+  assert.deepEqual(names(filtered), ["ced", "ds4"]);
+  // llama-cpp's bespoke Darwin builder is C++ and links no Go; ds4's builds
+  // the Go backend.
+  assert.deepEqual(names(filteredDarwin), ["ds4", "whisper"]);
   assert.ok(changedBackends.has("ced"));
+  assert.ok(changedBackends.has("ds4"));
 });
 
 test("pkg/grpc subpackages rebuild Go images too", () => {
   const { filtered, filteredDarwin } = run(["pkg/grpc/base/base.go"]);
 
-  assert.deepEqual(names(filtered), ["ced"]);
-  assert.deepEqual(names(filteredDarwin), ["whisper"]);
+  assert.deepEqual(names(filtered), ["ced", "ds4"]);
+  assert.deepEqual(names(filteredDarwin), ["ds4", "whisper"]);
 });
 
 test("every enumerated Go-backend pkg subtree triggers a Go rebuild", () => {
@@ -432,12 +531,15 @@ test("every enumerated Go-backend pkg subtree triggers a Go rebuild", () => {
     "pkg/audio/convert.go",
     "pkg/grpc/client.go",
     "pkg/httpclient/client.go",
+    "pkg/openaicompat/openaicompat.go",
+    "pkg/sidecar/sidecar.go",
     "pkg/sound/sound.go",
     "pkg/store/client.go",
     "pkg/utils/path.go",
   ]) {
-    const { filtered } = run([file]);
-    assert.deepEqual(names(filtered), ["ced"], `expected ${file} to rebuild Go images`);
+    const { filtered, filteredDarwin } = run([file]);
+    assert.deepEqual(names(filtered), ["ced", "ds4"], `expected ${file} to rebuild Go images`);
+    assert.deepEqual(names(filteredDarwin), ["ds4", "whisper"], `expected ${file} to rebuild Go Darwin builds`);
   }
 });
 

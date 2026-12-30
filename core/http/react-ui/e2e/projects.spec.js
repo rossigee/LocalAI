@@ -220,6 +220,41 @@ test.describe('Projects', () => {
     expect(writes(s, 'PUT', '/memory/launch-plan.md')).toHaveLength(1)
   })
 
+  test('the memory editor reads what is stored now, not what the page loaded', async ({ page }) => {
+    const s = await mockProjects(page)
+    await page.goto('/app/projects/p1?tab=memory')
+    await expect(page.getByTestId('project-memory-edit')).toBeVisible()
+    s.memory.index = 'Written after the page loaded.\n'
+    await page.getByTestId('project-memory-edit').click()
+    const sheet = page.getByTestId('project-memory-sheet')
+    await expect(sheet.getByLabel('Content')).toHaveValue('Written after the page loaded.\n')
+
+    // A topic file stored since the sheet opened is shown, not saved over as new.
+    s.topics['launch-plan.md'] = 'Ship on Monday.\n'
+    s.memory.files.push({ name: 'launch-plan.md', size: 16, modified: new Date().toISOString() })
+    await sheet.getByLabel('New topic file').fill('launch-plan.md')
+    await sheet.getByRole('button', { name: 'Add' }).click()
+    await expect(sheet.getByLabel('Content')).toHaveValue('Ship on Monday.\n')
+  })
+
+  test('a failed memory read is an error with a retry, not an empty memory to save over', async ({ page }) => {
+    const s = await mockProjects(page)
+    let fail = true
+    await page.route('**/api/chats/projects/p1/memory', (route) => {
+      if (fail) return route.fulfill({ status: 500, json: { error: { message: 'disk is busy' } } })
+      return route.fallback()
+    })
+    await page.goto('/app/projects/p1')
+    await expect(page.getByTestId('project-overview-memory')).toHaveText('Could not load the memory of this project.')
+    await page.goto('/app/projects/p1?tab=memory')
+    await expect(page.getByTestId('project-memory-load-error')).toContainText('disk is busy')
+    await expect(page.getByTestId('project-memory-edit')).toHaveCount(0)
+    fail = false
+    await page.getByTestId('project-memory-load-error').getByRole('button').click()
+    await expect(page.getByTestId('project-memory-edit')).toBeVisible()
+    expect(writes(s, 'PUT', '/memory/index.md')).toHaveLength(0)
+  })
+
   test('Edit changes the name and the tool defaults with a PATCH', async ({ page }) => {
     const s = await mockProjects(page)
     await page.goto('/app/projects/p1')
@@ -273,13 +308,13 @@ test.describe('Projects', () => {
     await expect(page.getByTestId('project-missing')).toContainText('This project does not exist.')
   })
 
-  test('the sidebar lists Projects after Files', async ({ page }) => {
+  test('the sidebar lists Projects before Files', async ({ page }) => {
     await mockProjects(page)
     await page.goto('/app/projects')
     await expect(page.locator('.sidebar-nav').first().getByRole('link', { name: 'Projects' })).toBeVisible()
     const labels = await page.locator('.sidebar-nav').first().getByRole('link').allInnerTexts()
     const trimmed = labels.map(l => l.trim())
-    expect(trimmed.indexOf('Projects')).toBe(trimmed.indexOf('Files') + 1)
+    expect(trimmed.indexOf('Files')).toBe(trimmed.indexOf('Projects') + 1)
   })
 
   test('Start chat uses the last chat model, and waits while the models load', async ({ page }) => {

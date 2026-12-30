@@ -3,12 +3,12 @@ import assert from 'node:assert/strict'
 import {
   normalizePreview, initialTicks, approvedOps, approvalBody, groupOps, installBlock, tickable,
   normalizeOverview, editedOps, opEditable, blanketHolders, pendingApprovals, approvalStage, awaitingApproval, blanketBody, confirmMatches,
-  BLANKET_CONFIRM, withDenyRule, validateDenyDraft, denyRows, hostErrorKey, sourceOf, needsStep,
+  BLANKET_CONFIRM, familyName, withDenyRule, validateDenyDraft, denyRows, hostErrorKey, sourceOf, needsStep,
 } from '../../src/components/addons/hostGrantsState.js'
 import { createHostGrantsApi, classifyHostGrants } from '../../src/utils/hostGrantsApi.js'
 import { createAddonsApi, AddonsError } from '../../src/utils/addonsApi.js'
 import { runInstallAndTurnOn } from '../../src/components/addons/installAndTurnOn.js'
-import { describeError } from '../../src/components/addons/errors.js'
+import { describeError, describeInstallRefusal, describePreviewError } from '../../src/components/addons/errors.js'
 
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body })
 
@@ -233,4 +233,100 @@ test('hostgrants: an approval that is queued, running or being canceled is not c
   const ids = awaitingApproval(o, (id) => ops[id] || null).map(a => a.id)
   assert.deepEqual(ids, ['a', 'e', 'f'], 'only no operation and a failed one still ask the administrator')
   assert.deepEqual(awaitingApproval(null, () => null), [])
+})
+
+test('locked review uses existing required grants and never requests optional or blanket grants', () => {
+  const p = normalizePreview({ ...PREVIEW, locked: true, canInstall: true,
+    ops: PREVIEW.ops.map(op => PREVIEW.requested.required.includes(op.name) ? { ...op, status: 'allowed' } : op),
+  })
+  assert.equal(installBlock(p), null)
+  assert.deepEqual(approvalBody(p, ['egress.check'], { blanketAck: true }).approve,
+    { digest: p.digest, ops: [], revision: p.revision, nonce: p.nonce })
+  assert.equal(installBlock(normalizePreview({ locked: true, canInstall: true })), null)
+  assert.deepEqual(installBlock(normalizePreview({ ...PREVIEW, locked: true, canInstall: false })),
+    { kind: 'missing', ops: ['workspace.materialize'] })
+  assert.equal(installBlock(normalizePreview({ locked: true, canInstall: false })).kind, 'refused')
+})
+
+test('submit localizes HTTP and queue item refusals using only structured fields', () => {
+  const t = (key, values) => values ? `${key}:${values.ops}` : key
+  for (const [details, expected] of [
+    [{ type: 'locked_by_deployment', lockedReason: 'no_auth' }, 'hostAccess.lockedNoAuth'],
+    [{ type: 'locked_by_deployment', lockedReason: 'deployment' }, 'hostAccess.locked'],
+    [{ type: 'locked_by_deployment', message: 'sign-in is off' }, 'hostAccess.errors.locked_by_deployment'],
+    [{ type: 'locked_by_deployment', lockedReason: 'unknown' }, 'hostAccess.errors.locked_by_deployment'],
+    [{ type: 'blocked_by_policy', operation: 'egress.check' }, 'hostAccess.cannotInstallBlocked:egress.check'],
+    [{ type: 'blocked_by_policy' }, 'hostAccess.errors.blocked_by_policy'],
+  ]) {
+    const http = new AddonsError(classifyHostGrants(403, { error: details }))
+    assert.equal(describeError(http, t), expected)
+    assert.equal(describeError(details, t), expected)
+  }
+})
+
+test('a refused preview says why, and any other failure keeps the words of the retry', () => {
+  const t = key => key
+  const answer = (status, error) => new AddonsError(classifyHostGrants(status, { error }))
+  const sdk = 'the add-on needs SDK 3 to 3 and this host provides SDK 2'
+  assert.equal(describePreviewError(answer(403, { type: 'needs_newer_host', code: 403, message: 'This add-on needs a newer LocalAI. Update LocalAI, then try again. Nothing was installed' }), t), 'errors.needsNewerHost')
+  assert.equal(describePreviewError(answer(403, { type: 'sdk_incompatible', code: 403, message: sdk }), t), sdk)
+  assert.equal(describePreviewError(answer(503, { type: 'addon_error', code: 503, message: 'Addon owner unavailable' }), t), 'hostAccess.previewFailed')
+  assert.equal(describePreviewError(new AddonsError({ kind: 'network', message: 'Failed to fetch' }), t), 'hostAccess.previewFailed')
+})
+
+test('an install refused by the lock says it was not queued and why, from the structured reason only', () => {
+  const t = (key) => key
+  for (const [details, expected] of [
+    [{ type: 'locked_by_deployment', lockedReason: 'no_auth' }, 'hostAccess.errors.install_locked_no_auth'],
+    [{ type: 'locked_by_deployment', lockedReason: 'deployment' }, 'hostAccess.errors.install_locked_deployment'],
+    // An older server sends no reason: neutral words, never a guess from the English message.
+    [{ type: 'locked_by_deployment', message: 'Sign-in is off' }, 'hostAccess.errors.locked_by_deployment'],
+    [{ type: 'blocked_by_policy' }, 'hostAccess.errors.blocked_by_policy'],
+  ]) {
+    assert.equal(describeInstallRefusal(new AddonsError(classifyHostGrants(403, { error: details })), t), expected)
+    assert.equal(describeInstallRefusal({ kind: 'invalid', ...details }, t), expected)
+  }
+})
+
+test('hostgrants: a preview lists the registry hosts the add-on asks to set credentials for', () => {
+  assert.deepEqual(normalizePreview({ ...PREVIEW, credentialHosts: ['registry.example', 7] }).credentialHosts, ['registry.example'])
+  assert.deepEqual(normalizePreview(PREVIEW).credentialHosts, [])
+})
+
+test('fixed library sources need explicit approval and an unlocked preview', () => {
+  const sources = [{ id: 'models', kind: 'model', policy: { issuer: 'fixture' } }]
+  const preview = normalizePreview({ ...PREVIEW, librarySources: sources })
+  assert.deepEqual(preview.librarySources, sources)
+  assert.equal(approvalBody(preview, [], {}).approve.approveLibrarySources, undefined)
+  assert.equal(approvalBody(preview, [], { approveLibrarySources: true }).approve.approveLibrarySources, true)
+  assert.equal(approvalBody({ ...preview, locked: true }, [], { approveLibrarySources: true }).approve.approveLibrarySources, undefined)
+})
+
+test('familyName gives an untranslated group a readable sentence-case name', () => {
+  assert.equal(familyName('files'), 'Files')
+  assert.equal(familyName('registry'), 'Registry')
+  assert.equal(familyName('fine_tuning'), 'Fine tuning')
+  assert.equal(familyName('my-new.group'), 'My new group')
+  assert.equal(familyName('  '), '')
+  assert.equal(familyName(''), '')
+})
+
+test('hostgrants: operations this deployment cannot run are listed apart and a required one blocks the install', () => {
+  const none = normalizePreview(PREVIEW)
+  assert.deepEqual(none.unavailable, [])
+  assert.equal(installBlock(none), null)
+
+  const optional = normalizePreview({ ...PREVIEW, unavailable: [{ op: 'egress.check', reason: 'single node only' }] })
+  assert.deepEqual(optional.unavailable, [{ op: 'egress.check', reason: 'single node only', required: false }])
+  assert.equal(installBlock(optional), null)
+
+  const required = normalizePreview({ ...PREVIEW, canInstall: false, unavailable: [{ op: 'workspace.commit', reason: 'single node only' }] })
+  assert.deepEqual(installBlock(required), { kind: 'unavailable', ops: ['workspace.commit'] })
+
+  // A preview that only lists unavailable operations still has a step to show.
+  assert.equal(needsStep(normalizePreview({ unavailable: [{ op: 'egress.check', reason: 'x' }] })), true)
+  assert.equal(hostErrorKey({ type: 'operation_unavailable' }), 'operation_unavailable')
+  assert.equal(classifyHostGrants(409, { error: { type: 'operation_unavailable', message: 'm' } }).kind, 'invalid')
+  const t = (k, o) => `${k}|${o?.ops ?? ''}`
+  assert.equal(describeError({ type: 'operation_unavailable', operation: 'egress.check' }, t), 'hostAccess.cannotInstallUnavailable|egress.check')
 })

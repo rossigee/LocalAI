@@ -6,6 +6,10 @@ import RequireAdmin from './components/RequireAdmin'
 import RequireAuth from './components/RequireAuth'
 import RequireAuthEnabled from './components/RequireAuthEnabled'
 import RequireFeature from './components/RequireFeature'
+import RouteError from './components/RouteError'
+import RouteFallback from './components/RouteFallback'
+import { recoverFromChunkError } from './utils/chunkReload'
+import i18n from './i18n'
 
 // Pages are code-split: each becomes its own chunk loaded on demand, so a route
 // no longer drags every other page (and its heavy deps — CodeMirror, the MCP
@@ -21,60 +25,28 @@ import RequireFeature from './components/RequireFeature'
 // still code-split, they just won't be preloaded from the nav.
 const preloaders = {}
 
-// A deploy swaps the whole content-hashed asset set at once, so a tab holding
-// an older index.html (or one whose request lands on a replica that hasn't
-// been swapped yet, the normal state during a rolling update) asks for a page
-// chunk the server no longer has. The import rejects and React Router's default
-// error boundary replaces the app with "Unexpected Application Error!" until
-// someone thinks to reload. Reloading is what fixes it, so do it automatically:
-// index.html is served no-cache, so the reload lands on a self-consistent set.
+// A failed page import reloads the app once (utils/chunkReload.js): a deploy
+// has replaced the chunk this tab still names.
 //
-// The timestamp guard bounds that to one reload per RELOAD_WINDOW_MS. Without
-// it, a chunk that is genuinely gone rather than merely stale would reload the
-// app forever, which is worse than the error screen: it never settles and never
-// says why. The failure isn't narrowed to fetch errors: the message differs per
-// browser and a missed match costs the recovery, while a module that throws
-// while evaluating costs one wasted reload before the error surfaces anyway.
-const RELOAD_KEY = 'localai.chunkReloadedAt'
-const RELOAD_WINDOW_MS = 10_000
-let reloading = false
-
-function claimReload() {
-  try {
-    const last = Number(window.sessionStorage.getItem(RELOAD_KEY)) || 0
-    if (Date.now() - last < RELOAD_WINDOW_MS) return false
-    window.sessionStorage.setItem(RELOAD_KEY, String(Date.now()))
-    return true
-  } catch {
-    // No usable sessionStorage means no way to bound the reloads.
-    return false
-  }
-}
-
-function page(key, loader) {
+// `namespaces` are the translation files the page reads on its first render.
+// useTranslation suspends until they are in, so a preload fetches them with
+// the chunk; otherwise a preloaded page still suspends on its first render
+// and shows the route placeholder.
+function page(key, loader, namespaces = []) {
   // The module once a load has finished. A page that was preloaded then
   // renders at once: React.lazy takes a thenable that answers synchronously
   // as resolved, so the route does not suspend and flash its fallback (React
   // shows a fallback for at least 300 ms once it has shown one).
   let loaded = null
-  const load = () => loader().then((mod) => { loaded = mod; return mod })
+  const load = () => Promise.all([loader(), namespaces.length ? i18n.loadNamespaces(namespaces) : null])
+    .then(([mod]) => { loaded = mod; return mod })
   // Several pages can share a segment (the chat page, connectors and conversion
   // under /app/chats/): a preload warms each of them, the chat page included.
   if (key !== null) (preloaders[key] ||= []).push(load)
   // preloadRoute keeps the raw loader: a hover that fails must stay silent
   // rather than reload the page out from under the pointer. The click that
   // follows goes through this wrapper and recovers there.
-  return lazy(() => (loaded ? { then: (resolve) => resolve(loaded) } : load().catch(err => {
-    // A reload is already committing: a second chunk failing in the same
-    // document must wait for it, not throw and flash the error boundary.
-    if (reloading) return new Promise(() => {})
-    if (!claimReload()) throw err
-    reloading = true
-    window.location.reload()
-    // Stay pending. Resolving or rejecting here would flash the error boundary
-    // in the frames before the reload commits.
-    return new Promise(() => {})
-  })))
+  return lazy(() => (loaded ? { then: (resolve) => resolve(loaded) } : load().catch(recoverFromChunkError)))
 }
 
 export function preloadRoute(path) {
@@ -85,7 +57,9 @@ export function preloadRoute(path) {
 }
 
 const Home = page('', () => import('./pages/Home'))
-const Chats = page('chats', () => import('./pages/Chat'))
+// Home sends its first message into the chat page and slides it in; the page
+// must not suspend on that first render (useComposerTransition.js).
+const Chats = page('chats', () => import('./pages/Chat'), ['chat', 'chats', 'workspace', 'pages', 'projects'])
 const AllChats = page(null, () => import('./pages/AllChats'))
 const Workspace = page('workspace', () => import('./pages/Workspace'))
 const Pages = page('pages', () => import('./pages/Pages'))
@@ -100,7 +74,8 @@ const AgentPage = page(null, () => import('./pages/AgentPage'))
 const Skills = page('skills', () => import('./pages/Skills'))
 const SkillEdit = page(null, () => import('./pages/SkillEdit'))
 const AgentJobs = page('triggers', () => import('./pages/AgentJobs'))
-const AgentTaskDetails = page(null, () => import('./pages/AgentTaskDetails'))
+const AutomationNew = page('automation-new', () => import('./pages/AutomationNew'))
+const AutomationEditor = page('automation-editor', () => import('./pages/AutomationEditor'))
 const AgentTasks = page('agent-tasks', () => import('./pages/AgentTasks'))
 const ChatsAdmin = page('chats-admin', () => import('./pages/ChatsAdmin'))
 const ChatConnectors = page('chats', () => import('./pages/ChatConnectors'))
@@ -108,22 +83,21 @@ const ChatConversion = page('chats', () => import('./pages/ChatConversion'))
 const Proposals = page('chats', () => import('./pages/Proposals'))
 const Models = page('models', () => import('./pages/Models'))
 const ManageRedirect = page('manage', () => import('./pages/ManageRedirect'))
-// Referenced only from JSX below — same blind spot as Activity further down.
+// Referenced only from JSX below — same blind spot as Changes further down.
 // eslint-disable-next-line no-unused-vars
 const AdminOverview = page('operate', () => import('./pages/AdminOverview'))
 const Backends = page('backends', () => import('./pages/Backends'))
-const Updates = page('updates', () => import('./pages/Updates'))
 const UpdateBackend = page('update-backend', () => import('./pages/UpdateBackend'))
-// Only referenced from JSX below, which eslint cannot see without
-// eslint-plugin-react. Suppressed here rather than left to widen the file's
-// warning count; the surrounding page consts predate the lint baseline.
+// Referenced only from JSX below, which eslint cannot see without
+// eslint-plugin-react.
 // eslint-disable-next-line no-unused-vars
-const Activity = page('activity', () => import('./pages/Activity'))
+const Changes = page('changes', () => import('./pages/Changes'))
 const Settings = page('settings', () => import('./pages/Settings'))
 const Traces = page('traces', () => import('./pages/Traces'))
 const P2P = page('p2p', () => import('./pages/P2P'))
 const P2PSettings = page('p2p', () => import('./pages/P2PSettings'))
 const Federation = page('p2p', () => import('./pages/Federation'))
+const P2PGroups = page('p2p', () => import('./pages/P2PGroups'))
 const Collections = page('collections', () => import('./pages/Collections'))
 const ModelEditor = page(null, () => import('./pages/ModelEditor'))
 // Rendered by Models, through its <Outlet/>: the list stays mounted behind it.
@@ -131,6 +105,7 @@ const ModelEditor = page(null, () => import('./pages/ModelEditor'))
 const ModelPage = page(null, () => import('./pages/ModelPage'))
 // PipelineEditor removed — the Model Editor with templates handles all model types
 const ImportModel = page(null, () => import('./pages/ImportModel'))
+const GallerySimulator = page(null, () => import('./pages/GallerySimulator'))
 const BackendLogs = page(null, () => import('./pages/BackendLogs'))
 const Login = page(null, () => import('./pages/Login'))
 const Nodes = page('nodes', () => import('./pages/Nodes'))
@@ -141,8 +116,10 @@ const Placement = page('scheduling', () => import('./pages/Placement'))
 const FailoverEntry = page('failover', () => import('./pages/Placement').then(m => ({ default: m.FailoverEntry })))
 const NodeBackendLogs = page(null, () => import('./pages/NodeBackendLogs'))
 const NodeDetail = page(null, () => import('./pages/NodeDetail'))
+const SplitWorkerDetail = page(null, () => import('./pages/SplitWorkerDetail'))
 // eslint-disable-next-line no-unused-vars
 const AddNode = page(null, () => import('./pages/AddNode'))
+const JoinInstance = page(null, () => import('./pages/JoinInstance'))
 const NotFound = page(null, () => import('./pages/NotFound'))
 // The UI primitives in every state: a reference for developers and the
 // fixture of e2e/ui-primitives.spec.js. Admin only and not in the navigation.
@@ -157,7 +134,6 @@ const TrafficOverview = page('traffic', () => import('./pages/TrafficOverview'))
 // eslint-disable-next-line no-unused-vars
 const TrafficModels = page(null, () => import('./pages/TrafficModels'))
 // eslint-disable-next-line no-unused-vars
-const TrafficHost = page(null, () => import('./pages/TrafficHost'))
 // eslint-disable-next-line no-unused-vars
 const Prometheus = page(null, () => import('./pages/Prometheus'))
 // eslint-disable-next-line no-unused-vars
@@ -169,11 +145,17 @@ const Account = page('account', () => import('./pages/Account'))
 const Addons = page('addons', () => import('./pages/Addons'))
 // Only referenced from JSX below, which eslint cannot see.
 // eslint-disable-next-line no-unused-vars
+const AddonPage = page('addons', () => import('./pages/AddonPage'))
+// Only referenced from JSX below, which eslint cannot see.
+// eslint-disable-next-line no-unused-vars
 const AddonRoute = page(null, () => import('./addons/AddonRoute'))
 // Only referenced from JSX below, which eslint cannot see.
 // eslint-disable-next-line no-unused-vars
 const MCPConnectors = page('mcp-connectors', () => import('./pages/MCPConnectors'))
 
+// Only referenced from JSX below, which eslint cannot see.
+// eslint-disable-next-line no-unused-vars
+import SetupBar from './components/addons/SetupBar'
 import HubLayout from './components/hub/HubLayout'
 // Only referenced from JSX below, which eslint cannot see.
 // eslint-disable-next-line no-unused-vars
@@ -183,7 +165,7 @@ import AdminLayout from './components/admin/AdminLayout'
 import { AddonRegistryProvider } from './addons/registry'
 import { useAuth } from './context/AuthContext'
 import { NavigationProvider, useNavigation } from './context/NavigationContext'
-import { bareChatsRedirect, chatsRedirect } from './utils/legacyRoutes'
+import { bareChatsRedirect, changesRedirect, chatsRedirect } from './utils/legacyRoutes'
 import { legacyAddonsHub } from './components/hub/hubConfig'
 import { useHubAuth } from './components/hub/useHubAuth'
 
@@ -193,6 +175,13 @@ import { useHubAuth } from './components/hub/useHubAuth'
 function ChatsRedirect() {
   const { pathname, search, hash } = useLocation()
   return <Navigate to={chatsRedirect(pathname, search, hash)} replace />
+}
+
+// Updates and Activity are the tabs of Changes now. The filter and the run of an
+// old address are kept, so a stored notification opens what it is about.
+function ChangesRedirect() {
+  const { pathname, search, hash } = useLocation()
+  return <Navigate to={changesRedirect(pathname, search, hash)} replace />
 }
 
 // /app/chats/<id> is a transcript. /app/chats with no id is the empty chat
@@ -213,6 +202,17 @@ function AgentRedirect() {
   return <Navigate to={`/app/agents/${encodeURIComponent(id)}`} replace />
 }
 
+// The old trigger pages open the editor of the automation.
+function NewTriggerRedirect() {
+  const { search } = useLocation()
+  return <Navigate to={`/app/automations/new${search}`} replace />
+}
+
+function TriggerRedirect() {
+  const { id } = useParams()
+  return <Navigate to={`/app/automations/${encodeURIComponent(id)}`} replace />
+}
+
 function BrowseRedirect() {
   const { '*': splat } = useParams()
   return <Navigate to={`/app/${splat || ''}`} replace />
@@ -221,6 +221,12 @@ function BrowseRedirect() {
 
 function Admin({ children }) {
   return <RequireAdmin>{children}</RequireAdmin>
+}
+
+// The layout route of the pages: it only passes App's outlet context on, so the
+// pages read it as before, and it holds the error element of a page.
+function PageOutlet() {
+  return <Outlet context={useOutletContext()} />
 }
 
 function AddonsShell() {
@@ -243,7 +249,8 @@ function DrawerGate({ children }) {
   const { builtin, status } = useNavigation()
   if (legacy) return <Feature feature="addons">{children}</Feature>
   if (loading || status === 'idle' || status === 'loading') return null
-  if (!isAdmin && !hasFeature('addons') && builtin.length === 0) return <Navigate to="/app" replace />
+  // The Plugins tab lives on this page: the plugins feature opens it too.
+  if (!isAdmin && !hasFeature('addons') && !hasFeature('plugins') && builtin.length === 0) return <Navigate to="/app" replace />
   return children
 }
 
@@ -298,10 +305,14 @@ const appChildren = [
   { path: 'skills', element: <Feature feature="chats"><Skills /></Feature> },
   { path: 'skills/new', element: <Feature feature="chats"><SkillEdit /></Feature> },
   { path: 'skills/edit/:layer/:name', element: <Feature feature="chats"><SkillEdit /></Feature> },
-  { path: 'triggers', element: <Feature feature="triggers"><AgentJobs /></Feature> },
-  { path: 'triggers/new', element: <Feature feature="triggers"><AgentTaskDetails /></Feature> },
-  { path: 'triggers/:id/edit', element: <Feature feature="triggers"><AgentTaskDetails /></Feature> },
-  { path: 'triggers/:id', element: <Feature feature="triggers"><AgentTaskDetails /></Feature> },
+  { path: 'automations', element: <Feature feature="triggers"><AgentJobs /></Feature> },
+  { path: 'automations/new', element: <Feature feature="triggers"><AutomationNew /></Feature> },
+  { path: 'triggers', element: <Navigate to="/app/automations" replace /> },
+  { path: 'automations/workflows/:wid', element: <Feature feature="triggers"><AutomationEditor /></Feature> },
+  { path: 'automations/:id', element: <Feature feature="triggers"><AutomationEditor /></Feature> },
+  { path: 'triggers/new', element: <NewTriggerRedirect /> },
+  { path: 'triggers/:id/edit', element: <TriggerRedirect /> },
+  { path: 'triggers/:id', element: <TriggerRedirect /> },
   { path: 'agent-tasks', element: <Feature feature="mcp_jobs"><ServerSwitch name="agent_jobs" to="/app/agents"><AgentTasks /></ServerSwitch></Feature> },
   { path: 'account', element: <Account /> },
   // The Add-ons drawer. A viewer without the addons feature still reaches it
@@ -312,7 +323,8 @@ const appChildren = [
     element: <AddonsShell />,
     children: [
       { path: 'addons', element: <DrawerGate><Addons /></DrawerGate> },
-      { path: 'addons/:addonId/*', element: <Feature feature="addons"><AddonRoute /></Feature> },
+      { path: 'addons/:addonId', element: <Feature feature="addons"><AddonPage /></Feature> },
+      { path: 'addons/:addonId/*', element: <Feature feature="addons"><SetupBar /><AddonRoute /></Feature> },
     ],
   },
 
@@ -324,6 +336,7 @@ const appChildren = [
   { path: 'collections', element: <Feature feature="collections"><Collections /></Feature> },
   { path: 'collections/:name', element: <Feature feature="collections"><Collections /></Feature> },
   { path: 'import-model', element: <Admin><ImportModel /></Admin> },
+  { path: 'gallery-simulator', element: <Admin><GallerySimulator /></Admin> },
   // The user's MCP connectors have a page of their own; the old address was a
   // tab of the messaging connectors.
   { path: 'mcp-connectors', element: <Feature feature="chats"><MCPConnectors /></Feature> },
@@ -338,13 +351,16 @@ const appChildren = [
     children: [
       { path: 'operate', element: <Admin><AdminOverview /></Admin> },
       { path: 'backends', element: <Admin><Backends /></Admin> },
-      { path: 'activity', element: <Admin><Activity /></Admin> },
-      { path: 'updates', element: <Admin><Updates /></Admin> },
+      { path: 'changes', element: <Admin><Changes /></Admin> },
+      // The two pages that Changes replaced: stored notifications link to them.
+      { path: 'activity', element: <Admin><ChangesRedirect /></Admin> },
+      { path: 'updates', element: <Admin><ChangesRedirect /></Admin> },
       { path: 'updates/backend/:name', element: <Admin><UpdateBackend /></Admin> },
       { path: 'settings', element: <Admin><Settings /></Admin> },
       { path: 'traffic', element: <Admin><TrafficOverview /></Admin> },
       { path: 'traffic/models', element: <Admin><TrafficModels /></Admin> },
-      { path: 'traffic/host', element: <Admin><TrafficHost /></Admin> },
+      // The host readings moved to the Workers page.
+      { path: 'traffic/host', element: <Navigate to="/app/nodes" replace /> },
       { path: 'traffic/prometheus', element: <Admin><Prometheus /></Admin> },
       { path: 'traces', element: <Admin><Traces /></Admin> },
       { path: 'traces/:id', element: <Admin><TracePage /></Admin> },
@@ -353,8 +369,11 @@ const appChildren = [
       { path: 'p2p', element: <Admin><P2P /></Admin> },
       { path: 'p2p/settings', element: <Admin><P2PSettings /></Admin> },
       { path: 'p2p/federation', element: <Admin><Federation /></Admin> },
+      { path: 'p2p/groups', element: <Admin><P2PGroups /></Admin> },
       { path: 'nodes', element: <Admin><Nodes /></Admin> },
       { path: 'nodes/add', element: <Admin><AddNode /></Admin> },
+      { path: 'nodes/join', element: <Admin><JoinInstance /></Admin> },
+      { path: 'nodes/split/:id', element: <Admin><SplitWorkerDetail /></Admin> },
       { path: 'nodes/:id', element: <Admin><NodeDetail /></Admin> },
       { path: 'scheduling', element: <Admin><Placement view="rules" /></Admin> },
       { path: 'scheduling/failover', element: <Admin><Placement view="failover" /></Admin> },
@@ -381,6 +400,7 @@ const appChildren = [
   { path: 'model-editor', element: <Admin><ModelEditor /></Admin> },
   { path: 'model-editor/:name', element: <Admin><ModelEditor /></Admin> },
   { path: 'ui-catalog', element: <Admin><UiCatalog /></Admin> },
+  { path: 'ui-catalog/loading', element: <Admin><RouteFallback /></Admin> },
   { path: '*', element: <NotFound /> },
 ]
 
@@ -388,15 +408,26 @@ export const router = createBrowserRouter([
   {
     path: '/login',
     element: <Login />,
+    errorElement: <RouteError />,
   },
   {
     path: '/invite/:code',
     element: <Login />,
+    errorElement: <RouteError />,
+  },
+  {
+    path: '/reset-password',
+    element: <Login />,
+    errorElement: <RouteError />,
   },
   {
     path: '/app',
     element: <RequireAuth><AddonRegistryProvider><NavigationProvider><App /></NavigationProvider></AddonRegistryProvider></RequireAuth>,
-    children: appChildren,
+    errorElement: <RouteError />,
+    // A page that fails is drawn inside the layout, so the sidebar stays and
+    // the person can go elsewhere. A failure of the layout itself (the
+    // notification panel, the header) reaches the error element above.
+    children: [{ element: <PageOutlet />, errorElement: <RouteError inline />, children: appChildren }],
   },
   // Backward compatibility: redirect /browse/* to /app/*
   {
@@ -409,5 +440,5 @@ export const router = createBrowserRouter([
   },
   // An address outside the app that is not a page: the same 404 page, so the
   // visitor gets a way back instead of the router's default error.
-  { path: '*', element: <NotFound /> },
+  { path: '*', element: <NotFound />, errorElement: <RouteError /> },
 ], { basename: routerBasename })

@@ -14,6 +14,8 @@ Distributed mode scales LocalAI across several machines. **PostgreSQL** holds th
 Distributed mode needs authentication and a **PostgreSQL** database. SQLite is not supported, because the node registry, the job store, and the other distributed state are PostgreSQL tables.
 {{% /callout %}}
 
+For one LocalAI that only needs the GPU of another machine, there is a smaller option with no PostgreSQL, no NATS and no required authentication: see [Workers on a single machine]({{% relref "/administration/worker-pool" %}}).
+
 ## Architecture Overview
 
 {{< diagram "distributed-mode-arch" "Distributed mode: clients reach a load balancer, then stateless frontends with a SmartRouter, then generic workers that each run one gRPC process per loaded model. The frontends and the workers share PostgreSQL, a broadcast bus (NATS or PostgreSQL) and optional S3. Workers attach over NATS, WebSocket or P2P and never connect to PostgreSQL." >}}
@@ -30,9 +32,12 @@ The SmartRouter uses **idle-first** scheduling with **preemptive eviction**:
 1. If the model is already loaded on a node, use it (per-model gRPC address).
 2. Drop any node without room to **store** the model on its models filesystem (see [Disk headroom](#disk-headroom)).
 3. If no node has the model, prefer nodes with enough free VRAM.
-4. Fall back to idle nodes (zero models), then least-loaded nodes.
-5. If no node has capacity, **evict the least-recently-used model with zero in-flight requests** to free a node.
+4. When the model has a size estimate and no node has that much free VRAM, **evict idle models on the one node where that makes room** (fewest evictions first). The models that eviction protects (in-flight requests, `min_replicas` floors, pinned models and failover targets) are never evicted for it. Nodes that report no GPU memory at all (CPU-only workers) stay eligible, since their fit cannot be judged from VRAM. When nothing can make room, the request fails with `503`, a `Retry-After` header and `no node has enough free memory for model ...`. The model is never placed on a GPU node that is known to lack the room. The registry does not know the memory of each replica, so the plan charges each loaded replica an equal share of the node's used VRAM; the worker's next heartbeat reports the real figure.
+   This strict fit does not apply when the estimate is read from a local model file (a GGUF file on the frontend). That estimate can be too high for some models, so it is advisory: the model goes to a node with that much free VRAM when there is one, and otherwise falls back as in step 5, without a refusal or an eviction for memory. The estimate uses the model's `cache_type_k` and `cache_type_v`.
+5. A model with no size estimate (or an advisory one) falls back to idle nodes (zero models), then least-loaded nodes, then, if no node has capacity, **evicts the least-recently-used model with zero in-flight requests** to free a node.
 6. If all models are busy, wait (with a timeout) for a model to become idle, then evict.
+
+The scheduler only plans an eviction while it chooses the node. The eviction runs after the frontend has claimed the load of the model on that node, and only if the model is still not loaded and the node still needs the room. A frontend that loses the claim to another frontend, or finds the model ready on another node, evicts nothing.
 7. When two nodes fit equally well, the **carrier weight** breaks the tie (see [Carrier weights](#carrier-weights)). A node that a frontend reaches only over a data-limited public relay is a last resort.
 8. Send the `backend.install` request, with the backend name and the model ID, to the worker. The worker starts a new gRPC process on a dynamic port.
 9. The SmartRouter calls gRPC `LoadModel` on the model-specific port and records the result in the database.
@@ -81,7 +86,30 @@ Every worker reports in its heartbeat the routes it was given, the routes it hol
 
 An MCP tool call that does not name an agent worker goes to an agent worker on NATS first (the queue group), and to an agent worker that holds a tunnel when no agent worker on NATS takes it. A call that names an agent worker goes on the routes of that worker: the NATS subject of the node (`mcp.<node>.tools.execute`, `mcp.<node>.discovery`), or its tunnel.
 
-The Workers page lists every machine of the cluster in one roster, with a chip for each connection it holds: **NATS**, **WebSocket** (the tunnel over a websocket) or **P2P**, each with its state. A P2P chip says the path (direct, hole-punched or relayed, with the round trip when it is known) and is marked *Limited* when the relay limits the data or the time of a connection. A connection that fails is a warning chip with the reason the worker gave. The inspector beside the roster shows the health of each connection of the chosen worker. A model-split worker is a row of the same roster, marked *Model-split*.
+The Workers page lists every machine of the cluster in one list. Each row opens the page of that worker and shows:
+
+- **Worker**: the name, the hardware and, only for an exception, a tag: **split** for a model-split worker, **keeps** or **unloads** for a worker that does not follow the cluster setting [for unloading idle models](#eviction-for-memory).
+- **Status**: one word (**Healthy**, **Degraded**, **Offline**, **Draining**, **Pending**) with the reason under it, for example **NATS down** or the time of a late heartbeat. A connection that works is not mentioned. A pending worker has its **Approve** button there.
+- **Models**: the models loaded on it.
+- **Throughput** shows the last 10 seconds of output beside a bar graph of the last hour. All rows use the same scale.
+- **GPU**, **Memory** and **GPU power**.
+
+Next to **List**, **Map** and **Running models**, the **History** view shows the
+tokens of the cluster for each day, the speed, the time to first token and the
+GPU energy, and a table of the workers over 7, 30 or 90 days.
+
+The fleet adds the [live output](#throughput-latency-power-and-gpu-telemetry) of each reporting worker once.
+Only complete readings for the latest sample time count. **Partial** shows how many workers report a current rate. For example, **1/4** means only one of four workers contributes to the total.
+Older servers show **Completed requests**. These rates never contribute to a live total.
+
+The **Storage** tab on the page of a worker shows what the worker keeps on disk, changes its storage limits without a restart and previews or runs a reclaim. See [the Storage tab of a worker]({{%relref "/administration/storage-reclaim#the-storage-tab-of-a-worker" %}}).
+
+Open a worker to see its hardware, version, status, and live readings.
+The four history charts share a cursor. Move it with the pointer or the arrow keys to compare output, GPU use, memory, and GPU power.
+Below them, check the time to first token, energy use, requests in flight, CPU, RAM, free disk space, and each model's speed.
+Use **Drain**, **Approve**, **Resume**, or **Remove** to manage the worker.
+
+Its tabs are **Backends**, **History** (the [stored history](#stored-history) day by day), **Logs** and **Settings**. **Settings** shows the health of each connection (**NATS**, **WebSocket**, the tunnel over a websocket, or **P2P**, with the path, the round trip and *Limited* when the relay limits the connection), the labels, the capacity and limits, and the choice about unloading idle models. A model-split worker has a page of its own with its path, the node it is attached to and its actions.
 
 ## Prerequisites
 
@@ -116,6 +144,7 @@ The frontend is a standard LocalAI instance with distributed mode enabled. These
 | Flag | Env Var | Default | Description |
 |------|---------|---------|-------------|
 | `--distributed` | `LOCALAI_DISTRIBUTED` | `false` | Enable distributed mode. Needs PostgreSQL. NATS is optional. |
+| `--local-inference` | `LOCALAI_LOCAL_INFERENCE` | `disabled` | Whether this frontend may run a model itself: `disabled` or `auto`. Also changeable at runtime with the `local_inference` setting. See [Local fallback on the frontend](#local-fallback-on-the-frontend). |
 | `--instance-id` | `LOCALAI_INSTANCE_ID` | auto UUID | Unique instance ID for this frontend |
 | `--peer-address` | `LOCALAI_PEER_ADDRESS` | *(found from the route to the database)* | `host:port` at which the other frontends and chat workers dial this one. A frontend publishes it so that a replica that does not hold the connection of a worker can reach the replica that does, and so that chat starts, chat replay and background jobs reach it. A frontend or chat worker that has none is not ready (`/readyz` answers `503`). Set it when the address found from the route to the database is not the one the other frontends should use. The link carries the credential of the replica and every request that it relays, so by default it is clear text. Use `--peer-tls` when the replicas sit behind TLS. |
 | `--peer-tls` | `LOCALAI_PEER_TLS` | `false` | Dial the other frontends over `wss` and not `ws`. Every frontend must then be reachable over TLS at the address it publishes with `--peer-address`, for example behind a reverse proxy that terminates TLS. A frontend that serves the API over TLS itself (`--tls-cert`, `--tls-self-signed`) dials `wss` without this flag. LocalAI warns at start-up when it publishes an address that is not on the local host and the link is clear text. |
@@ -136,11 +165,45 @@ The frontend is a standard LocalAI instance with distributed mode enabled. These
 | `--backend-install-timeout` | `LOCALAI_NATS_BACKEND_INSTALL_TIMEOUT` | `15m` | How long the frontend waits for a worker to acknowledge a backend install before considering the request stalled. It applies to every route. Raise it when workers pull large backend images over slow links. If a worker takes longer than this, the operation shows as "still installing in background" in the admin UI and clears once the worker finishes. |
 | `--backend-upgrade-timeout` | `LOCALAI_NATS_BACKEND_UPGRADE_TIMEOUT` | `15m` | Same as the install timeout, applied to backend upgrades (force-reinstall). |
 | `--model-load-timeout` | `LOCALAI_NATS_MODEL_LOAD_TIMEOUT` | *(derived from checkpoint size)* | Pins the deadline for the `LoadModel` gRPC call the frontend issues to a worker. Leave it unset: by default the deadline is **derived from the checkpoint's on-disk size** (see below), which is what the worker actually spends its load time reading. Set it only to pin a specific budget: the value is then used verbatim, including when it is *shorter* than the derived one, so an operator who wants fast failure gets it. |
+| *(env only)* | `LOCALAI_MODEL_LOAD_STALL` | `5m` | How long a running cold load may make no progress (no new phase, file or bytes) before a request starts a load of the same model on another node that matches the model's rule, instead of waiting for it. Set to `0` to always wait for the running load. See [Requests for a model that is still loading](#requests-for-a-model-that-is-still-loading). |
 | *(env only)* | `LOCALAI_MODEL_LOAD_WAIT` | `60s` | How long an inference request waits for a model that is still cold-loading onto a worker before it is answered with `503`, a `Retry-After` header and live staging progress. The request is served the moment the model becomes ready, so a model already most of the way staged needs no client retry. Set to `0` to wait as long as the load takes: only safe when no ingress or load balancer with an idle timeout sits in front. See [Requests for a model that is still loading](#requests-for-a-model-that-is-still-loading). |
 | `--node-heartbeat-checkpoint` | `LOCALAI_NODE_HEARTBEAT_CHECKPOINT` | `60s` | Minimum gap between **durable** heartbeat writes for a worker node. A beat that only carries a fresher timestamp is kept in memory until this interval elapses instead of being written to PostgreSQL; every reported field is compared against the value last written rather than merely tested for presence, so a node's first beat, a changed total VRAM / total disk / GPU vendor, and a free VRAM / RAM / disk reading that has moved more than 256 MiB from the written value all still write immediately, and a node that is not active is never suppressed. Set it below the worker's `--heartbeat-interval` to restore a write per beat. See [Heartbeat writes and stale-node detection](#heartbeat-writes-and-stale-node-detection). |
 | `--stale-node-threshold` | `LOCALAI_STALE_NODE_THRESHOLD` | `5m` | How long a node may go without a **durable** heartbeat before the health monitor marks it `offline`. Because `--node-heartbeat-checkpoint` holds back a beat that only carries a fresher timestamp, this has to stay comfortably wider than that interval: raising the checkpoint without raising this marks healthy, beating nodes offline. Neither the per-model gRPC health check nor request-time failure reads `last_heartbeat`, so neither is affected by this knob. See [Heartbeat writes and stale-node detection](#heartbeat-writes-and-stale-node-detection). |
+| `--drain-timeout` | `LOCALAI_DRAIN_TIMEOUT` | `10m` | How long a [drained](#draining-a-node) worker keeps the models it serves while their replacements load on other nodes. After it, what is left on the node is removed. A drain request can set its own deadline with `?timeout=`. |
 | `--model-config-resync-interval` | `LOCALAI_MODEL_CONFIG_RESYNC_INTERVAL` | `30s` | How often each frontend compares its model configs with the shared models directory, to apply a change whose NATS message it missed. A frontend that missed a message serves the old config for at most this long. See [Model configs across frontends](#model-configs-across-frontends). |
 | `--expose-node-header` | `LOCALAI_EXPOSE_NODE_HEADER` | `false` | When enabled, inference responses carry an `X-LocalAI-Node` header with the ID of the worker node that served the request. Coverage spans the OpenAI-compatible endpoints (chat completions, completions, embeddings, audio transcriptions, audio speech / TTS, image generations, image inpainting), the Jina rerank endpoint (`/v1/rerank`), the VAD endpoints (`/v1/vad`, `/vad`), and the Anthropic Messages (`/v1/messages`) and Ollama (`/api/chat`, `/api/generate`, `/api/embed`) shims. Useful for debugging, observability and load-balancer attribution. Off by default: the node ID reveals internal cluster topology and should not be exposed on a public endpoint. Best-effort: under heavy concurrency for the same model across multiple replicas, the header may reflect a recent routing decision rather than this exact request's. Acceptable for observability and debugging. |
+
+### Local fallback on the frontend
+
+By default a distributed frontend never runs a model itself. When no worker can serve a request, the client gets `503` with a `Retry-After` header.
+
+`--local-inference=auto` (or the `local_inference` setting, **Settings → Swarm and sharing → Inference placement**, option "Workers, then this machine") lets the frontend load a model itself in one case only. All of these must hold:
+
+- The scheduler found no node for the model.
+- No backend node is `healthy` or `draining`.
+- No scheduling rule governs the model. A rule always wins, also when its nodes are away.
+- The backend of the model is installed on the frontend. Backend installs in distributed mode go to the workers, so most frontends have no backend. Such a frontend keeps answering `503`.
+
+In every other case the answer is the same as with `disabled`. A full or busy cluster, a model that does not fit, model swap off, a load in progress and a worker that failed to load never move a model to the frontend.
+
+A model that the frontend loads is subject to the limits of the frontend, as on a single install: `--max-active-backends`, concurrency groups, model swap, the watchdog and the cooldown after a failed load.
+
+The scheduler is still asked first on every request. When a worker can serve the model again, the request goes to the worker and the frontend stops its own copy after the running calls end. The frontend holds a copy only for itself: with several frontends, each one can load its own.
+
+If you change the setting back to `disabled`, a copy that already runs on the frontend is no longer used. It stays loaded until a worker serves the model, the watchdog or the model limit stops it, or you stop the model.
+
+What applies to a copy that the frontend runs:
+
+- A change of the model configuration stops the copy, so that the next request loads it with the new configuration. Each frontend stops its own copy.
+- Its output is on `GET /api/backend-logs` and `GET /api/backend-logs/:modelId` of that frontend. The logs of a worker stay on `/api/nodes/:id/backend-logs`.
+- How its last load ended is on `GET /api/load-outcomes`, next to the loads on the workers (see [Outcomes of model loads](#outcomes-of-model-loads)).
+- The frontend is not a node: it has no row on the **Workers** page, and you cannot drain, label or remove it. **This controller** on that page opens its memory, disk and CPU readings, and the models that it runs now.
+
+Limits to know:
+
+- Backend install, upgrade and delete go to the workers, never to the frontend. A backend must already be on the disk of the frontend, for example in its image.
+- When the watchdog or the model limit stops a copy on the frontend, the replicas of that model on the workers are unloaded too.
+- A frontend does not see the copy that another frontend runs. `POST /backend/shutdown` stops the copy of the frontend that answers, and the worker replicas.
 
 ### Add-ons
 
@@ -151,6 +214,27 @@ to it and hold no add-on state. The library sources and the backend library
 installs also go through the owner: a frontend follows the owner's sources and
 installs backends on its own node. See
 [Running the owner as its own workload]({{% relref "/addons/contract-reference/owner#running-the-owner-as-its-own-workload" %}}).
+
+**What works with add-ons in this setup.** The owner holds the state that add-ons
+write: the registry credentials, the branding layer and the setup state. They run
+on the owner in every topology, and a frontend shows the result. A frontend reads
+the branding layer from the owner and applies a change within about 15 seconds
+(see [Owner forwarding]({{% relref "/addons/contract-reference/owner-forwarding#the-branding-route" %}})).
+The setup page opens for an administrator on any frontend. These operations work
+on one node only, so they are not available: `system.info`, `models.recommend`,
+`models.install`, `models.status`, `backends.list`, `backends.install`,
+`backends.upgrade`, `backends.status`, `settings.updates.get` and
+`settings.updates.set`. The install dialog lists them as not available. An
+add-on that requires one cannot be installed here. See
+[Host operations]({{% relref "/addons/contract-reference/host-operations#what-an-add-on-gets-when-an-operation-is-not-available" %}}).
+
+**Private sources.** A signed add-on can declare a library source of its own, and
+the owner can hold a credential for it. A frontend does not register the fixed
+sources that signed add-ons declare. The owner does not send credentials to
+frontends or workers, so a source that needs one is read by the owner only. If a
+frontend cannot read a gallery, it skips that gallery with a warning in the log and
+lists the others. The web UI names the skipped galleries on the Models and
+Backends pages. See [the gallery listing]({{% relref "/models#how-to-install-a-model-from-the-repositories" %}}).
 
 The owner must join distributed mode with the same `--nats-url`, registration token
 and PostgreSQL database as the frontends. Then it takes part in the leader locks and
@@ -179,27 +263,113 @@ The per-GiB rate is deliberately pessimistic (it corresponds to reading weights 
 
 The size is measured from the model files on the frontend's disk, over the same set of paths that get staged to the worker. If those files are not present locally (a backend handed a bare HuggingFace repo id fetches its own weights on the worker) there is nothing to measure and the budget stays at the plain 5m default. Pin `LOCALAI_NATS_MODEL_LOAD_TIMEOUT` for those models if their load is slow.
 
-When the budget *is* exceeded, the error names the budget, the checkpoint size it was derived from, and the knob that overrides it, instead of surfacing a bare `context deadline exceeded`.
+A model can set its own budget with `load_timeout` in its config (a duration such as `40m`). It wins over both the derived budget and `LOCALAI_NATS_MODEL_LOAD_TIMEOUT` for that model:
+
+```yaml
+name: big-model
+backend: llama-cpp
+load_timeout: 40m
+```
+
+When the budget *is* exceeded, the error names the phase, the budget, where the budget came from (the model's `load_timeout`, `LOCALAI_NATS_MODEL_LOAD_TIMEOUT` or the checkpoint size) and the settings that change it, instead of surfacing a bare `context deadline exceeded`.
+
+### Load phases and their deadlines
+
+A cold load is judged by its progress, not by one deadline for the whole load. It runs in phases, and each phase has its own budget. The clock restarts when the next phase starts, so the time an earlier phase took never counts against a later one:
+
+| Phase (`state`) | What runs | Budget |
+|---|---|---|
+| `pending` | Node selection and replica allocation. | The starting budget of the load, `max(backend-install-timeout + model-load-timeout + 5m, 25m)`, 25m with the defaults. |
+| `installing` | The worker installs the backend, starts its process and waits for the first gRPC health check. | `LOCALAI_NATS_BACKEND_INSTALL_TIMEOUT` + 1m (16m with the defaults), and never more than the starting budget. The install's own timeout fires first, so its error reaches the caller. |
+| `staging` | Model files go to the worker. | A 5-minute stall window that restarts every time staging does real work (see below). |
+| `loading` | The backend's `LoadModel` call. | The model's `load_timeout`, else `LOCALAI_NATS_MODEL_LOAD_TIMEOUT`, else the budget derived from the checkpoint size (see above). A backend that reports load progress extends it while the progress moves; see [Load progress from the backend](#load-progress-from-the-backend). |
+
+When the `LoadModel` call returns, the load is done and the job ends. The phase, when it started and its budget are on the load job, in the `503` body and in `GET /api/models/{id}/load-status` (`state`, `phase_started_at`, `phase_budget_seconds`), and the chat shows them while a reply waits for the model.
+
+When a phase runs out of budget, the load fails with an error that names the phase and its budget (for example `the loading phase did not finish within its budget of 28m20s`). The worker stops the backend process of that load, so a backend that spins inside `LoadModel` does not keep the node busy, and the job is released: a request can then load the model on another node at once, and on the same node after the stop window.
+
+The worker does not use the I/O or the CPU time of the backend process to extend a deadline. Both are unreliable signals: a checkpoint on a network filesystem reads in bursts the worker cannot see, and a thread that spins on the CPU is not progress. The worker reports one hint from the I/O of the process on Linux, `weights_read`, which is true when the process read from storage and then stopped reading for a while. It only helps to read a load that is stuck after its weights were read, and it changes no deadline.
+
+The phase state lives on the load job row in the database, so every frontend reports the same phase (the job row is shared state; the frontend that owns the load writes it).
+
+### Load progress from the backend
+
+A backend can report how far its `LoadModel` has got through the optional `LoadProgress` gRPC call. While a load runs, the worker asks for it every 2 seconds and sends the value to the frontend with each renewal of the load. Progress that advances counts as progress of the `loading` phase: it pushes the deadline out by the full phase budget. Progress that stops moving does not, so a backend that stops at 99% still fails when the phase budget runs out after the last advance. A backend that does not implement the call answers `UNIMPLEMENTED` and keeps working; its load has the plain phase budget.
+
+The value is in `load_progress` (percent) in the `503` body and in `GET /api/models/{id}/load-status`, and the chat shows it as a progress bar while a reply waits for the model.
+
+| Backend | Reports load progress |
+|---|---|
+| `llama-cpp` (and its CPU and GPU variants) | Yes: llama.cpp's own load progress, over the text model, a draft or MTP model and the multimodal projector. |
+| Every other backend | No: the `loading` phase has its budget only. |
 
 ### The cold-load lock ceiling
 
-The router also bounds how long a single cold load may hold the per-model advisory lock, so a worker that dies mid-install cannot pin every other replica's request for that model. That bound is **derived**, not configured, and it is based on *progress* rather than on wall-clock time.
-
-The load starts with a base budget of `max(backend-install-timeout + model-load-timeout + 5m, 25m)`, with the defaults, `15m + 5m + 5m = 25m`. That budget covers the steps that report no progress: node selection, backend install, and the remote `LoadModel` call. Raising either timeout widens it in step, so a longer load deadline is never clipped.
-
-That base is the hold's *starting* budget, not its maximum. Because the derived load budget above can exceed it (a 70 GB checkpoint's 28m20s against a 25m base) the hold is widened again as the router enters the load phase, by the derived budget plus the same 5m of slack. Without that step the ceiling would cancel a load that was still comfortably inside its own deadline.
+The router also bounds how long a single cold load may hold the per-model advisory lock, so a worker that dies mid-install cannot pin every other replica's request for that model. That bound is the sum of the phase budgets above, and it is based on *progress* rather than on wall-clock time: no phase can go silent for longer than its budget.
 
 While **model files are staging**, however, the deadline extends every time staging does real work, and expires only once staging has been silent for a 5-minute stall window. Real work means uploaded bytes, and also the resumable-upload verify phase: when a shard is already present on the worker from an earlier attempt, the frontend HEADs it and hashes the local copy to confirm it matches, then skips the transfer. That phase uploads nothing at all, on a 70 GB model resuming with 56 GB already staged it ran for six-plus consecutive minutes at ~45s per shard, so hashing counts as progress too. Otherwise a resumed transfer would be mistaken for a wedged one. Staging time is a function of checkpoint size and available bandwidth, not a constant: a 70 GB model at 26 MB/s needs about 45 minutes, and a 600 GB checkpoint needs hours. A fixed ceiling would therefore be a model-size cliff, every increase just moves the cliff to the next larger model. Extending on progress means a large model transfers for as long as it legitimately needs, while a worker that dies mid-transfer still releases the lock within the stall window.
 
-An absolute cap of 24h ends the hold even if progress keeps arriving, so a degenerate peer trickling a few bytes at a time cannot pin the lock forever. No configuration is needed for either value; both are sized well above any legitimate transfer.
+An absolute cap of 24h ends the hold even if progress keeps arriving, so a degenerate peer trickling a few bytes at a time, or a backend that reports a tiny load progress forever, cannot pin the lock forever. No configuration is needed for either value; both are sized well above any legitimate transfer.
+
+### Outcomes of model loads
+
+The server records how the last load of each model ended on each worker: loaded or failed, when it started and ended, and the error. `GET /api/load-outcomes` (administrators only) lists the records, the newest first:
+
+```json
+{
+  "outcomes": [
+    {
+      "model": "qwen3-8b",
+      "node_id": "6f1c...",
+      "node_name": "worker-a",
+      "replica": 0,
+      "backend": "llama-cpp",
+      "status": "failed",
+      "error": "loading model ... out of memory",
+      "started_at": "2026-12-20T09:02:01Z",
+      "ended_at": "2026-12-20T09:02:09Z"
+    }
+  ]
+}
+```
+
+A record without `node_id` is a load that the server itself ran. A single server gives the same list, with those records only. The Logs page and **Needs you** on the Overview page use the list.
+
+- The next load of the model on the same worker replaces its record. A successful load clears the failure.
+- `POST /api/load-outcomes/dismiss` with `model`, `node_id` and the `ended_at` of the record hides a failure from **Needs you** for every administrator. The server answers 409 when a newer load has ended since.
+- A load that somebody cancelled, or that a change of the configuration stopped, leaves no record. A load for which no worker was found leaves no record either: it never started on a worker.
+- The records of a deleted model or of a removed worker are not listed.
+
+The records are shared state in memory: the frontend that ran the load sends the record to the other frontends over the broadcast bus, and nothing is stored in the database. Two effects follow. A frontend that starts later lists only the loads that end after its start, so two frontends can differ until each model loads again. When the last frontend stops, the records are gone.
+
+### Processes and logs of the workers
+
+A worker keeps its own logs, on its own disk. It also reports the records of its backend processes, without any log text: when each one started, whether it runs, and [how it ended]({{% relref "/models/backends#how-a-process-ended" %}}). The report goes with the heartbeat after a change, and every 10 minutes. The frontends store the last report of each worker in the database, at most 100 processes, so every frontend shows the same, also when the worker is gone. `GET /api/backend-runs` (administrators only) lists them with the processes that this frontend itself started, and `POST /api/backend-runs/dismiss` with `node_id` and `id` hides a crash from **Needs you** for every administrator.
+
+What you see of a worker that does not answer:
+
+- The processes of its last report, with the time of the report. A process that ran then is shown as not known, because nobody sees what happens to it now.
+- The end of a log, but only when somebody opened that log on the same frontend before: `GET /api/nodes/{id}/backend-logs/{model}/last-known`. The viewer marks these lines as not live and gives the time of the last read. They are at most 500 lines for each log, 50 logs in total, for 24 hours, in the memory of that frontend. A frontend never copies a log that nobody opened, so most logs are readable again only when the worker is back.
+
+When you shut down a worker, it stops its backends after it left the cluster. The frontends learn how they ended when the worker is back.
+
+With workers of an earlier version:
+
+- They report no processes, so their logs have no rows for starts and ends, and their crashes are not listed.
+- They do not store their logs.
+- An earlier frontend gives no reason for a stop, so the worker records it as an unload.
+
+During a [zero-retention request]({{% relref "/features/chats-and-agents/incognito" %}}) the frontend asks the worker not to record the output of the backend. If the worker cannot be asked, the frontend logs a warning and the request goes on.
 
 ### Requests for a model that is still loading
 
 A cold load in distributed mode is a long-running background job: install the backend, stage multi-GB model files to the worker, then load the checkpoint. Staging a 35.7 GB GGUF onto a fresh worker takes roughly twenty minutes on a fast LAN, far longer than any HTTP request can be held open.
 
-So the load does **not** run on the request. The first request for an unloaded model claims a durable **model load job** (that claim takes milliseconds and is the only part that holds the per-model advisory lock) and the job then runs in the background on the frontend replica that claimed it. Every other request for the same model, on any replica, attaches to that job as a waiter:
+So the load does **not** run on the request. The first request for an unloaded model chooses a node, then claims a durable **model load job** for the model on that node (that claim takes milliseconds and is the only part that holds the job's advisory lock), and the job then runs in the background on the frontend replica that claimed it. Every other request for the same model, on any replica, attaches to that job as a waiter:
 
 - It is **served the moment the model is ready**, with no client-side retry. A model already 90% staged usually needs no second request.
+- Load jobs are kept **per model and node**. A slow load on one node never blocks a load of the same model on another node: the replica reconciler skips the nodes that already run or hold a load of the model, chooses a different node for each load it needs, one after the other, and then runs the loads in parallel, up to what `min_replicas` needs, and counts the loads in progress toward the floor. A request waits on the load that is furthest along on a node that matches the model's rule. It starts a load on another matching node only when there is no such load, or when that load made no progress (no new phase, file or bytes) for `LOCALAI_MODEL_LOAD_STALL` (default `5m`). A checkpoint load reports no progress while the backend reads its weights unless the backend reports load progress (see [Load progress from the backend](#load-progress-from-the-backend)), so a load that stays in `loading` longer than that without it counts as stalled. When no other node can take the model, the request keeps waiting on the stalled load.
+- It is also served by **any ready replica** of the model on a node that matches the model's rule, checked on every poll (every 2 seconds). When another node finishes first (for example a replica the reconciler loaded), the request is served from it and stops waiting; the job it waited on keeps running.
 - It never starts a duplicate load and never blocks on the database lock. (Before this split, concurrent requests blocked on `pg_advisory_lock` for the whole load and were killed by the PostgreSQL role's `statement_timeout` (`SQLSTATE 57014`) so from the operator's seat the model simply never loaded.)
 - If the load fails, the waiter gets the *real* cause (`worker out of disk`), not an anonymous timeout.
 - If the client disconnects, the load keeps going. It belongs to the job record, not to the request.
@@ -232,9 +402,11 @@ When the wait budget (`LOCALAI_MODEL_LOAD_WAIT`, default `60s`) runs out, the re
 }
 ```
 
-The `error` envelope keeps OpenAI clients working unchanged; `loading` is additive, so a client that understands it renders progress instead of an error. `eta_seconds` is derived from the job's own observed transfer rate and is **omitted rather than guessed** until enough bytes have moved for that rate to mean anything, a confidently wrong ETA on a twenty-minute wait is worse than none. `state` is one of `pending` (choosing a node), `installing`, `staging` (transferring files) or `loading` (the worker is reading the checkpoint).
+The `error` envelope keeps OpenAI clients working unchanged; `loading` is additive, so a client that understands it renders progress instead of an error. `eta_seconds` is derived from the job's own observed transfer rate and is **omitted rather than guessed** until enough bytes have moved for that rate to mean anything, a confidently wrong ETA on a twenty-minute wait is worse than none. `state` is one of `pending` (choosing a node), `installing`, `staging` (transferring files) or `loading` (the worker is reading the checkpoint). When the model loads on several nodes at once, the body, `load-status` and the operations list of the UI report the load that is furthest along: a running load before a failed one, then the later phase, then the higher progress.
 
-The chat UI renders this state inline and retries automatically once the model reports ready. Poll `GET /api/models/{id}/load-status` for the same `loading` object at any time.
+The chat UI renders this state inline and retries automatically once the model reports ready. Poll `GET /api/models/{id}/load-status` for the same `loading` object at any time. When `{id}` is a [model alias]({{% relref "/models/model-aliases" %}}), it reports the load of the target model, and `model` in the response names the target. The user's model allowlist applies to the alias name, as it does for inference. When `{id}` is a [failover chain]({{% relref "/models/model-failover" %}}), it reports the load of the chain target that is furthest along, or of the pinned target when the chain is pinned. The allowlist applies to the chain name. As for inference, `load-status` and `load-cancel` ignore a `:latest` suffix when they look up the model, but the allowlist applies to the name as sent. When the user's model allowlist does not include the model, `load-status` answers `404`, the same as for a model with no load.
+
+An agent chat turn (the chats and agents of the web UI, triggers, jobs and connectors) waits for the load as well. Each `503` with `model_loading`, and each `503` or `429` with a `Retry-After` header, makes the turn wait for the `Retry-After` time (at least 1 second, at most 60 seconds, 5 seconds when the header is absent) and send the request again. These answers do not count as model failures. A spent quota (`429` with `quota_exceeded`) and a model held after a failed load (`503` with `model_loading` and a `loading.state` of `failed`) still end the turn at once, with the cause of the failure. The turn waits at most `LOCALAI_CHATS_MODEL_LOAD_WAIT` in total (default `15m`). After that it ends with the reason "the model is still loading" when the last answer was a load in progress, and you can try again later. When the last answer was another `503` or `429` (no node with room for the model, a model upgrade, a model at capacity), the turn ends with the message of that answer instead. Other `5xx` answers still count as failures, and four in a row end the turn.
 
 {{% callout style="note" %}}
 A frontend replica that dies mid-load does not wedge the model: the job row carries a lease, and a job whose lease ran out is failed and then released. The lease is renewed on a timer, not on byte progress, because a checkpoint load legitimately transfers zero bytes for many minutes.
@@ -259,7 +431,7 @@ When a load fails after remote work may have started (a timeout, a cancel, a los
 | Stop window | 150 s | How long a failed load holds the model if the worker never confirms |
 | Report window | 15 s | How long a failure with confirmed-ended work is kept |
 
-A model held by a failed job answers `503` with `Retry-After` set to the seconds until the hold ends, and the real cause in the body.
+A failed job holds its node, not the whole model. A request for a model whose only matching nodes are held answers `503` with `Retry-After` set to the seconds until the hold ends, and the real cause in the body; a matching node without a hold can take a new load at once.
 
 #### Cancelling a load
 
@@ -271,11 +443,13 @@ A model held by a failed job answers `503` with `Retry-After` set to the seconds
 
 | Status | Meaning |
 |--------|---------|
-| `200` | `state: stopped` (the worker confirmed) or `state: gone` (no such load any more) |
+| `200` | `state: stopped` (the worker confirmed) or `state: gone` (no such load any more, even when another load of the model runs, for example on another node) |
 | `202` | `state: stopping`. The cancel is recorded and the stop is pending. The model is released after `retry_after` seconds regardless. |
 | `400` | The body is not `{"job_id": "..."}` |
 | `404` | Unknown model, or the server is not distributed |
-| `409` | A different attempt is current. The body carries its `current_job_id`. |
+| `409` | A different attempt replaced the one named on its node while the cancel ran. The body carries its `current_job_id`. |
+
+When `{id}` is a [model alias]({{% relref "/models/model-aliases" %}}), the load of the target model is cancelled. The load is shared, so this also affects requests that use the target or another alias of it. When `{id}` is a failover chain, the attempt named by `job_id` is cancelled under whichever target has it. The chain can then try its next target, which can start another load.
 
 The call is idempotent. A repeat retries the stop and never extends the hold. A load that has not been placed on a node yet can be cancelled too. Unloading a model on a node, draining a node, and removing a node all cancel the loads placed there through the same stop path, and an unload still unloads the loaded replicas. The replica rows of a cancelled attempt are removed as soon as the worker confirms the stop. The `cancel_model_load` tool of the assistant calls the same service.
 
@@ -283,7 +457,19 @@ The call is idempotent. A repeat retries the stop and never extends the hold. A 
 
 #### Rolling upgrades
 
-Upgrade the frontends first. A worker that predates operations ignores the new request fields and does not report `reports_operations`. The frontend then treats the node as legacy: it cannot confirm a stop, so a failed load holds the model for the 45 minute load deadline, as it did before leases existed, and never longer. For such a node the stop, including a cancel, is sent by exact process address, never by model name. If the address is not known, no stop is claimed, and the model is held for the 45 minutes. A new worker that gets an install from an older frontend tracks it as an anonymous operation: it kills it at its deadline only, never for missing renewals.
+Upgrade the frontends first. The first frontend of this version that starts moves the key of the `model_load_jobs` table from the model alone to the model and the node, keeping the rows. An older frontend that still runs during the upgrade claims a model without naming a node, so it does not see the loads of a newer frontend on a node, and the two may load the model on the same node once; finish the frontend upgrade before relying on per-node loads. A worker that predates operations ignores the new request fields and does not report `reports_operations`. The frontend then treats the node as legacy: it cannot confirm a stop, so a failed load holds the model for the 45 minute load deadline, as it did before leases existed, and never longer. For such a node the stop, including a cancel, is sent by exact process address, never by model name. If the address is not known, no stop is claimed, and the model is held for the 45 minutes. A new worker that gets an install from an older frontend tracks it as an anonymous operation: it kills it at its deadline only, never for missing renewals.
+
+**Backend upgrades need workers that serve `backend.upgrade`.** A frontend never falls back to a forced `backend.install` for a worker that does not serve the upgrade subject. Such a worker fails the upgrade with an error that says the worker is too old. The node stays healthy, and a queued upgrade for it waits, without counting a failed attempt, and is tried again every 15 minutes. This is a hard break for old workers: upgrade the workers with the frontend.
+
+**A worker keeps its backend build until the new one starts.** On `backend.upgrade` the worker stops the processes of the backend, installs the new build, and starts it once under a process of its own, with the same readiness check (30 seconds) as a model load. When it answers, the worker keeps the previous build for a roll back (or deletes it, when `keep_previous_versions` is off on the frontend). When it does not, the worker puts the previous build back and registers it. In both cases it then starts the processes it stopped again, on the build that is in place, with no model loaded (the next load uses them). None of this talks to NATS, so it works the same on a worker that holds only a tunnel.
+
+**Rolling a backend back.** Each worker keeps the previous build on its own disk, one for each backend. A roll back from the [history of the Changes page]({{% relref "/administration/activity#roll-back" %}}) puts it back on every worker that keeps one, over the control verb `backend.previous`, with the same start check. The dialog and the job name each node that stays as it is: one whose worker is older and does not know the verb, one that keeps no previous build (for example because it installed the backend later), and one that does not answer. Nothing is queued for a node that is away: it keeps its version, and the update list shows that the nodes differ. Queued upgrades of the backend that still wait for a node are dropped, because they would undo the roll back. When no node that keeps the build answers, no roll back is offered. Older workers and newer frontends work together: such a worker keeps no build, and nothing else changes. Deleting a kept version deletes it on the workers that answer.
+
+The answer of the worker says what happened, on every route (NATS, and the tunnel over a websocket or P2P): `code` (the `error_key` of the step that failed), `rolled_back`, `verified` (the new build answered), `cause` (the last output of a build that did not start, at most 512 bytes), and `restarted_process_keys`. The frontend keeps the outcome of each node: in the job status, each entry of `nodes` has a `status` (`success`, `error`, `rolled_back`, `unconfirmed` or `queued`) and an `error_key`. The job has `rolled_back: true` when every node that failed rolled back. A rolled back upgrade is not retried by the reconciler, because the same build would fail the same way.
+
+An upgrade whose reply never arrives (a timeout, or a tunnel that drops after the worker took the request) is `unconfirmed`: it is not reported as failed or as updated, the job has `unconfirmed: true`, and the queued intent stays until the reconciler or a check of the node settles it.
+
+The new reply fields are a hard break too: frontend and workers must run the same version. A frontend reads an older worker's failed upgrade as `unknown`.
 
 ### Broadcast size limit
 
@@ -293,7 +479,7 @@ This matters only if your NATS server sets `max_payload` above 8 MiB. The defaul
 
 ### NATS JWT authentication (recommended for production)
 
-By default, NATS connections are anonymous: any client that can reach port `4222` may publish control-plane subjects such as `nodes.<id>.backend.install`. Enable JWT auth to scope workers to their own node subjects and give the frontend a dedicated service credential.
+By default, NATS connections are anonymous: any client that can reach port `4222` may publish control-plane subjects such as `nodes.<id>.backend.install`. It can also read the messages to every worker, which with the [cluster copy of the prompt cache]({{%relref "/models/disk-prompt-cache" %}}) on S3 include download URLs of cached prompts. Enable JWT auth to scope workers to their own node subjects and give the frontend a dedicated service credential.
 
 | Flag | Env Var | Description |
 |------|---------|-------------|
@@ -346,6 +532,9 @@ For multi-host deployments where workers don't share a filesystem, S3-compatible
 | `--storage-region` | `LOCALAI_STORAGE_REGION` | `us-east-1` | S3 region |
 | `--storage-access-key` | `LOCALAI_STORAGE_ACCESS_KEY` | *(empty)* | S3 access key |
 | `--storage-secret-key` | `LOCALAI_STORAGE_SECRET_KEY` | *(empty)* | S3 secret key |
+| `--storage-accept-blob-backend` | `LOCALAI_STORAGE_ACCEPT_BLOB_BACKEND` | *(empty)* | Accept a planned switch of the Files blob backend to `filesystem` or `objectstore`. Set it for one start only. See [Shared filesystem for Files]({{% relref "/administration/chats-deployment#shared-filesystem-for-files" %}}) |
+
+The workers have the credentials of this bucket. The [cluster copy of the prompt cache]({{%relref "/models/disk-prompt-cache#s3-bucket-for-the-prompt-cache" %}}) uses it too, so a compromised worker can read the cached prompts of every user there. To isolate them, give the cluster copy a bucket with credentials of its own (`LOCALAI_PROMPT_CACHE_STORAGE_*`, on the frontends only).
 
 When S3 is not configured, model files are transferred directly from the frontend to workers via **HTTP** - no shared filesystem needed. Each worker runs a small HTTP file transfer server alongside the gRPC backend process. This is the default and works out of the box.
 
@@ -391,6 +580,10 @@ during installation as well as the committed snapshot.
 
 {{% callout style="warning" %}}
 The worker HTTP file transfer server is authenticated by a data plane token that the frontend derives from `LOCALAI_REGISTRATION_TOKEN` and hands to the worker at registration. If the frontend has no registration token, the token is **empty** and the server **fails open** - anyone who can reach the port gets read/write access to the worker's models/staging/data directories (a remote model-poisoning / exfiltration vector). The worker logs a loud warning at startup in this case. Always set `LOCALAI_REGISTRATION_TOKEN` in distributed mode, and set `LOCALAI_DISTRIBUTED_REQUIRE_AUTH=true` (frontend **and** workers) to make a missing token *or* missing NATS credentials a hard startup error rather than a silent fail-open. Firewall the file-transfer port (gRPC base − 1) so only the frontend can reach it.
+
+The frontend hands the data plane token to an **approved** node. A node that waits for [approval](#node-approval) gets the answer `worker_token_held: true`, and the worker then registers again every few seconds until an admin approves the node. Until then the worker starts no file server and no backend, and nothing of it listens. After the approval it gets the token and starts, with no restart. A worker that registers with the registration token itself derives the data plane token from it, so it does not wait.
+
+**Upgrade.** Upgrade the workers with the frontend. A worker of an earlier version does not know `worker_token_held`: it starts its servers once, with the value of its first registration. For a node that waits, that value is a random one that the frontend made for that answer, so the worker serves nobody, and it must be **restarted after it is approved**. Workers that are approved already, workers that register with the registration token, and frontends that approve nodes at once are not affected.
 {{% /callout %}}
 
 ### Automatic backend updates
@@ -436,8 +629,8 @@ several workers, a roll-up of how far the fan-out has got, `Node 3 of 5`.
 Per-file byte counts are not on the tab; they are in the per-node detail
 below.
 
-The per-node detail is on the **Admin → Activity** page
-([Activity]({{% relref "/administration/activity" %}})). When an install targets
+The per-node detail is on the **Running** tab of **Admin → Changes**
+([Changes]({{% relref "/administration/activity" %}})). When an install targets
 more than one worker, an **N nodes** tag appears on the operation card, with
 one row per worker showing:
 
@@ -478,17 +671,35 @@ This worker holds one route: the WebSocket tunnel to the frontend. Add `--nats-u
 |------|---------|---------|-------------|
 | `--addr` | `LOCALAI_ADDR` | *(empty)* | Address where this worker is reachable (`host:port`). The port is the base for gRPC backends. A worker on the tunnel only with no address binds its backends to loopback. See [Worker profiles](#worker-profiles). |
 | `--grpc-max-port` | `LOCALAI_GRPC_MAX_PORT` | `65535` | Highest port the worker may assign to a backend gRPC process. Each backend gets its own port, allocated upward from the base port, so the width of `[base port, this]` caps how many backends this worker can run at once (see [Backend gRPC port range](#backend-grpc-port-range)) |
+| `--prompt-cache-disk` | `LOCALAI_PROMPT_CACHE_DISK` | `true` | Keep the prompt cache of long llama.cpp prompts on the local disk of this worker, under the root that `--prompt-cache-path` or `--data-path` gives. `false` turns it off on this worker only. The other settings (time to live, cap, quota, marks) and the clears come from the frontends over the control channel; the worker runs the defaults until it gets them. See [Disk Prompt Cache]({{%relref "/models/disk-prompt-cache#distributed-mode" %}}) |
+| `--prompt-cache-path` | `LOCALAI_PROMPT_CACHE_PATH` | *(empty)* | Directory of the disk prompt cache of this worker. It must be on a local disk. On a network disk, or when it is not writable, the cache is off on this worker. See [Worker setup]({{%relref "/models/disk-prompt-cache#worker-setup" %}}) |
+| `--data-path` | `LOCALAI_DATA_PATH` | *(empty)* | Data directory of this worker. The stored backend logs go under it, in `worker-backend-logs`, and the disk prompt cache in `prompt-cache`. Empty: the cache uses `<models path>/../data/prompt-cache` when that is on a local disk, else it is off. In a container, mount a local volume here |
+| `--backend-logs-persist` | `LOCALAI_BACKEND_LOGS_PERSIST` | `true` | Store the output of the backends of this worker, so that it [survives a restart]({{% relref "/models/backends#where-the-logs-are-kept" %}}). `--no-backend-logs-persist` keeps it in memory only and deletes what was stored |
+| `--backend-logs-max-size-mb` | `LOCALAI_BACKEND_LOGS_MAX_SIZE_MB` | `100` | Most disk space of the stored backend logs of this worker, in MiB |
+| `--backend-logs-retention-days` | `LOCALAI_BACKEND_LOGS_RETENTION_DAYS` | `7` | Days to keep the stored backend logs of this worker |
 | `--advertise-addr` | `LOCALAI_ADVERTISE_ADDR` | *(auto)* | Address the frontend uses to reach this node (see below) |
 | `--http-addr` | `LOCALAI_HTTP_ADDR` | gRPC port - 1 | HTTP file transfer server bind address |
 | `--advertise-http-addr` | `LOCALAI_ADVERTISE_HTTP_ADDR` | *(auto)* | HTTP address the frontend uses for file transfer |
 | `--ephemeral-staging-byte-limit` | `LOCALAI_EPHEMERAL_STAGING_BYTE_LIMIT` | `0` (automatic) | Maximum bytes held by request-input staging across the worker's HTTP staging directory and S3 cache. Automatic mode uses the smaller of 10 GiB and 10% of filesystem capacity. |
 | `--ephemeral-staging-min-free-bytes` | `LOCALAI_EPHEMERAL_STAGING_MIN_FREE_BYTES` | `0` (automatic) | Free filesystem space preserved while staging request inputs. Automatic mode uses the larger of 1 GiB and 5% of filesystem capacity. |
+| `--reclaim-interval` | `LOCALAI_RECLAIM_INTERVAL` | `10m` | Time between the storage reclaim checks of this worker. At least `10s`. See [Storage Reclaim]({{%relref "/administration/storage-reclaim#staged-files-staging" %}}) |
+| `--reclaim-staging-enabled` | `LOCALAI_RECLAIM_STAGING_ENABLED` | `false` | Delete the least recently used staged output files of this worker when a limit is passed. Also gives the sweep of stale output files the same time to live |
+| `--reclaim-staging-max-size` | `LOCALAI_RECLAIM_STAGING_MAX_SIZE` | *(empty)* | Most space the staged output files may use, such as `10GB`. Empty is no cap |
+| `--reclaim-staging-min-free` | `LOCALAI_RECLAIM_STAGING_MIN_FREE` | none | Free disk space to keep: a percentage (`10%`) or an amount (`50GB`). `0` is none |
+| `--reclaim-staging-ttl` | `LOCALAI_RECLAIM_STAGING_TTL` | `6h` | Delete staged output files not used for this long, such as `1h`. `0` is none |
+| `--reclaim-staging-policy` | `LOCALAI_RECLAIM_STAGING_POLICY` | `lru` | Order of deletion. Only `lru` is supported |
+| `--reclaim-models-enabled` | `LOCALAI_RECLAIM_MODELS_ENABLED` | `true` | Delete the least recently used staged models of this worker when a limit is passed. The frontend sends a deleted model again at its next load. `false` keeps every staged model. See [Storage Reclaim]({{%relref "/administration/storage-reclaim#staged-models-on-a-worker" %}}) |
+| `--reclaim-models-max-size` | `LOCALAI_RECLAIM_MODELS_MAX_SIZE` | *(empty)* | Most space the staged models may use, such as `200GB`. Empty is no cap |
+| `--reclaim-models-min-free` | `LOCALAI_RECLAIM_MODELS_MIN_FREE` | `auto` | Free disk space to keep: a percentage (`10%`), an amount (`50GB`) or `auto`, the low mark of the disk prompt cache (15% of the disk, between 10 GiB and 50 GiB). `0` is none |
+| `--reclaim-models-ttl` | `LOCALAI_RECLAIM_MODELS_TTL` | none | Delete staged models not used for this long, such as `7d`. `0` is none |
+| `--reclaim-models-policy` | `LOCALAI_RECLAIM_MODELS_POLICY` | `lru` | Order of deletion. Only `lru` is supported |
 | `--register-to` | `LOCALAI_REGISTER_TO` | *(empty)* | Frontend URL for self-registration. Required unless `--join` is given |
 | `--join` | `LOCALAI_JOIN` | *(empty)* | Join the cluster over P2P with a worker invite link instead of `--register-to` and a registration token. See [Workers over P2P](#workers-over-p2p) |
 | `--p2p-identity` | `LOCALAI_P2P_IDENTITY` | `<models path>/../data/p2p/identity.key` | Key file of the P2P identity of the worker: of a worker that joins with `--join`, and of the host that [model-split workers]({{% relref "/administration/p2p-model-split" %}}#distributed-mode) attached to this node connect to. Keep it: the frontend knows the worker by it |
 | `--split-server` | `LOCALAI_SPLIT_SERVER` | `false` | Declare this worker a split server: it may serve [model-split workers]({{% relref "/administration/p2p-model-split" %}}#split-servers). An administrator can also turn it on or off on the Workers page; that choice wins over the flag |
 | `--p2p-listen` | `LOCALAI_P2P_LISTEN_MADDRS` | TCP and QUIC on every interface, random ports | Listen addresses of the P2P host of the worker. Model-split workers attached to this node connect to it; a fixed, open port gives them a direct path |
-| `--p2p-bootstrap` | `LOCALAI_P2P_BOOTSTRAP_PEERS_MADDRS` | *(public bootstrap peers)* | Peers the P2P host connects to at start, addresses that end in `/p2p/<peer ID>` |
+| `--p2p-bootstrap` | `LOCALAI_P2P_BOOTSTRAP_PEERS_MADDRS` | *(public bootstrap peers while the public DHT is on)* | Peers the P2P host connects to at start, addresses that end in `/p2p/<peer ID>` |
+| `--p2p-no-public-dht` | `LOCALAI_P2P_NO_PUBLIC_DHT` | `false` | Do not use the public DHT, which finds public relays for hole punching, in the P2P host of the worker: of a worker that joins with `--join`, and of a [split server]({{% relref "/administration/p2p-model-split" %}}#split-servers) |
 | `--allow-open-relay` | `LOCALAI_ALLOW_OPEN_RELAY` | `false` | With `--join`: redeem an invite that names an open relay, which anyone can use |
 | `--node-name` | `LOCALAI_NODE_NAME` | hostname | Human-readable node name |
 | `--registration-token` | `LOCALAI_REGISTRATION_TOKEN` | *(empty)* | Shared registration token of the frontend, if it has one. Used to register only |
@@ -496,6 +707,10 @@ This worker holds one route: the WebSocket tunnel to the frontend. Add `--nats-u
 | `--registration-require-auth` | `LOCALAI_REGISTRATION_REQUIRE_AUTH` | `false` | Refuse to start the HTTP file-transfer server when the worker has no data plane token, that is, when it has neither a registration token nor a frontend that hands one over (it would otherwise fail open) |
 | `--distributed-require-auth` | `LOCALAI_DISTRIBUTED_REQUIRE_AUTH` | `false` | Umbrella switch implying both `--registration-require-auth` and `--nats-require-auth` |
 | `--heartbeat-interval` | `LOCALAI_HEARTBEAT_INTERVAL` | `10s` | Interval between heartbeat pings |
+| `--shutdown-abort-wait` | `LOCALAI_SHUTDOWN_ABORT_WAIT` | `30s` | On `SIGTERM`, how long the worker waits for the loads it aborts to end (their processes exit and their downloads stop) before it drains. A load that did not end in this time is released by the frontend after its stop window. See [Worker shutdown](#worker-shutdown) |
+| `--shutdown-request-wait` | `LOCALAI_SHUTDOWN_REQUEST_WAIT` | `30s` | On `SIGTERM`, how long the worker waits for the requests in flight on its models before it deregisters. See [Worker shutdown](#worker-shutdown) |
+| `--shutdown-timeout` | `LOCALAI_SHUTDOWN_TIMEOUT` | `60s` | On `SIGTERM`, the bound of the drain, the wait for requests and the deregistration together. Stopping the backends comes after it |
+| `--shutdown-cache-flush-wait` | `LOCALAI_SHUTDOWN_CACHE_FLUSH_WAIT` | `30s` | On `SIGTERM`, how long the worker uploads prompt cache entries to the central store after it stopped its backends. Only with the [cluster copy]({{%relref "/models/disk-prompt-cache#cluster-copy" %}}) on |
 | `--routes` | `LOCALAI_WORKER_ROUTES` | *(derived)* | Routes this worker holds, comma separated: `nats`, `tunnel`, or both. When empty: `nats` when `--nats-url` is set (never with `--join`), and always `tunnel`. See [Workers and routes](#workers-and-routes) |
 | `--nats-url` | `LOCALAI_NATS_URL` | *(empty)* | NATS server URL. With it the worker holds the NATS route. With `--routes nats` and no URL, the worker uses the NATS address that the frontend hands over |
 | `--nats-jwt` | `LOCALAI_NATS_JWT` | *(empty)* | Optional override for the `nats_jwt` returned at registration |
@@ -507,6 +722,11 @@ This worker holds one route: the WebSocket tunnel to the frontend. Add `--nats-u
 | `--backends-path` | `LOCALAI_BACKENDS_PATH` | `./backends` | Path to backend binaries |
 | `--models-path` | `LOCALAI_MODELS_PATH` | `./models` | Path to model files |
 | `--vram-budget` | `LOCALAI_VRAM_BUDGET` | *(empty)* | Cap the VRAM this node advertises for model placement, as a percentage (e.g. `80%`) or an absolute amount (e.g. `12GB`). Empty uses all detected VRAM. See [Per-node VRAM budget](#per-node-vram-budget). |
+| — | `LOCALAI_GPU_PREFERENCE` | *(automatic)* | Choose `discrete`, `integrated` or `all` on a worker with both discrete and integrated GPUs. See [Per-node VRAM budget](#per-node-vram-budget). |
+| `--vram-total` | `LOCALAI_VRAM_TOTAL` | *(empty)* | Total VRAM this node reports, as an absolute amount (e.g. `40GB`). Replaces GPU detection; use it when the detected VRAM is wrong. `LOCALAI_VRAM_BUDGET` is then resolved against this total. Empty uses detection. See [Per-node VRAM budget](#per-node-vram-budget). |
+| `--max-active-backends` | `LOCALAI_MAX_ACTIVE_BACKENDS` | *(empty)* | Models kept loaded on this node (`0` = no limit). Empty uses the cluster setting. See [Per-node memory limits](#per-node-memory-limits). |
+| `--model-swap` | `LOCALAI_MODEL_SWAP` | *(empty)* | `true` or `false`: unload the least recently used idle model on this node to make room for another. Empty uses the cluster setting. |
+| `--memory-reclaimer-threshold` | `LOCALAI_MEMORY_RECLAIMER_THRESHOLD` | *(empty)* | Memory use (0 to 1) above which idle models on this node are unloaded. Setting it turns the memory reclaimer on for this node, even when the cluster setting leaves it off. Empty uses the cluster setting. |
 
 {{% callout style="tip" %}}
 **Advertise address:** The `--addr` flag is the local bind address for gRPC. The `--advertise-addr` is the address the frontend stores and uses to reach the worker via gRPC. If not set, the worker auto-derives it by replacing `0.0.0.0` with the OS hostname (which in Docker is the container ID, resolvable via Docker DNS). Set `--advertise-addr` explicitly when the auto-detected hostname is not routable from the frontend (e.g., in Kubernetes, use the pod's service DNS name).
@@ -524,7 +744,7 @@ A worker joins with a **join token** that an admin mints. It is the safe default
 - **Connections.** A token can allow only `nats`, only `websocket`, or both. A worker that asks for another connection is refused, also when it registers again. Workers over P2P keep the [worker invite](#workers-over-p2p).
 - **Approval.** A node that joins with a token waits for an admin to approve it, as before. A token can carry `auto_approve`, and the cluster setting `join_auto_approve` sets its default. Both are **off** unless you turn them on.
 
-After it joined, the worker holds **its own credential**. The frontend returns it once, in the answer to the registration, and stores only its hash. The worker keeps it in its state directory (`<models path>/../data/node-credential.json`, mode `0600`) and presents it for the heartbeat, drain, deregister and models routes, and to register again after a restart. So a restart needs no join token, and a node cannot act on another node. A new registration with a join token or with the registration token replaces the credential, and the old one stops working at once; LocalAI also ends the tunnel session of the old one. A worker whose credential is lost (for example its state directory is deleted) joins again with a new join token.
+After it joined, the worker holds **its own credential**. The frontend returns it once, in the answer to the registration, and stores only its hash. The worker keeps it in its state directory (`<models path>/../data/node-credential.json`, mode `0600`) and presents it for the heartbeat, drain, deregister and models routes, and to register again after a restart. So a restart needs no join token, and a node cannot act on another node. A new registration with a join token or with the registration token replaces the credential, and the old one stops working at once; LocalAI also ends the tunnel session of the old one. A worker whose credential is lost (for example its state directory is deleted) joins again with a new join token. The approval of a node goes with its credential, so that worker waits for approval again unless the token carries `auto_approve`: see [Node Approval](#node-approval). Keep the state directory of a worker on storage that outlives its container.
 
 **Upgrade.** This is a hard break for old workers: a worker that predates join tokens sends the shared registration token for its heartbeat, and the frontend now refuses it. Upgrade the workers with the frontend. A worker that registers again gets its own credential.
 
@@ -557,7 +777,7 @@ The scripts use the installer at `https://localai.io/install.sh` and `https://lo
 
 #### The join token API
 
-All routes are for an admin only and answer `503` when distributed mode is off. The schema is in the swagger UI.
+All routes are for an admin only and answer `503` when distributed mode and the [worker pool]({{% relref "/administration/worker-pool" %}}) are off. On a worker pool with authentication off, only a request made on the machine that runs LocalAI can mint a token or approve a worker. The schema is in the swagger UI.
 
 | Route | Purpose |
 |-------|---------|
@@ -589,7 +809,7 @@ What the worker keeps and does:
 - It is **tunnel-only**: it holds the P2P tunnel and never attaches to NATS (see [How a frontend picks the route of a worker](#how-a-frontend-picks-the-route-of-a-worker)). A NATS URL on such a worker is ignored with a warning, and `--routes nats` is refused at start. To put it on NATS, restart it with `--register-to`, the registration token, `--nats-url` and `--addr`.
 - Revoking the device under **Cluster, Sharing** closes its connections, and the node stops heartbeating.
 
-Several frontends: the invite names the frontend that made it, and the worker always reaches that one. The other frontends reach the worker through the peer link, as for a websocket tunnel.
+Several frontends: the invite names a peer ID, and the worker always reaches the frontend that runs it (see [P2P with several frontends]({{% relref "/administration/p2p" %}}#several-frontends)). The other frontends reach the worker through the peer link, as for a websocket tunnel.
 
 ### Disabling backend installation on workers
 
@@ -612,6 +832,8 @@ returns. See
 Workers reserve local capacity before accepting per-request audio, image, and other ephemeral inputs. The limit covers both direct HTTP staging and the worker's S3 download cache. A request is rejected before inference when accepting its input would exceed the byte limit or the configured free-space headroom. One request-scoped cleanup operation releases all exact input keys and their reservations after inference, while a one-hour recovery sweep removes abandoned files after crashes. The sweep runs at startup and every 15 minutes, preserves active requests, and considers the newest file in each request directory.
 
 Set both capacity variables to positive byte counts when a worker needs fixed limits. Leaving either value at zero selects its filesystem-based default. These settings apply only below the two `ephemeral` roots; model, data, and configuration files are excluded.
+
+The frontend sends an input file to a worker only from the directories where it keeps request inputs: its temporary directory, the generated content directory, the models directory and the clips of saved voice profiles. A file elsewhere is refused with an `InvalidArgument` error. A voice path in a model configuration, or one that an administrator sends as `voice`, can be in any directory.
 
 ### Worker Health Probes
 
@@ -724,7 +946,7 @@ closely; on discrete-GPU nodes they can change independently.
 
 ### Windows workers
 
-A worker can run natively on Windows (amd64). It serves the llama.cpp backend, the only backend with a Windows build. A model that the scheduler places on a Windows worker and that needs another backend fails on that node with "this backend has no Windows build", so use node labels to keep such models on Linux or macOS workers. The worker reports the GPU and VRAM through `nvidia-smi` for NVIDIA GPUs and through DirectX (DXGI) and the "GPU Adapter Memory" performance counters for other GPUs. The frontend and the workers can run on different operating systems. To run the worker as a Windows service and for the other limits, see [Distributed mode and workers on Windows]({{% relref "/start/install/windows#distributed-mode-and-workers-on-windows" %}}).
+A worker can run natively on Windows (amd64). It serves the llama.cpp backend, the only backend with a Windows build that runs models itself. A model that the scheduler places on a Windows worker and that needs another backend fails on that node with "this backend has no Windows build", so use node labels to keep such models on Linux or macOS workers. The worker reports the GPU and VRAM through `nvidia-smi` for NVIDIA GPUs and through DirectX (DXGI) and the "GPU Adapter Memory" performance counters for other GPUs. The frontend and the workers can run on different operating systems. To run the worker as a Windows service and for the other limits, see [Distributed mode and workers on Windows]({{% relref "/start/install/windows#distributed-mode-and-workers-on-windows" %}}).
 
 ### CPU telemetry
 
@@ -736,6 +958,7 @@ Backend workers report host-wide CPU telemetry in `GET /api/nodes` and
 | `cpu_logical_cores` | Logical processor count, sampled at registration |
 | `cpu_usage_percent` | Utilization across the whole host, clamped to `0..100` |
 | `cpu_load_1` | One-minute system load average |
+| `default_threads` | Thread count the worker uses for a model that sets no `threads`: its physical cores, capped by its CPU limit. Sent at registration |
 
 Utilization and load are sampled at registration and again at each worker
 heartbeat (every 10 seconds by default). The frontend persists heartbeat
@@ -753,6 +976,277 @@ equivalents:
 idle cores = cpu_logical_cores * (1 - cpu_usage_percent / 100)
 ```
 
+### Throughput, latency, power and GPU telemetry
+
+`GET /api/nodes` and `GET /api/nodes/:id` carry an optional `telemetry` object
+for each node. On a worker or **This machine**, check **Live readings** while a request runs.
+LocalAI samples once per second. The page refreshes every five seconds and shows the age of the sample.
+
+| Reading | How LocalAI calculates it |
+|---------|---------------------------|
+| **Total output** | Divide the output tokens delivered in the last 10 complete seconds by 10. Include idle seconds. |
+| **Per stream** | Divide the same tokens by the sum of the time each stream spent generating in those seconds. |
+| **Generating now** | Count streams from first output until completion, failure, or cancellation. A stalled stream still counts. |
+| **Prefill** | Divide prompt tokens by prompt processing time for requests that finished in the last 10 seconds. |
+
+For example, four streams each produce 200 tokens in 10 seconds. The worker shows **80 tok/s** total and **20 tok/s** per stream.
+If one stream stops, the next sample shows three streams. The rate falls to 78 tok/s after one second and 60 tok/s after ten seconds.
+
+**Waiting for output** means a generation request is in progress and no stream is generating yet.
+**In flight** includes all inference requests on a worker, including embeddings, images, and audio.
+**This machine** omits the idle label because the local API only counts generation requests.
+After ten seconds without output, total output is zero.
+A dash means no reading. For example, the per-stream rate needs time spent generating, and prefill needs prompt timings.
+
+Move the pointer over the last minute or focus the chart and use the arrow keys to inspect both rates and the stream count.
+The frontend counts output when it receives progress from the backend. Network delays can move tokens between seconds.
+Gaps appear at startup, when a frontend misses data, or when the backend reports only a final token count.
+Only the `llama.cpp` backend reports progress. A worker that serves a stream with another backend, or with an older `llama.cpp` backend, has no rate. For `llama.cpp`, upgrade the backend on that worker.
+The fleet total then shows the other workers and the label **Partial**. If those workers are idle and the missing worker has requests, the total shows a dash, not zero.
+After two missed polls the page hides stale live values.
+**Output while generating** uses completed requests and excludes idle time. Changing its range leaves the live chart unchanged.
+
+The optional `telemetry.live` object contains the latest sample. Each model in
+`GET /api/nodes/:id/models` and `GET /api/nodes/models` can include its own `live` object.
+The detail routes `GET /api/nodes/:id/history` and `GET /api/resources/history` return the last minute as a separate `live` array.
+Each entry uses the same fields. Unknown numbers are `null`.
+
+| Field | Meaning |
+|-------|---------|
+| `as_of` | End of the window in UTC (RFC 3339) |
+| `window_seconds` | Window length in seconds (10) |
+| `output_tps`, `per_stream_tps` | Total and per-stream rates in tokens per second |
+| `generating`, `in_flight` | Streams generating now and generation requests in progress, including those waiting for output |
+| `coverage` | `complete`, `warming` at startup, `partial` for missing observations, or `unavailable` for missing or inconsistent counters |
+
+The other fields of `telemetry` remain optional. LocalAI omits fields without a reading.
+
+| Field | Meaning | Window |
+|-------|---------|--------|
+| `tokens_per_second` | Output per second while generating, across completed requests | Last 10 s |
+| `request_tokens_per_second` | Average generation speed per completed request | Last 10 s |
+| `prompt_tokens_per_second` | Prompt tokens processed per second | Last 10 s |
+| `ttft_p50_ms`, `ttft_p95_ms` | Time to first token, 50th and 95th percentile, in milliseconds | Last 5 min |
+| `gpu_utilization_percent` | GPU utilisation, 0 to 100. The highest value of all GPUs | Last reading |
+| `power_watts` | GPU power draw. The sum over all GPUs of the node. Shown as **GPU power** | Last reading |
+| `gpu_temperature_c` | GPU temperature. The highest value of all GPUs | Last reading |
+| `sampled_at` | Time of the newest reading (RFC 3339) | |
+
+Each loaded model of `GET /api/nodes/:id/models` and
+`GET /api/nodes/models` has an optional `tokens_per_second` next to
+`in_flight`.
+
+Each loaded model also has an optional `ttft_p50_ms`, its median time to first
+token over the last 5 minutes.
+
+Only completed requests contribute to these rates, time to first token, and stored history.
+The prompt rate comes from `prompt_tokens_per_second`. The time to first token can remain visible after the prompt rate expires.
+
+**Several frontends.** A heartbeat reaches one frontend, and a request is
+measured by the frontend that serves it. Each frontend publishes what it
+observes on the [broadcast bus](#the-broadcast-buses) (NATS, or PostgreSQL
+without it) and applies what the others publish, so all of them show the same
+readings and history. Each frontend sends live counters once a second, including when idle.
+Publishing never delays a request. Delivery is not guaranteed and nothing is
+replayed: a frontend that starts, restarts or loses the bus has no readings and
+no history for that time.
+
+**Where the numbers come from.** The frontend measures throughput and latency
+on each request that it sends to a backend on a worker, from the token counts
+and timings that the backend returns. For a streamed request the time to first
+token is the time to the first reply with content. For a request that is not
+streamed it is the prompt processing time that the backend reports. A backend
+that returns no timings adds nothing. The worker reads the GPU and sends the
+readings in its heartbeat, so you need no change to the backends.
+
+**Power is the reading of the worker itself.** It is what the GPU driver
+reports for the GPU. It is not the power of the whole machine and not an
+estimate. A GPU that reports "N/A" or "Not Supported" for a field gives no
+value for that field.
+
+| Platform | Reported |
+|----------|----------|
+| Linux or Windows with an NVIDIA GPU and `nvidia-smi` | Utilisation, power and temperature (only the fields that the GPU supports) |
+| NVIDIA multi-GPU node | Power is the sum, temperature and utilisation are the highest value |
+| Apple silicon | Not reported yet. The fields are left out |
+| NVIDIA Jetson or another board without `nvidia-smi` | Not reported yet. The fields are left out |
+| AMD, Intel, Vulkan | Not reported yet. The fields are left out |
+| Any platform | Tokens per second and time to first token, when the backend returns timings |
+
+A worker from a release that does not send GPU readings still shows throughput
+and latency. A frontend from a release that does not know the fields ignores
+them.
+
+**History.** `GET /api/nodes/:id/history?window=1h` returns the last points of
+a node, oldest first:
+
+```json
+{
+  "interval_seconds": 30,
+  "points": [
+    {
+      "ts": "2026-12-09T10:00:00Z",
+      "tokens_per_second": 41.5,
+      "power_watts": 212.5,
+      "gpu_utilization_percent": 88,
+      "vram_used_percent": 61.2,
+      "ram_used_percent": 34.5
+    }
+  ]
+}
+```
+
+Each point covers 30 seconds of the clock and `ts` is the end of that time. The
+interval that is still running has no point yet. `tokens_per_second` is the
+tokens generated in the 30 seconds divided by the time in them in which at
+least one request was generating, so a short request is not lost. It is `0`
+when the frontend saw the node and nothing generated. It is `null` for a time
+in which a backend that returns no generation timings served a request, or a
+request failed or was cancelled after it produced output. A time in which the
+node was not observed, because it was offline or the frontend had not started,
+has no point. A request is counted when it finishes, so the points of a running
+generation read `0` until then and are filled in at the end. A point with a
+`null` rate because of missing timings also has `"untimed": true`, so a client
+can tell it from a time in which nothing is known. The other values are the
+average of the readings of the 30 seconds. `ram_used_percent` is the system
+memory in use, for a machine whose GPU has no memory of its own.
+
+`window` is a duration such as `15m`, `1h`, `6h`, `24h` or `7d`. Up to one hour
+the answer has the 30 second points. A longer window reads the
+[stored history](#stored-history) and its points are wider: 5 minutes up to 6
+hours, 15 minutes up to 24 hours, one hour beyond. A window longer than 7 days
+is cut to 7 days, and a value that is not a duration gives 400. A value that was
+not known at that time is `null`. An unknown node gives 404. The route needs
+admin authentication.
+
+Next to the points the answer has `window_seconds` (the time it covers),
+`stored` (whether the server keeps history beyond the last hour; without it a
+longer window answers the last hour) and `summary`:
+
+```json
+{
+  "observed_seconds": 86100,
+  "tokens": 1840000,
+  "average_tokens_per_second": 44.1,
+  "p5_tokens_per_second": 21.3,
+  "requests": 5210,
+  "ttft_p50_ms": 310,
+  "ttft_p95_ms": 1250,
+  "gpu_utilization_percent": { "average": 41, "peak": 100 },
+  "vram_used_percent": { "average": 63, "peak": 91 },
+  "ram_used_percent": { "average": 30, "peak": 44 },
+  "power_watts": { "average": 180, "peak": 412 },
+  "energy_wh": 4305
+}
+```
+
+`average_tokens_per_second` is the rate while generating. 95% of the requests
+were faster than `p5_tokens_per_second`. `energy_wh` is the power readings over
+the observed time. A figure that was not reported is left out. The percentiles
+are read from histograms of all requests of the window and are within 5% of the
+exact value; percentiles of shorter times are never averaged.
+
+**History of all nodes.** `GET /api/nodes/history?window=1h&step=90s` returns
+the history of every node in one answer, downsampled for list graphs, so a
+client does not ask once for each node:
+
+```json
+{
+  "interval_seconds": 90,
+  "nodes": {
+    "<node id>": {
+      "points": [{ "ts": "2026-12-09T10:00:00Z", "tokens_per_second": 41.5 }],
+      "last": {
+        "tokens_per_second": { "ts": "2026-12-09T09:41:00Z", "value": 41.5 }
+      }
+    }
+  },
+  "total": { "points": [], "last": {} }
+}
+```
+
+A point has the same fields as in the history of one node. `step` is rounded up
+to a multiple of 30 seconds, is 90 seconds when you leave it out, and is at most
+one hour; a value that is not a positive duration gives 400. The rate of a step
+is the highest rate in it, so a short generation stays visible; the other values
+are the average. `last` holds the latest value of each reading at the full
+resolution, and for the rate the latest value above zero. `total` is the sum of
+the rates of the nodes. A node with no point is left out. The route needs admin
+authentication.
+
+`GET /api/nodes/summary` adds up the healthy nodes. The rate here covers completed requests.
+For current fleet output, add the complete `telemetry.live.output_tps` readings from `GET /api/nodes`.
+
+```json
+{
+  "total_tokens_per_second": 83,
+  "total_power_watts": 425,
+  "power_reporting_nodes": 2,
+  "nodes": 3
+}
+```
+
+`total_tokens_per_second` and `total_power_watts` are left out when no node
+reports them. Compare `power_reporting_nodes` with `nodes` to see if a power
+total misses some nodes.
+
+#### Stored history
+
+The server keeps a row for each worker and 5 minutes, and a row for each worker
+and day, so the history outlives the hour and a restart. A row has counters and
+machine readings only: token counts, generation time, histograms of rate and
+time to first token, GPU use, memory use and power. It has no model name and
+nothing of a request. The rows are in the database of the server: PostgreSQL in
+a cluster; on a single machine the account database when authentication is on,
+else the SQLite file `worker_history.db` under the data path.
+
+| Rows | Kept | Setting | Flag and environment |
+|------|------|---------|----------------------|
+| 5 minutes | 7 days | `worker_history_retention_days` | `--worker-history-retention-days`, `LOCALAI_WORKER_HISTORY_RETENTION_DAYS` |
+| Days | 90 days | `worker_history_daily_retention_days` | `--worker-history-daily-retention-days`, `LOCALAI_WORKER_HISTORY_DAILY_RETENTION_DAYS` |
+
+Each value is 1 to 90 days. A cleanup runs once an hour, so a shorter value
+removes rows within the hour. Days are UTC days. Counting starts when the server
+first runs with this feature; nothing is filled in from before. A restart can
+lose the 5 minutes that were still open. A database that fails costs history
+only: requests are served as before, and the rows are written when it is back,
+as far as the last hour in memory reaches.
+
+**Daily history.** `GET /api/nodes/:id/history/daily?days=30` returns one entry
+for each of the last days (1 to 90), oldest first, and the last 7 days against
+the 7 before:
+
+```json
+{
+  "stored": true,
+  "days": [
+    { "date": "2026-12-09", "partial": false, "summary": null },
+    { "date": "2026-12-10", "partial": true, "summary": { "tokens": 91000 } }
+  ],
+  "last_7_days": { "days_with_data": 1, "summary": { "tokens": 91000 } },
+  "previous_7_days": { "days_with_data": 0, "summary": null }
+}
+```
+
+A `summary` has the fields shown above. It is `null` for a day with no data,
+which is not a day of zeros. `partial` marks the day that is still running and a
+day that was observed for less than 95% of it. `last_7_days` is today and the six
+days before it. `GET /api/nodes/history/daily?days=30` returns the same for all
+workers added up, with `workers` on each day (how many have data) and a
+`workers` list of the totals of each over the range. A removed worker stays in
+these totals, marked `removed`, until its rows expire. The routes need admin
+authentication, and the same figures are the `get_worker_history` tool of the
+LocalAI assistant.
+
+**State and frontends.** The 30 second points live in the memory of the
+frontend, for one hour for each node, and are empty after a restart. Every
+frontend is given the observations of all of them over the broadcast bus, and
+one frontend (the holder of an advisory lock in PostgreSQL) writes the rows of
+the stored history. A write replaces the row of its worker and time, and only
+when it is based on more observations, so a second writer or a new one never
+counts anything twice. Because the bus does not replay, rows written for a time
+in which the writing frontend was not connected can be incomplete.
+
 ### Node Labels
 
 Workers can declare labels at startup for scheduling constraints:
@@ -767,6 +1261,35 @@ The system automatically applies hardware-detected labels on registration:
 - `gpu.vendor` -- GPU vendor (nvidia, amd, intel, vulkan)
 - `gpu.vram` -- GPU VRAM bucket (8GB, 16GB, 24GB, 48GB, 80GB+)
 - `node.name` -- The node's registered name
+
+### Node Weight (Priority)
+
+By default every node matching a model's `node_selector` gets an equal share of
+the traffic. To prefer a faster node, give it a larger weight. The weight is
+optional, per node, and set by the operator on the worker:
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `LOCALAI_NODE_WEIGHT` | Relative routing weight of this node (integer >= 1) | `100` |
+
+The weight is relative (`300` against `100` means about 3x the concurrent
+requests), not a percentage. It acts in three places:
+
+- **Warm replicas:** the replica with the lowest `(in_flight + 1) / weight` serves the request, so
+  a heavier node carries proportionally more in-flight work and a busy
+  heavy node does not starve an idle light one.
+- **Cold placement:** among idle nodes the heaviest gets the new replica first;
+  among loaded nodes the lowest `(in_flight + 1) / weight` wins. VRAM fit stays a hard constraint.
+- **Prefix-cache routing:** the `node_priority` scorer (see
+  [Routing pipeline](#routing-pipeline)) orders replicas with no
+  strong cache hit by weight. A strong prefix match (`min_prefix_match`) still wins
+  and stays on the warm replica even on a low-weight node.
+
+The load guard (`balance_abs_threshold`, `balance_rel_threshold`) remains the
+saturation backstop. When all nodes have the same weight (the default) routing
+is unchanged. Labels (`node_selector`) are not affected: they still decide which nodes may serve
+a model; the weight only orders the nodes they leave. This is unrelated to the
+carrier weights of the transports.
 
 ### How Workers Operate
 
@@ -783,19 +1306,19 @@ When the SmartRouter needs to free capacity, it can unload models with zero in-f
 
 ### Managing nodes in the WebUI
 
-With distributed mode on, the **Cluster** group of the Administration sidebar holds the cluster: **Workers**, **Placement** (with a **Rules** view and a **Failover** view) and **Sharing**. A single-node install shows **This machine** instead and never draws the cluster pages. With P2P on, a single-node install also has **Cluster**, with **Sharing** alone.
+With distributed mode on, the **Cluster** group of the Administration sidebar holds the cluster: **Workers**, **Placement** (with a **Rules** view and a **Failover** view), **Backends**, **Logs** and **Sharing**. On a single-node install the group is named **Server**: it has **This machine** in place of the workers and never draws the cluster pages.
 
 **Nodes** lists every worker in a sortable table: name, role, state in words, GPU or system memory, loaded models, last heartbeat and version. Switch between comfortable and compact rows, between **List**, **Map** and **Running models**, and filter to **Needs attention** (waiting for approval, not answering, or low GPU memory, system memory or models disk). The **Map** draws this instance, the message bus and database, and each worker; a dashed line is a worker that gets no traffic. It is not drawn on a phone. When a backend has a newer version, an **Update** button on the page asks first, then sends the update to the nodes that differ from the rest of the cluster, or to the nodes you selected.
 
 A worker stops the running processes of a backend before it installs the new version, so every update that touches a node shows a confirmation. It lists each node, the versions, and the models that stop on it. The model list comes from the backend each model was loaded with, as the registry recorded it. It can be empty or name another backend, so an empty list for a node reads "No loaded model recorded", not "none stop". A model starts again when a request needs it. The nodes update one after another, and the dialog shows each result when it ends. A node is updated only when its operation ended without an error and a new check shows the node on the new version. A node that fails does not stop the others, and **Retry** runs only the failed ones. **Stop after this node** keeps the nodes that have not started from starting.
 
-The same confirmation opens from the **Nodes** action of a backend on the **Updates** tab (`/app/updates/backend/<name>`). That page lists every node that has the backend, with its version, the models that use it and its state. A node that differs from the rest of the cluster is shown as "Differs from the cluster", not as behind, because it can be newer. The page is for administrators and is only offered when more than one node has the backend.
+The same confirmation opens from the **Nodes** action of a backend on the **Changes** page (`/app/updates/backend/<name>`). That page lists every node that has the backend, with its version, the models that use it and its state. A node that differs from the rest of the cluster is shown as "Differs from the cluster", not as behind, because it can be newer. The page is for administrators and is only offered when more than one node has the backend.
 
 The **Running models** view groups replicas by model. Its **View logs…** action opens logs directly when there is one placement. When a model has several, it opens the row so you can choose the logs of one replica.
 
 **Add a node** (`/app/nodes/add`) explains how a machine joins: a registered worker (by the server address or with a P2P invite) or a [model-split worker]({{% relref "/administration/p2p-model-split" %}}). Another LocalAI instance is not a node: add it as a remote and group it under [Federation]({{% relref "/administration/federation" %}}). It prints the command to run on the new machine with a **Copy** button, and updates the page when the machine appears. On a single-node install it starts with the command that turns distributed mode on.
 
-Open a node for node-scoped work. The page shows its state, VRAM, RAM, models disk, CPU and in-flight requests, and has tabs for **Models** (replica logs, unload), **Backends** (update, delete), **Logs**, and **Capacity and labels** (replica capacity, labels). **Drain…** shows what the drain would change before it does anything; **Remove…** asks for the node's name. **Update** in the **Backends** tab is offered only for a backend that has a newer version on this node, and asks first like the bulk button. A node that stopped answering says so and shows the last figures it reported.
+Open a worker for node-scoped work. The **Backends** tab has update and delete, the **Logs** tab and the menu of a running model open the logs of a replica, the menu also unloads it from this worker or stops it on every worker, and the **Settings** tab holds the replica capacity and the labels. **Drain** shows what the drain would change before it does anything; **Remove** asks for the name of the node. **Update** in the **Backends** tab is offered only for a backend that has a newer version on this node, and asks first like the bulk button. A node that stopped answering says so, shows what its loss changes and dims the last figures it reported.
 
 The "what happens if I drain this node" list is a preview worked out in the browser from the node list, the loaded replicas and the placement rules. The server does not compute it, and the scheduler also weighs free memory and disk when it loads a model, so the preview never claims a model will fit.
 
@@ -811,7 +1334,7 @@ Used by workers themselves (registration, heartbeat, etc.), exempt from global a
 |--------|------|-------------|
 | `POST` | `/api/node/register` | Register a new worker |
 | `POST` | `/api/node/:id/heartbeat` | Update heartbeat timestamp |
-| `POST` | `/api/node/:id/drain` | Mark self as draining |
+| `POST` | `/api/node/:id/drain` | Drain self. The worker sends it when it shuts down, with `{"shutdown":true,"loads_ended":true}` once it stopped its loads (see [Worker shutdown](#worker-shutdown)) |
 | `GET` | `/api/node/:id/models` | Query own loaded models |
 | `POST` | `/api/node/:id/split` | Report the P2P host and the [model-split workers]({{% relref "/administration/p2p-model-split" %}}#distributed-mode) of the node; the answer says whether the node is a split server and lists the workers attached to it and the relays that admit it. A node that registered with the token is bound to the first peer it reports; another peer gets `409` until the node registers again |
 | `DELETE` | `/api/node/:id` | Deregister self |
@@ -828,23 +1351,39 @@ Used by the WebUI and admin API consumers. Requires admin authentication.
 | `GET` | `/api/nodes/:id` | Get a single worker by ID |
 | `GET` | `/api/nodes/:id/models` | List models loaded on a worker |
 | `GET` | `/api/nodes/models` | List loaded model replicas on healthy workers |
+| `GET` | `/api/nodes/summary` | Cluster totals of the [telemetry](#throughput-latency-power-and-gpu-telemetry): tokens per second and power |
+| `GET` | `/api/nodes/history` | The downsampled telemetry history of every worker and their sum (`?window=1h&step=90s`) |
+| `GET` | `/api/nodes/:id/history` | The telemetry history of a worker and its summary (`?window=1h`, `6h`, `24h` or `7d`) |
+| `GET` | `/api/nodes/:id/history/daily` | The [stored history](#stored-history) of a worker, day by day (`?days=30`) |
+| `GET` | `/api/nodes/history/daily` | The stored history of all workers added up, with the totals of each (`?days=30`) |
 | `DELETE` | `/api/nodes/:id` | Admin-delete a worker |
-| `POST` | `/api/nodes/:id/drain` | Admin-drain a worker |
+| `POST` | `/api/nodes/:id/drain` | [Drain](#draining-a-node) a worker. `?force=true` removes its models at once; `?timeout=15m` sets the deadline. Answers with `status`, `immediate`, `drain_deadline` and `leaving_replicas` |
+| `POST` | `/api/nodes/:id/resume` | Cancel the drain of a worker: it is `healthy` again and its models stay |
 | `POST` | `/api/nodes/:id/approve` | Approve a pending worker node |
 | `POST` | `/api/nodes/:id/backends/install` | Install a backend on a worker |
-| `POST` | `/api/nodes/:id/backends/upgrade` | Update (force-reinstall) a backend on a worker. Answers 202 with a job ID; the worker stops the running processes of the backend first |
+| `POST` | `/api/nodes/:id/backends/upgrade` | Update (force-reinstall) a backend on a worker. Answers 202 with a job ID; the worker stops the running processes of the backend first. Answers 404 `not_installed` or 409 `no_update` at once when there is nothing to do, and 409 `stale` when the optional `expected_to` is no longer the available build (see [Starting an upgrade]({{% relref "/models/backends#checking-for-backend-updates" %}})) |
 | `POST` | `/api/nodes/:id/backends/delete` | Delete a backend from a worker |
 | `POST` | `/api/nodes/:id/models/unload` | Unload a model from a worker. Cancels a load of that model on the worker first. |
 | `POST` | `/api/models/:id/load-cancel` | Cancel one load attempt (`{"job_id": "..."}`) |
 | `POST` | `/api/nodes/:id/models/delete` | Delete model files from a worker |
 | `PUT` | `/api/nodes/:id/vram-budget` | Set a VRAM budget for a worker (`{"value":"80%"}`) |
-| `DELETE` | `/api/nodes/:id/vram-budget` | Clear a worker's VRAM budget (revert to all detected VRAM) |
+| `DELETE` | `/api/nodes/:id/vram-budget` | Clear the admin VRAM budget of a worker (the worker's own budget, else the cluster one, applies again) |
+| `PUT` | `/api/nodes/:id/weight` | Set the routing weight of a worker (`{"weight":300}`, integer >= 1, otherwise `400`). Sticky across worker restarts and applied to the next routing decision. Also editable on the node page in the UI. |
+| `DELETE` | `/api/nodes/:id/weight` | Drop the admin weight and restore the default `100`; the worker's `LOCALAI_NODE_WEIGHT` applies again at its next registration |
+| `GET` | `/api/nodes/:id/limits` | The memory limits a worker runs with, and the source of each (`override`, `worker`, `cluster` or `default`) |
+| `PUT` | `/api/nodes/:id/limits` | Override some memory limits of a worker (`max_active_backends`, `vram_budget`, `memory_reclaimer_threshold`, `model_swap`); a key left out keeps its value |
+| `GET` | `/api/nodes/:id/reclaim` | Storage reclaim of a worker: settings and their source, availability, disk usage, staged models. See [Storage Reclaim]({{%relref "/administration/storage-reclaim#control-a-worker-from-the-frontend" %}}) |
+| `PUT`, `DELETE` | `/api/nodes/:id/reclaim/settings` | Set or clear the storage reclaim override of a worker, without a restart |
+| `POST` | `/api/nodes/:id/reclaim/run` | Preview or run a storage reclaim on a worker. `dry_run` defaults to `true` |
+| `DELETE` | `/api/nodes/:id/limits` | Clear every memory limit override of a worker |
 | `PUT` | `/api/nodes/:id/split-server` | Declare a worker a [split server]({{% relref "/administration/p2p-model-split" %}}#split-servers) (`{"split_server":true}`), or clear it, which detaches its model-split workers |
 | `DELETE` | `/api/nodes/:id/split-server` | Hand the split server declaration back to the `--split-server` flag of the worker |
 
 The **Nodes** page reads `GET /api/nodes` every five seconds and renders 50 workers at a time. Bulk drain, resume and remove run with bounded concurrency, so the page stays usable for fleets with thousands of registrations. Selecting the visible page or a group does not discard selections elsewhere; selections are removed only when a later poll confirms the worker no longer exists.
 
 The list never fetches backend inventory, and the **Running models** and **Map** views stay lazy: the first use of either makes one controller database request that is kept until the page is left. A node's backends are read only when its page opens.
+
+On the Workers pages, on **Placement** and on **This machine**, a model name opens the model's page and a worker name opens the worker's page. The menu of a model row also opens its configuration editor.
 
 Use a model row's actions menu in **Running models** to stop that model across the fleet. LocalAI sends one controller shutdown request for the model, which stops all loaded placements; the browser does not contact workers individually. The view refreshes the running-model inventory after both successful and failed shutdown attempts because a failed request can still have stopped some replicas.
 
@@ -884,6 +1423,29 @@ which case every sizing surface falls back to the local host:
 Variant selection (`GET /api/models/variants/:id`) uses the same reading, and
 judges backend compatibility against the union of the capabilities present in
 the cluster, so a CUDA-only build is offered when any worker can run it.
+
+### Context size and threads of the node that runs the model
+
+The frontend reads the model configuration, and it fills two values that the
+configuration does not set from its own hardware: the automatic context size
+(from the GGUF file and the memory of the host) and the thread count (the
+physical cores of the host, capped by its CPU limit). The frontend is often a
+pod without a GPU, so these values fit the frontend and not the worker.
+
+When the router has chosen a node for a load, it chooses both values again for
+that node, the same way the node would choose them for itself:
+
+- **Context size.** A model with no `context_size` gets the window that fits the
+  GPU of the node (its VRAM budget when one is set), or its system memory when it
+  has no GPU. The router reads the GGUF header of the model file on the frontend.
+- **Threads.** A model with no `threads` gets the `default_threads` that the
+  worker reports, when the frontend detected its own default too.
+
+A value that you set is always sent as it is: `context_size` or `threads` in the
+model configuration, and `--threads` / `LOCALAI_THREADS` or a saved threads
+setting on the frontend. A worker from a release that does not report
+`default_threads`, or a node that reports no memory, gets the frontend's value,
+as before.
 
 ### Model configs across frontends
 
@@ -959,6 +1521,131 @@ Two outcomes are deliberately **not** errors:
 On a mixed fleet, every stop against a worker that predates the reply costs the full 15-second wait before falling back. Upgrading the workers removes the delay.
 {{% /callout %}}
 
+### Memory settings across frontends
+
+The settings of **Settings → Models in memory** (models kept loaded, eviction, **Swap models when memory is full**, the watchdog, the memory reclaimer and the GPU memory budget) are cluster settings in distributed mode. They are stored once in the database and every frontend applies the same values. The keys and names do not change: `POST /api/settings` takes them as in single mode.
+
+- **Where they live.** A save through any frontend stores the memory keys in the `cluster_shared_settings` table and sends them to the other frontends over the bus, so a request served by another frontend sees the new values at once. The other keys of the same request follow [Other settings across frontends](#other-settings-across-frontends).
+- **Precedence.** Every frontend runs the same memory settings: the stored value of a key, else its built-in default. A frontend's `runtime_settings.json` is not read for these keys; a frontend that finds them there logs a warning at start and ignores them. A frontend's environment (for example `LOCALAI_MAX_ACTIVE_BACKENDS`) only adds the keys that the store does not hold yet, when the frontend starts: the first frontend that sets a key wins. When a later frontend starts with a different value in its environment, it logs a warning and uses the stored value. Change the values in Settings, not in the environment. Single mode is unchanged: there the environment wins over the file.
+- **Revisions.** `GET /api/settings` returns `memory_scope: "cluster"` and `memory_revision`. A save may send that `memory_revision` back: when another admin saved in between, the answer is `409` and nothing is stored. A save without `memory_revision` merges its keys over the stored ones, so two admins who change different keys at the same time both keep their change. The Settings page sends `memory_revision` with every save of a memory setting. On a `409` it says that the settings changed, loads the values in force and asks you to apply your change again.
+- **Where they act.** The scheduler applies the model limit, model swap, the eviction order, the eviction retries and eviction of busy replicas when it places a model. The replica reconciler applies the idle unload (`watchdog_idle_*`, also to models with no scheduling rule; a rule's `min_replicas`, pinned models and warm failover targets stay) and the memory reclaimer (one idle replica per node and tick while the node's memory use is above its threshold). The sweeps run in the reconciler's pass, under its advisory lock, so one frontend runs them at a time. While a node's reclaimer is on, placement keeps `(1 - threshold)` of its GPU memory free.
+- **Distributed state.** Shared (`syncstate` map `settings.memory` with the database as the store). A frontend re-reads the store every 30 seconds and after a reconnect of the bus, so a missed update is repaired. A frontend that cannot open the store logs an error and keeps its local values, like single mode.
+
+### Other settings across frontends
+
+Most other runtime settings are cluster settings too: a save through any frontend is in force on every frontend. They include the API keys of **Settings → API Keys**, CORS and CSRF, the P2P mode with `p2p_public_dht` and `p2p_bootstrap_peers` (each frontend still runs its own host with its own identity, see [Several frontends]({{% relref "/administration/p2p#several-frontends" %}})), the galleries and the official libraries, the default context size, the chat tools (`chats_host_exec`, the web tools, the LocalAI tool groups, the egress settings), the limits of chats, loops, triggers and plugins, sharing, incognito, collections and the branding text. The source code holds the full list (`ClusterSettingKeys` in `core/config/setting_scopes.go`); a test fails when a new setting has no scope.
+
+Some settings stay with each frontend, in its own `runtime_settings.json`, because they describe the process or its host:
+
+| Setting | Why it stays on the frontend |
+|---|---|
+| `threads` | The default follows the cores of the host. |
+| `artifact_download_concurrency`, `max_concurrent_backend_operations`, `max_concurrent_model_operations` | They limit the work of this process. |
+| `prefer_development_backends` | The backend resolver reads it once, when the process starts. |
+| `debug`, `enable_backend_logging` | The logs of this process. |
+| `backend_logs_persist`, `backend_logs_max_size_mb`, `backend_logs_retention_days` | The logs of the backends that this process starts, on the disk of its host. A worker has the flags of the same names. |
+| `enable_tracing`, `tracing_max_items`, `tracing_max_body_bytes` | Each frontend keeps its own trace buffer in memory. |
+| `vram_persistent_cache`, `collections_db_path` | Files on the disk of the host. |
+| `mitm_listen` | A listener on the host. |
+| `p2p_relays`, `p2p_relay_paired` | The relay manager of each frontend's P2P host keeps this list. |
+| `p2p_relay_mode`, `p2p_relay_rate_limit`, `p2p_mdns` | The relay service and the local network announce of each host. |
+| `logo_file`, `logo_horizontal_file`, `favicon_file` | Set by the branding upload, not by `POST /api/settings`. The uploaded files stay on the frontend that took the upload. |
+
+- **Where they live.** In the same `cluster_shared_settings` table as the memory settings, in a document of their own (`runtime`) with its own revision. Each frontend also keeps a copy of the last document it applied in `cluster_settings_cache.json` in its configuration directory (mode `0600`). A frontend that starts while the database cannot be reached runs with that copy, not with the built-in defaults.
+- **Secrets.** The document holds the API keys of **Settings → API Keys** and `collections_database_url` as they are in `runtime_settings.json` today: in clear, in the database. Restrict access to the database as you restrict access to the configuration directory. The keys of `LOCALAI_API_KEY` and `--api-keys` stay with the frontend that has them and never reach the database; each frontend adds them to the cluster's keys.
+- **Upgrade.** At its first start in a cluster, a frontend offers the cluster settings of its `runtime_settings.json` and of its environment to the store. It does not change the file, so a rollback to a release without cluster settings still finds them there; in distributed mode the frontend ignores those keys in the file. A frontend that already holds `cluster_settings_cache.json` has started in the cluster before and does not offer its file again; when the store holds no settings yet (a new or emptied database), it offers that cache instead. The cache is written only after the frontend has offered its settings: when that fails, the frontend keeps its own settings and offers them again at the next attempt. A key the store does not hold yet is added. For a key the store holds already, the stored value wins, with a warning in the log, with these exceptions for the security settings:
+  - A security value that is not stricter than its default is never added: one frontend cannot turn on, for example, the host bash for the whole cluster. The cluster keeps the default until an administrator changes it in **Settings**, and the log names the keys.
+  - When the file of the frontend holds a stricter value than the store, the stricter value is stored, so an upgrade never loosens a frontend.
+  - The API keys are not tightened this way: a stored list can lack a key because an administrator removed it, so a file never adds keys to a stored list. Two different API key lists are not merged; the stored list wins and the log names `api_keys`. Check the API keys after the upgrade.
+
+  The security settings and their strict values are `api_keys` (a list over no list), `cors` on (only the origins of `cors_allow_origins`), `chats_host_exec` (`off`, then empty, then `ask`, then `on`: empty is `off` with accounts and `ask` without), `chats_egress_ceiling` and `chats_egress_default` (`off` or empty, then `registries`, then `all`), `csrf` `false` (the field holds "disable CSRF", so `false` keeps the protection on), `p2p_mode` (`off`, then `connect`, then `share`), `p2p_public_dht` off, and off for `chats_egress_allow_private`, `chats_web_allow_private`, `mcp_connectors_allow_private`, `chats_localai_admin`, `client_jobs_allow_all_tools`, `chat_trace_capture`, `automations_skip_approvals`, `plugins_user_installs`, `shared_pages_enabled` and `user_page_shares_enabled`.
+
+  Some other settings guard the instance too but have no order: `cors_allow_origins`, `galleries`, `backend_galleries`, `official_libraries`, `chats_web_ports`, `chats_egress_ports`, `chats_egress_extra_registries`, `chats_egress_allowed_hosts`, `chats_tool_providers`, `plugins_model_tiers`, `incognito` and `incognito_max_level`. For these the stored value wins at the upgrade, like for any other setting, and the log names the keys where a frontend's file differs. Check them after the upgrade.
+- **Precedence.** In standalone mode the environment and the flags win over `runtime_settings.json`. In distributed mode they do not win over the cluster settings: the environment of a frontend adds the keys that the store does not hold yet, when the frontend starts, and for a key the store holds the stored value applies. A key that the store does not hold takes the value of the environment, of a flag or the default, never the value of `runtime_settings.json`. One exception keeps a frontend from being loosened: a security setting that the environment or a flag sets to a stricter value keeps that value on that frontend, whatever the cluster says. This also holds for a value equal to the default, for example `LOCALAI_P2P_MODE=off` or `LOCALAI_DISABLE_CSRF=false`. The flags and variables that count are `--cors`, `--disable-csrf`, `--p2p-mode`, `--chats-host-exec`, `--automations-skip-approvals`, `--disable-shared-pages`, `--disable-user-page-shares` and `--disable-local-ai-assistant`, and their variables. Edits of the cluster keys in `runtime_settings.json` are ignored in distributed mode. Single mode is unchanged.
+- **Add-ons.** When add-ons are enabled, the add-on owner holds `chats_egress_*`, `chats_tool_providers` and `auto_upgrade_addons`. They are not stored in the cluster settings, and a value of them in the cluster settings does not apply. The assistant changes them through the owner when the owner runs in the same process, and refuses them otherwise, as `POST /api/settings` does.
+- **Revisions.** `GET /api/settings` returns `settings_scope: "cluster"` and `settings_revision`. A save may send `settings_revision` back and gets `409` when another admin saved in between, as for `memory_revision`. A save that holds both memory settings and other cluster settings checks both revisions before it stores either, so a `409` leaves both unchanged.
+- **Database not reachable at start.** A frontend that cannot attach the cluster settings at start runs with its cached cluster document (or, before its first join, with its file) and tries again, after 1 second and then after twice the delay each time, up to every minute. Until it attaches, a save of a memory setting or another cluster setting gets `503`, so the change is not stored on that frontend alone; a save of the frontend's own settings works.
+- **Distributed state.** Shared, like the memory settings: the same `syncstate` map and store, re-read every 30 seconds and after a reconnect. A frontend of an older release ignores the `runtime` document.
+
+### Disk prompt cache across nodes
+
+The [disk prompt cache]({{%relref "/models/disk-prompt-cache#distributed-mode" %}}) keeps long llama.cpp prompts on disk so that a model reload starts warm. Each part has one owner:
+
+| What | Owner |
+|---|---|
+| Cache files | Each worker, on its own local disk, under `--prompt-cache-path`, else `<data path>/prompt-cache`, else `<models path>/../data/prompt-cache` when that is local (see [Worker setup]({{%relref "/models/disk-prompt-cache#worker-setup" %}})). A worker whose root is on a network disk or not writable runs without the cache, and Settings shows why. Its backends write them and its own cleaner deletes them. Frontends never touch them, and no shared storage is used. |
+| Settings (`prompt_cache_disk*`) | The cluster. They are memory settings (see above): stored once in `cluster_shared_settings`, applied on every frontend, and sent to every worker with the control verb `promptcache.sync`. A worker does not read them from its environment; `LOCALAI_PROMPT_CACHE_DISK=false` on a worker can only turn its tier off. |
+| Clears and the purge of a deleted user or device | The cluster. Written to the purge log (table `prompt_cache_purges`) and sent to every online worker at once. A worker that was offline gets the clears it missed when it is back. The log keeps a clear for 30 days; a worker that missed a clear that the log dropped deletes all its entries older than that clear. |
+| Usage | Each worker answers `promptcache.usage`. `GET /api/prompt-cache` lists every worker and a total. |
+| Cluster copy (optional, off) | The cluster. The bytes are in S3 (the bucket of the prompt cache, else the one of the file staging), else in the data path of the frontends; the index is in the database (table `prompt_cache_cluster_entries`), with the users and models that each worker served in the last 24 hours (table `prompt_cache_cluster_routes`): a worker can add entries only for those. Any frontend serves any upload step. One frontend at a time (advisory lock) applies retention, quota and cap. Frontends send `promptcache.pull` to the chosen worker; each frontend remembers for itself what it asked, so another frontend can ask once more. With several frontends, all must use one store. See [Cluster copy]({{%relref "/models/disk-prompt-cache#cluster-copy" %}}). |
+
+Table `prompt_cache_node_sync` records, for each worker, the last clear it applied, the settings it runs and its process. One frontend at a time (advisory lock) checks every 30 seconds, and at once after a change of the settings, which workers are behind, and sends them what they miss. A worker that restarted gets the settings again. A clear of everything or of one model deletes only entries last used before the clear was asked for, so a clear sent twice or late deletes nothing newer. A worker older than the verbs is listed as not answering, and keeps its cache until the time to live.
+
+One setting can differ per worker: the low free space mark. Set it in the **Storage** tab of the page of the worker. The frontends send it to that worker in place of the cluster value. See [Low mark of one node]({{%relref "/models/disk-prompt-cache#low-mark-of-one-node" %}}).
+
+### Per-node memory limits
+
+Five of the cluster memory settings can differ per worker: **models kept loaded** (`max_active_backends`), the **GPU memory budget** (`vram_budget`), the **memory threshold** (`memory_reclaimer_threshold`), **model swap** (`model_swap`) and **eviction for memory** (`distributed_memory_eviction`, see [Eviction for memory](#eviction-for-memory)). For each node the value in force comes from, highest first:
+
+1. an admin override for that node (the **Limits** pane of the node on the **Nodes** page, `PUT /api/nodes/:id/limits`, or the `set_node_limits` assistant tool). It survives worker restarts until it is cleared;
+2. the worker's environment (`LOCALAI_MAX_ACTIVE_BACKENDS`, `LOCALAI_VRAM_BUDGET`, `LOCALAI_MEMORY_RECLAIMER_THRESHOLD`, `LOCALAI_MODEL_SWAP`, `LOCALAI_DISTRIBUTED_MEMORY_EVICTION`), reported when the worker registers. A worker that registers again (after a restart) replaces this value, never the admin override;
+3. the cluster setting (Settings → Models in memory);
+4. the default.
+
+A memory threshold set for one node (by an admin override or by the worker's environment) also turns the memory reclaimer on for that node, even when the cluster setting leaves it off. To stop the reclaimer on such a node, clear its threshold.
+
+A worker that reports unified memory (a GB10, a Thor, Apple silicon) reclaims memory at a threshold of `0.90` while the cluster settings do not name the memory reclaimer: the GPU and the system share one pool there, and a full pool starves the host.
+
+`GET /api/nodes/:id/limits` returns each value with its source. A worker that sends `"want_limits": true` in its heartbeat gets the same object back as `limits` in the reply.
+
+```bash
+# Keep at most one model loaded on this node, and never swap there
+curl -X PUT http://frontend:8080/api/nodes/<node-id>/limits \
+  -H "Authorization: Bearer <admin-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"max_active_backends":1,"model_swap":false}'
+
+# Clear every override of the node
+curl -X DELETE http://frontend:8080/api/nodes/<node-id>/limits \
+  -H "Authorization: Bearer <admin-token>"
+```
+
+### Eviction for memory
+
+The scheduler sizes a model before it places it. When the size comes from the model's own weight file (a local GGUF), the number is only a guide: it is too high for some models (hybrid and shared-KV layouts, input embeddings kept on the host). So the scheduler prefers a node with that much free GPU memory, but when no node has it, it does not refuse the load: it places the model as it would without a size, which can put it beside the models already loaded on a full node.
+
+**Eviction for memory** lets the scheduler unload idle models on a node to make room in that case. It has three layers:
+
+1. **The cluster switch**: the runtime setting `distributed_memory_eviction` (Settings → Models in memory → **Unload idle models to make room for new ones**, flag `--distributed-memory-eviction`, environment `LOCALAI_DISTRIBUTED_MEMORY_EVICTION`). Default off. It is a memory setting, so it is stored once for every frontend.
+2. **The node's value**: `allow` or `never` for one node, or `inherit` to use the cluster switch. An admin sets it with `PUT /api/nodes/:id/limits` (`{"distributed_memory_eviction":"never"}`, `"inherit"` clears it) or the `set_node_limits` assistant tool. A worker sets it with `LOCALAI_DISTRIBUTED_MEMORY_EVICTION=allow|never` (also `true|false`), reported when it registers. An admin value wins over the worker's, and survives worker restarts. A worker that does not report the value uses the cluster switch.
+3. **The eviction settings** decide how it evicts: a model of the same concurrency group first, then the least recently used idle model (the largest first with `size_aware_eviction`), as many as the size needs and no more. Pinned models, models below a rule's `min_replicas`, and nodes with `model_swap` off are left alone. The memory threshold (`memory_reclaimer_threshold`) is kept free.
+
+For each candidate node the value in force is: the node's value when it has one, else the cluster switch, else off. `GET /api/nodes/:id/limits` shows the value in force and its source.
+
+`GET /api/nodes` shows the value in force of each node as `distributed_memory_eviction: {"allowed": true, "source": "override"}`, where `source` is `override` (an admin set it for the node), `worker` (the worker reported it), or `cluster` (the node follows the cluster switch).
+
+**On the Workers page.** A line under the list says if the cluster switch is on and how many nodes override it, with a link to the setting. A worker that does not follow the switch has the tag **keeps** or **unloads** beside its name. To change one node, open its page and use **Unload idle models to make room** in the **Settings** tab: **Inherit** follows the cluster switch and clears the value an admin set, **Allow** and **Never** set it for this node. The choice is saved as soon as you make it, with a message in the corner. Only an administrator can change it. The tab also says in one sentence why the node has its value, and **What do Inherit, Allow and Never mean?** explains the three choices.
+
+**Never** only stops the scheduler from unloading a model to make room for a new one on that node. The **Models kept loaded** settings and the other eviction settings still apply there, so a node with **Never** can still unload a model to stay within its limit.
+
+A model that serves a request is never unloaded for this, even with `force_eviction_when_busy`. When the idle models of a node cannot free enough, nothing is unloaded and the model loads as it would with the switch off: eviction for memory never refuses a load. Each eviction is logged at info level with the model, the node and the models it unloaded, and every administrator gets a notification such as "Unloaded *old-model* on *gpu-a* to load *new-model*". This holds for every eviction the scheduler makes for GPU memory, also for a size that is a limit.
+
+When a load fails because a node ran out of memory and eviction for memory is off on that node, the error the request gets (and the log) says so and names the two ways to turn it on: the cluster switch, or `allow` for that node. The message of any other failure, or of a node where eviction is on, is unchanged.
+
+A size from another source (the gallery, or a remote file) is not a guide but a limit: such a model already goes only where it fits, after evicting idle models if that makes room, and the request gets `503` when no node can hold it. The switch does not change that.
+
+```bash
+# Allow it in the cluster, but never on the node that serves the chat model
+local-ai run --distributed-memory-eviction ...
+LOCALAI_DISTRIBUTED_MEMORY_EVICTION=never local-ai worker ...
+
+# Or set it for a node from the frontend
+curl -X PUT http://frontend:8080/api/nodes/<node-id>/limits \
+  -H "Authorization: Bearer <admin-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"distributed_memory_eviction":"allow"}'
+```
+
 ### Per-node VRAM budget
 
 Each worker advertises its detected VRAM, and the SmartRouter uses that number when picking a node with enough free memory. You can cap the VRAM a node offers for placement so it never gets scheduled beyond a chosen limit, leaving headroom for other workloads on that machine.
@@ -985,7 +1672,15 @@ curl -X DELETE http://frontend:8080/api/nodes/<node-id>/vram-budget \
   -H "Authorization: Bearer <admin-token>"
 ```
 
-The value accepts the same formats as the standalone budget: a percentage (`80%`) or an absolute amount (`12GB`, `12GiB`, `12000MB`, or raw bytes). It is a **hard ceiling**: the node's advertised VRAM becomes `min(detected, budget)`, so a budget can only lower the number, never raise it above the hardware. An admin-set node budget is **sticky across worker restarts**: it is stored in the node registry and reapplied when the worker re-registers, so it wins over whatever the worker reports on reconnect. For the underlying semantics and the standalone equivalent, see [VRAM Budget]({{%relref "/models/vram-management#vram-budget-allocation-ceiling" %}}).
+The value accepts the same formats as the standalone budget: a percentage (`80%`) or an absolute amount (`12GB`, `12GiB`, `12000MB`, or raw bytes). It is a **hard ceiling**: the budget keeps `total - budget` of the node's VRAM out of reach, so the free VRAM the scheduler sees is the reported free VRAM minus that reserve. A node with a `12GB` budget on 24 GB that already uses 4 GB has 8 GB left for new models, not 12. A budget can only lower the number, never raise it above the hardware. When no admin budget and no worker budget is set, the **GPU memory budget** of Settings → Models in memory applies to each worker (see [Per-node memory limits](#per-node-memory-limits)). An admin-set node budget is **sticky across worker restarts**: it is stored in the node registry and reapplied when the worker re-registers, so it wins over whatever the worker reports on reconnect. For the underlying semantics and the standalone equivalent, see [VRAM Budget]({{%relref "/models/vram-management#vram-budget-allocation-ceiling" %}}).
+
+The Nodes page draws the VRAM bar of a node with a budget against the budget, and shows the detected total next to it, so an idle node with a `40GB` budget reads 0 of 40 GB in use, not 148 of 188 GB.
+
+Each hybrid worker chooses its own GPUs and reports memory for that selection. By default it prefers discrete cards unless an integrated GPU has at least twice the usable free memory of the best discrete card. The worker uses its startup budget to compare GPUs. It reports the selected total and current free memory without deducting that budget. The frontend enforces the allocation limit once, including any admin override. Set `LOCALAI_GPU_PREFERENCE=discrete`, `integrated` or `all` on the worker to override it. A model's explicit llama.cpp device setting still wins. See [Choosing GPUs on hybrid hosts]({{%relref "/models/vram-management#choosing-gpus-on-hybrid-hosts" %}}).
+
+**Budget and total are different settings.** `LOCALAI_VRAM_BUDGET` is the share of the node's VRAM that LocalAI may use. `LOCALAI_VRAM_TOTAL` is how much VRAM the node has, and replaces what GPU detection found. Use the total when detection is wrong (see [Troubleshooting]({{%relref "/administration/troubleshooting#wrong-vram-total-detected" %}})), and the budget to keep headroom. With both set, the budget applies to the total: `LOCALAI_VRAM_TOTAL=40GB` with `LOCALAI_VRAM_BUDGET=80%` offers 32 GB for placement.
+
+Each worker process caches its GPU choice across model loads and refreshes memory counters on every heartbeat. Changing the budget on the frontend affects placement without switching the worker’s GPUs. All frontends read the reported total from the shared node registry.
 
 ### Disk headroom
 
@@ -1005,6 +1700,8 @@ This is deliberately a scheduling-time verdict. Without it, a worker with a full
 Workers that predate this feature (or whose disk reading fails) report `total_disk` as `0`. Such nodes are treated as *unknown*, not *full*, and stay in rotation, so a rolling upgrade never empties the candidate pool. A full disk is distinguishable because it reports a non-zero `total_disk` with `available_disk` at `0`.
 
 Low disk does **not** mark a node `unhealthy`. Disk is compared per model rather than against a global threshold, so a node that is too small for one model remains a valid target for smaller ones. The check is also skipped entirely in [shared-models mode](#shared-models-directory), where nothing is staged to the worker at all.
+
+A worker frees space before it accepts a transfer, with [storage reclaim of staged models]({{%relref "/administration/storage-reclaim#staged-models-on-a-worker" %}}), which is on by default. Its heartbeat reports what it could free, and the check counts that space as available. A worker that cannot make enough room within a limit that you set refuses the transfer, and the load fails with a storage limit error. The frontend that got the refusal passes that node over for that model for 5 minutes, if another node can take it.
 
 #### Turning the check off
 
@@ -1039,6 +1736,16 @@ A worker that joins with a [worker invite](#workers-over-p2p) always waits for a
 
 To skip manual approval and let nodes join immediately, set `--auto-approve-nodes` (or `LOCALAI_AUTO_APPROVE_NODES=true`) on the frontend. This is convenient for development and trusted environments.
 
+The approval is a record of the node, apart from its status: `GET /api/nodes` shows it as `approved_at`. The status says whether the node can be reached now. So:
+
+- An approved node keeps its approval when its worker stops, drains, misses heartbeats or registers again.
+- The approval goes with the credential of the node. A worker that registers again with its own credential, or from its P2P peer, is the node that was approved. A registration under the same name that comes with a join token or with the registration token (or with nothing, on a frontend with open registration) is a new holder of the name: it gets a new credential, and the node waits for approval again unless the frontend or the join token approves at once.
+- An approval is for one type of node. A node that registers again as another type (`backend` or `agent`) waits for approval again.
+- A node that waits for approval gets no data plane token, so its worker serves nothing until the approval (see the data plane token under [Model artifact staging](#model-artifact-staging)).
+- A node that waits for approval keeps waiting, whatever its worker does. When the worker stops and starts again, the node is still `pending`. Drain, resume and the heartbeat do not change it. Only an approval does, or a registration on a frontend, or with a join token, that approves at once.
+
+**Upgrade.** A database of an earlier version has no approval record, so LocalAI writes one at the first start. A node that is `healthy`, `unhealthy` or `draining` keeps serving, and a `pending` node stays `pending`. An `offline` node is approved when the database shows that it served before: models were staged to it, requests were measured on it, or it joined with a join token that approves at once. Any other `offline` node becomes `pending`, and LocalAI logs its name: approve it again on the **Nodes** page. With `--auto-approve-nodes` it is approved when its worker registers. Look at the **Nodes** page after the upgrade to check the list. During a rolling upgrade, a node that a frontend of the earlier version approves gets its record when a frontend of the new version starts.
+
 ## Node Statuses
 
 | Status | Meaning |
@@ -1046,8 +1753,62 @@ To skip manual approval and let nodes join immediately, set `--auto-approve-node
 | `pending` | Node registered but waiting for admin approval (when `--auto-approve-nodes` is `false`) |
 | `healthy` | Node is active and responding to heartbeats |
 | `unhealthy` | The HealthMonitor found no live route to the node: it heartbeats, but neither NATS nor its tunnel is live (see [Node health and routes](#node-health-and-routes)), or it missed heartbeats while auto-offline is off. Status only: nothing of the node is deleted, and it becomes `healthy` again when a route is live |
-| `offline` | Node is temporarily offline (graceful shutdown or stale heartbeat). The node row is preserved so re-registration restores the previous approval status without requiring re-approval |
-| `draining` | Node is shutting down gracefully - no new requests are routed to it, existing in-flight requests are allowed to complete |
+| `offline` | An approved node that is temporarily offline (graceful shutdown or stale heartbeat). The node row stays, and with it the approval: the node is `healthy` again when its worker registers. A node that waits for approval is never `offline`: it stays `pending` |
+| `draining` | Nothing new is placed on the node. Its loaded models keep serving until replacements load on other nodes, then leave. See [Draining a node](#draining-a-node) |
+
+## Draining a node
+
+Drain a node before you take it out of service: maintenance, a GPU lease, a new image. A drain does not drop the models of the node. It replaces them first:
+
+1. The node gets the status `draining` at once. No new model is placed on it, by a request or by the reconciler.
+2. Its loaded models keep serving. A replica on the draining node has the lowest preference: a request goes to it when no healthy node has the model, or when it runs fewer requests than the least busy replica on a healthy node. On a tie, the healthy replica wins.
+3. The reconciler does not count a replica on a draining node. A model with a scheduling rule gets replicas on other matching nodes up to its `min_replicas` (or one per matching node with `spread_all`), with the usual placement rules (node selector, memory fit, model limits). A model with no rule (or a rule with no floor) gets one replacement when the replica on the draining node is its last one and the model is in use: it is pinned, a request runs on it, or it served a request within the idle window. The replacement goes to a healthy node that matches the node selector of the rule; when none matches, nothing is placed and the replica serves until the deadline. A model that is not in use is not replaced.
+4. A replica leaves the draining node, and its backend is stopped, when the model has enough replicas on healthy nodes, once the requests that run on it finish. A replica on an `unhealthy` node does not count, because it takes no requests. An idle replica that no model needs leaves on the next reconciler pass.
+5. At the drain deadline (`--drain-timeout`, default `10m`, or `?timeout=` of the request) whatever is still on the node is removed, also when no replacement could be placed.
+
+A drain is never a window with zero replicas for a model that has a replacement: the old replica serves until the new one is loaded.
+
+Loads that run on the node when the drain starts are cancelled, because a model must not land on a node that leaves.
+
+**Force.** `POST /api/nodes/:id/drain?force=true` takes the models of the node out of routing at once, as drain did before this change. The reconciler then places replacements for the rules on its next pass. Use it when the node must stop serving now.
+
+**A node that does not answer.** An `unhealthy` or `offline` node drains at once: there is nothing on it to wait for. A draining node that stops answering loses its models when the health monitor sees no live route that carries work and a heartbeat older than `--stale-node-threshold` (`5m` by default), so it is not routed to until the drain deadline. Before that, a request that reaches one of its replicas finds the backend dead in the health check before the request is sent, and that replica is removed then.
+
+**Resume.** `POST /api/nodes/:id/resume` (or **Resume** on the Nodes page) cancels the drain. The node is `healthy` again and the models still on it stay. A worker that registers again (it restarted) also ends the drain of its node.
+
+**Status.** `GET /api/nodes` and `GET /api/nodes/:id` show `status: draining`, `drain_deadline` and `leaving_replicas`, the number of loaded models still on the node. The Nodes page shows **Draining**, the count and the deadline. The assistant tool `drain_node` (actions `drain` and `resume`) does the same as the API.
+
+**Recommended sequence for external tools** (a GPU lease tool, a maintenance script, a cluster autoscaler):
+
+1. `POST /api/nodes/:id/drain` (with `?timeout=` if the default does not fit).
+2. Poll `GET /api/nodes/:id` until `leaving_replicas` is `0`.
+3. Stop the worker. A worker that is stopped earlier is safe, but its models are removed when it goes, and a model that had no replacement yet is not served until one loads.
+
+### Worker shutdown
+
+A worker that gets `SIGTERM` (or a `node.stop` from the frontend) shuts down in this order:
+
+1. It refuses new backend installs and upgrades at once. A load sent to it fails with `the worker is shutting down`; the frontend marks the node `draining`, so placement skips it, and answers the request with `503` and `Retry-After`. The next attempt loads the model on another node.
+2. It aborts the loads in progress: it cancels their downloads, kills their backend processes, and waits until the processes exited and the installs returned, for up to `--shutdown-abort-wait` (`30s`) in total. A load that is still downloading has no process yet; it does not start one after this point. A stop the frontend sends for a process that is already being stopped is acknowledged as soon as that process exited, or answered "already stopping" after 5 seconds, before the frontend stops waiting for the reply.
+3. It drains its node through `POST /api/node/:id/drain` with `{"shutdown":true}`, and adds `"loads_ended":true` when every load ended in step 2. The frontend cancels the load jobs of the node and, when the worker vouched that the loads ended, releases them at once instead of holding the model for the 150 second stop window. A request or the reconciler then loads the model on another node within seconds. A load that did not end in the abort wait is released after the stop window, as for a worker that died.
+4. Its loaded models keep serving the requests in flight for up to `--shutdown-request-wait` (`30s`). New requests go to other replicas when there are any. The reconciler starts the replacements of the [drain](#draining-a-node) in this window.
+5. It deregisters (`offline`): the frontend removes its replicas, and the reconciler places what is still missing.
+6. It stops its backends: each gets a bounded `Free()` call and is then stopped.
+7. With the [cluster copy]({{%relref "/models/disk-prompt-cache#cluster-copy" %}}) on, it uploads the prompt cache entries that are left, those of step 6 included, for up to `--shutdown-cache-flush-wait` (`30s`).
+
+Step 2 is bounded by `--shutdown-abort-wait` (`30s`), and steps 3 to 5 by `--shutdown-timeout` (`60s`). The total shutdown time is at most the sum of the two bounds (`90s` with the defaults) plus the stop of the backends, which runs one backend after the other: up to 5 seconds of `Free()` for each, plus the time its process takes to exit. With the cluster copy on, add up to `30s` for step 7. Step 2 takes seconds in practice: a killed process group exits at once.
+
+### Kubernetes
+
+LocalAI ships no manifests for the workers; these are the settings that fit the shutdown above.
+
+- **`terminationGracePeriodSeconds`**: cover the abort wait, the shutdown timeout and the stop of the backends. With the defaults (`30s` + `60s`), use at least `120`; with several large backends per worker, `150`. With the cluster copy on, add the flush wait (`30s`). A pod killed before the end loses the acknowledgement of its loads, and the frontend then holds those models for the stop window.
+- **`preStop`**: not needed. The worker handles `SIGTERM` itself (steps 1 to 6). Use a `preStop` hook that calls `POST /api/nodes/<node id>/drain` with an admin key only if you want the drain to start before the pod receives `SIGTERM`, for example to give replacements more time than `--shutdown-request-wait`. The hook time counts against `terminationGracePeriodSeconds`.
+- **Rolling updates** of GPU workers: `maxUnavailable: 1` and `maxSurge: 0`. A surge pod usually cannot get a GPU, and taking down more than one worker at a time can remove every replica of a model.
+- **PodDisruptionBudget**: `maxUnavailable: 1` on the worker pods, so a node drain of the cluster does not take several workers down at once.
+- **Redeploying on every image**: a rollout restarts each worker, and every model that worker held is loaded again somewhere. A load in progress is aborted and starts again on another node. When the CD redeploys workers on every build, a large model can be reloaded many times a day; pin the worker image, or roll out workers on a schedule.
+
+Where the state lives: the drain is the `status` and `drain_deadline` columns of the node in PostgreSQL, and the replica rows. Every frontend reads the same drain, and the reconciler pass that moves the replicas runs on one frontend at a time under its advisory lock. Nothing of a drain is kept in the memory of a frontend.
 
 ### Node health and routes
 
@@ -1065,11 +1826,12 @@ A node is healthy while one of its `nats` or `tunnel` routes is live:
 - A node whose heartbeat is stale while a frontend still holds its tunnel stays `healthy`. The heartbeat is shown as `down`.
 - A node that heartbeats and has no live route is marked `unhealthy` once it has been so for the reconnect grace (one minute). A tunnel that has been gone for longer than the grace already counts, so a tunnel-only node is marked at once. A route that comes back inside the grace changes nothing, so a reconnect does not make the node flap. The node is not probed while it is `unhealthy`, and nothing of it is deleted.
 - A node with a stale heartbeat and no live route follows the stale rules: it is marked `offline` (or `unhealthy` with auto-offline off), as described below.
+- A node that is `unhealthy` or `offline` becomes `healthy` again when one of these routes works. A tunnel that is `reconnecting` is not enough, because a worker that was killed looks the same for that minute.
 - A node that has not sent its first route report is judged by its heartbeat alone.
 
 A worker sends no heartbeat while it holds no route, so a worker that loses its only route goes stale and is marked `offline` after `--stale-node-threshold`. Each frontend that runs the health checks counts the grace on its own. A frontend that has not checked the node for three check intervals starts the grace again, which delays the mark.
 
-`GET /api/nodes` and `GET /api/nodes/{id}` return `route_state` for each node: a list of `{route, transport, state, reason}` entries, where `route` is `heartbeat`, `nats` or `tunnel`, `transport` is `websocket` or `p2p` for the tunnel, and `state` is `live`, `reconnecting` or `down`. The LocalAI Assistant tool `list_nodes` returns the same list as `routes`. On the Workers page, the **Connections** column of the roster shows one chip per route with its state, and the reason when you point at it.
+`GET /api/nodes` and `GET /api/nodes/{id}` return `route_state` for each node: a list of `{route, transport, state, reason}` entries, where `route` is `heartbeat`, `nats` or `tunnel`, `transport` is `websocket` or `p2p` for the tunnel, and `state` is `live`, `reconnecting` or `down`. The LocalAI Assistant tool `list_nodes` returns the same list as `routes`. On the Workers page, a route that is not live makes the status of the row **Degraded** or **Offline**, and the **Settings** tab of the worker shows every route with its state and reason.
 
 ### Heartbeat writes and stale-node detection
 
@@ -1204,14 +1966,19 @@ The routes of an agent worker follow the same flags as a backend worker (`--rout
 
 The agent worker does not run chat turns. To run the turns of triggers, connectors and [agent jobs]({{% relref "/features/chats-and-agents/agent-jobs" %}}) away from the frontends, use [chat workers](#chat-workers). The options `LOCALAI_AGENT_SUBJECT`, `LOCALAI_AGENT_QUEUE`, `LOCALAI_MCP_CI_JOB_TIMEOUT`, `LOCALAI_API_URL` and `LOCALAI_API_TOKEN` are still accepted by `local-ai agent-worker` and ignored. `LOCALAI_MCP_CI_JOB_TIMEOUT` is live on the server command (`local-ai run`, also used by frontends and chat workers) and is ignored only on `local-ai agent-worker`. `LOCALAI_AGENT_JOB_RETENTION_DAYS` is read by `local-ai run`.
 
-In the docker-compose setup, the agent worker mounts the Docker socket so it can run MCP stdio servers (e.g., `docker run` commands):
+In `docker-compose.distributed.yaml`, the agent worker mounts the Docker socket so it can run MCP stdio servers (e.g., `docker run` commands). It keeps its own credential in `/data`, so mount a volume there too:
 
 ```yaml
 agent-worker-1:
   command: agent-worker
   volumes:
     - /var/run/docker.sock:/var/run/docker.sock
+    - agent_worker_1_data:/data
 ```
+
+The container does not run LocalAI as root. Its entrypoint adds the group that owns `/var/run/docker.sock` to the user of LocalAI, so the agent worker can use the socket. Access to the Docker socket is equal to root access on the host. When root owns the socket with group `root`, as on Docker Desktop, the user cannot join that group: set `LOCALAI_RUN_AS_ROOT=true` there. See [Container user and permissions]({{% relref "/start/install/containers#container-user-and-permissions" %}}).
+
+Backend workers also install backends. Mount a volume on `/backends` of each worker, so that a recreated container does not download them again.
 
 ## Chat Workers
 
@@ -1238,6 +2005,8 @@ How it works:
 - A chat worker runs at most `LOCALAI_CHAT_WORKER_MAX_TURNS` turns at once (default `32`). Every turn on it counts, also the sub-agents of its turns. When it is full it refuses a start that would begin a turn. A message for a chat whose turn already runs is still taken, because it only waits. The frontend then sends the start to another chat worker; the run fails, with an error that says the worker is full, only when every worker it tried (up to three) is full. Nothing runs on the frontend then.
 - A chat worker that dies leaves its turn claimed. The frontends' reaper ends it as interrupted, as for a frontend that dies, and nothing retries it.
 - A chat worker shows in the node list as an `agent` node with the labels `node.role=chat-worker` and `node.instance` (the instance ID that the frontends reach it by over the peer link), named `chat-` and its instance ID (`LOCALAI_INSTANCE_ID`), or its host name when the ID is generated. It registers itself through the database, is approved at once, sends a heartbeat every 10 seconds and goes offline when it stops. Models are never scheduled on it. Draining it from the node list does not stop it from taking starts: stop the process instead.
+- The turns on a chat worker can send messages and use the connections of the owner, under the same permissions as on a frontend. The worker sends them itself, so it must reach the add-on owner as a frontend does. A message that waits for the rate limit of a bot is queued in the memory of the worker and is lost if the worker stops. Each process counts that limit on its own. The turn of a chat on a chat worker cannot use `attach_file`; the files that the turn changes are still sent with the answer. A sub-agent that works on a [handover job]({{% relref "/features/chats-and-agents/chats-sub-agents" %}}) has `attach_file` there too, when the connection sends files.
+- A chat worker reads the switches of its own process. Set `LOCALAI_DISABLE_CONNECTORS`, `LOCALAI_DISABLE_CONNECTOR_TALKBACK` and `LOCALAI_DISABLE_TRIGGERS` to the same values on the chat workers as on the frontends. A switch that is set only on the frontends does not apply to the turns that a chat worker runs.
 - A chat worker starts no triggers, connectors or jobs and runs no conversion of old data. It still serves the HTTP API: its turns reach the models through it, and the health probes use it. Do not put it behind the load balancer of your users.
 
 What stays on the frontends:
@@ -1356,7 +2125,9 @@ engine_args:
 
 ## ds4 Layer-Split Distributed Inference
 
-The ds4 backend (DeepSeek V4 Flash) supports **layer-parallel** distributed inference: a single model that is too large for one machine is split by transformer layer across several machines. Each machine must have the GGUF present locally, but loads **only its own slice** of the layers. This lets you run a model whose weights exceed any single host's memory.
+The ds4 backend (see [the ds4 backend]({{%relref "/models/engines/ds4" %}}) for the model families) supports **layer-parallel** distributed inference: a single model that is too large for one machine is split by transformer layer across several machines. Each machine must have the GGUF present locally, but loads **only its own slice** of the layers. This lets you run a model whose weights exceed any single host's memory.
+
+Layer split is not available for DeepSeek V4.1 (upstream has not implemented pipeline execution for it). Every machine must run the same ds4 backend version: upstream asks for the same commit on every peer, and the coordinator and each worker are separate backend installs.
 
 This is **not** routed through the SmartRouter: it is a model-internal split, configured manually (Phase 1). It is unrelated to the NATS/PostgreSQL distributed mode described above.
 
@@ -1366,7 +2137,7 @@ This is **not** routed through the SmartRouter: it is a model-internal split, co
 
 ds4 uses a **coordinator/worker** split:
 
-- The **coordinator** owns tokenization, sampling, the prompt, and a low layer range (e.g. `0:19`). It is LocalAI's ds4 backend and **listens** on a host/port. Workers dial into it.
+- The **coordinator** owns tokenization, sampling, the prompt, and a low layer range (e.g. `0:19`). It is the `ds4-server` that LocalAI's ds4 backend runs, and it **listens** on a host/port. Workers dial into it.
 - One or more **workers** own higher layer ranges (e.g. `20:output`). Each worker loads only its slice and **dials the coordinator** to register the range it can serve. The last worker normally owns the output head.
 - Activations flow through the connected slices and back to the coordinator. The route is "ready" only once the coordinator plus all connected workers cover every layer.
 
@@ -1388,8 +2159,8 @@ options:
 | Option | Meaning |
 |--------|---------|
 | `ds4_role:coordinator` | Enables distributed coordinator mode. Without `ds4_role`, the backend behaves as a normal single-node ds4 model. |
-| `ds4_layers:0:19` | The coordinator's own layer slice (inclusive). |
-| `ds4_listen:0.0.0.0:1234` | Address that workers dial into. |
+| `ds4_layers:0:19` | The coordinator's own layer slice (inclusive). Required with `ds4_role:coordinator`. |
+| `ds4_listen:0.0.0.0:1234` | Address that workers dial into. Required with `ds4_role:coordinator`. |
 | `ds4_route_timeout:60` | Optional. Seconds the coordinator waits for the worker route to form before returning an error on a request. Defaults to 60. |
 
 {{% callout style="warning" %}}
@@ -1410,7 +2181,7 @@ local-ai worker ds4-distributed -- \
   --coordinator <coordinator-host> 1234
 ```
 
-`local-ai worker ds4-distributed` resolves the ds4 backend and execs the packaged `ds4-worker` binary, passing everything after `--` straight through.
+`local-ai worker ds4-distributed` resolves the ds4 backend and execs the packaged `ds4-worker`, a link to upstream's `ds4` command line tool, passing everything after `--` straight through.
 
 ### Layer-range semantics
 
@@ -1445,7 +2216,7 @@ local-ai worker \
 
 ## Model Scheduling
 
-Model scheduling controls where models are placed and how many replicas are maintained. In the React WebUI it has its own page, **Placement** (**Admin → Cluster → Placement**, the **Rules** view, at `/app/scheduling`). Each rule is written as a sentence, shows the nodes the model is loaded on now, and opens in a side sheet that previews which nodes the draft rule could use. The preview is worked out in the browser from the node list and labels; the scheduler also checks free memory and disk when it loads a model. A deleted rule can be taken back for a few seconds. A rule combines two optional features:
+Model scheduling controls where models are placed and how many replicas are maintained. In the React WebUI it has its own page, **Placement** (**Admin → Cluster → Placement**, the **Rules** view, at `/app/scheduling`). Each rule is written as a sentence, shows the nodes the model is loaded on now, and opens in a side sheet that previews which nodes the draft rule could use. The preview is worked out in the browser from the node list and labels; the scheduler also checks free memory and disk when it loads a model. The menu of a rule opens the model's page or its configuration editor, shows the logs, stops the model and deletes the rule. A deleted rule can be taken back for a few seconds. The address `/app/scheduling?rule=<model>` opens the rule of a model, or a new rule for a model that has none. A rule combines two optional features:
 
 ### Node Selectors
 
@@ -1459,6 +2230,20 @@ curl -X POST http://frontend:8080/api/nodes/scheduling \
 ```
 
 Without a node selector, models can schedule on any healthy node (default behavior).
+
+Placement is strict. A load, from a request or from the replica reconciler, only
+goes to a node that matches the rule that governs the model:
+
+- When no matching node is healthy, the request fails with `503` and a
+  `Retry-After` header. It never falls back to a node the selector excludes;
+  use [failover chains]({{% relref "/models/model-failover" %}}) to serve the model elsewhere.
+- When the rule cannot be read (for example during a database timeout), the
+  request fails with the same retryable `503`. It is not treated as "no rule".
+- A selector that is not valid JSON blocks placement instead of matching every
+  node.
+
+Every cold-load placement logs one `Placed cold load` line with the node, the
+key of the governing rule and its selector.
 
 In the WebUI, the node selector field completes what you type against the labels
 your cluster actually reports: start typing a key and the matching label keys
@@ -1494,12 +2279,19 @@ The **Replica Reconciler** runs as a background process on the frontend:
 - **Scale down**: Removes idle replicas after 5 minutes of inactivity
 - **Maintain minimum**: Ensures `min_replicas` are always loaded (recovers from node failures)
 - **Eviction protection**: Models with auto-scaling enabled are never evicted below `min_replicas`
+- **Backoff**: A scale-up that fails is retried after 30 seconds, doubling up to 10 minutes. A load that another owner is running (for example one that a request started) is not a failure: the reconciler retries on its next pass. A node that becomes schedulable (it registers, is approved, recovers or is resumed after a drain) ends every backoff, so the next pass tries again at once. The backoff and the set of nodes it compares against are kept in memory by each frontend (documented per-instance state): the reconciler pass runs on one frontend at a time, and a frontend that takes over starts with no backoff, which is safe.
 - **Restart-safe**: Per-model load metadata (backend type + `ModelOptions`) is persisted in the `model_load_infos` PostgreSQL table on the first successful dispatch, so a frontend restart or rolling upgrade does not require a fresh inference request to repopulate state before the reconciler can scale up replacement replicas.
 
 All fields are optional and composable:
 - Node selector only: pin model to matching nodes, single replica
 - Replicas only: auto-scale across all nodes
 - Both: auto-scale on matching nodes only
+
+With a node selector, the reconciler counts only the replicas on matching nodes.
+A replica on a node that does not match, for example one loaded before the
+selector changed, does not count toward `min_replicas`, so the reconciler loads
+another replica on a matching node. The reconciler does not unload the replica
+on the other node; unload it yourself when you no longer need it.
 
 ### Upgrade strategy
 
@@ -1580,8 +2372,8 @@ way (see [Model configs across frontends](#model-configs-across-frontends)).
 The rule's stored target therefore follows the alias only through frontends
 whose copy of the alias config matches the
 [configuration revision](#model-configuration-revisions) the cluster accepted.
-A frontend that is behind uses the stored target for the replica reconciler and
-does not write it, so two frontends cannot overwrite the rule's target against
+A frontend that is behind uses the stored target, for the replica reconciler and
+for the router's own placement, and does not write it, so two frontends cannot overwrite the rule's target against
 each other, and a frontend that is behind cannot reload the model the alias
 used to point at.
 
@@ -1824,7 +2616,7 @@ A worker that joined over P2P never gets a NATS credential, whatever it asks for
 
 ## Peer link
 
-Several frontends can share the tunnels of the workers. A worker is connected to one frontend. A request that arrives at another frontend goes over a **peer link** to the frontend that holds the tunnel. The same link carries the chat starts, the chat replay and the background jobs between the frontends and the chat workers, with or without NATS (see [Request and reply between frontends and chat workers](#request-and-reply-between-frontends-and-chat-workers)).
+Several frontends can share the tunnels of the workers. A worker is connected to one frontend. A request that arrives at another frontend goes over a **peer link** to the frontend that holds the tunnel. The same link carries the chat starts, the chat replay and the background jobs between the frontends and the chat workers, with or without NATS (see [Request and reply between frontends and chat workers](#request-and-reply-between-frontends-and-chat-workers)). It also carries the P2P requests of frontends that share a P2P identity to the one that runs it (see [P2P with several frontends]({{% relref "/administration/p2p" %}}#several-frontends)).
 
 | Flag | Env | Meaning |
 |------|-----|---------|
@@ -1926,9 +2718,10 @@ The numbers come from a benchmark of the pgbus and the tunnel on one machine (4 
 
 **Node shows as unhealthy or offline:**
 - The HealthMonitor marks nodes offline when heartbeats are missed. Check network connectivity between worker and frontend.
-- A node that is `unhealthy` with a fresh heartbeat has no live route. Look at its `route_state` (the **Connections** column of the Workers page, or `GET /api/nodes`): the reason of each `down` route is the one the worker reported, for example `nats: connecting` for a NATS server it cannot reach, or a tunnel that is gone. The node becomes `healthy` again as soon as one route is live.
+- A node that is `unhealthy` with a fresh heartbeat has no live route. Look at its `route_state` (the **Settings** tab of the worker, or `GET /api/nodes`): the reason of each `down` route is the one the worker reported, for example `nats: connecting` for a NATS server it cannot reach, or a tunnel that is gone. The node becomes `healthy` again as soon as one route is live.
 - Verify `--heartbeat-interval` is not set too high
 - Offline nodes automatically restore to healthy when they re-register (no re-approval needed)
+- A node that is `pending` after an upgrade had no record of an approval: see [Node Approval](#node-approval)
 
 **InsightFace reports a missing MiniFASNet file after staging:**
 - Gallery models such as `insightface-buffalo-m` use a virtual primary name and load their files through options. The frontend derives the worker's model directory from successfully staged companion files or directories, so relative options resolve inside the model's staging directory.
@@ -1966,6 +2759,8 @@ The numbers come from a benchmark of the pgbus and the tunnel on one machine (4 
 - A request that carries a file (an image, an audio clip, a video) stages that file below the worker's HTTP staging or S3 cache `ephemeral/` directory. The frontend releases each request-owned input when inference finishes, and the worker reserves capacity before accepting it.
 - A one-hour recovery sweep runs at startup and every 15 minutes to reclaim inputs left by interrupted requests. It preserves active reservations and uses the newest file timestamp in each request directory.
 - Releases before request-owned cleanup existed can leave a legacy backlog. Delete the affected `ephemeral/` directory once, as the user the worker runs as; capacity admission and recovery cleanup keep new staging bounded.
+- A request that produces a file (speech, sound, an image, a video, a 3D asset, an audio transform) has the backend write it to an output file on the worker: `localai-output-*.tmp` in the HTTP staging directory, or `localai-staging-*.tmp` below the S3 cache `staging-tmp/` directory. The frontend removes that file from the worker once it has fetched it, and also when the request fails. A sweep at startup and every 15 minutes removes output files older than six hours, which catches a file that a frontend could not remove (it stopped mid-request, or it predates this release). The sweep looks only at files with these names directly in those two directories.
+- Releases before the output cleanup existed can leave a backlog of output files. The sweep removes the ones older than six hours after the worker is upgraded.
 - Staged **model** files are not touched by this. They live beside the ephemeral directory and are not per-request scratch.
 - A worker whose volume is genuinely full reports `creating backend process state directory under ...: no space left on device` when a backend starts.
 
@@ -1998,9 +2793,13 @@ Per-model scheduling fields configure the initial pipeline:
   eligibility filter.
 - `min_prefix_match` controls when prefix affinity contributes the highest
   score.
-- `scorer_weights` enables or weights named scorers. The initial scorer is
-  `prefix_cache`; set `scorer_weights: {prefix_cache: 0}` to disable its
-  contribution while retaining the load filter and deterministic picker.
+- `scorer_weights` enables or weights named scorers: `prefix_cache` (default
+  weight 4) and `node_priority` (default weight 1, see [Node Weight](#node-weight-priority)).
+  Set `scorer_weights: {prefix_cache: 0}` to disable the prefix signal, or
+  `{node_priority: 0}` to ignore node weights, while retaining the load filter
+  and deterministic picker. Keep the `prefix_cache` weight at or above the
+  `node_priority` weight so a strong cache hit outranks node priority.
+  `node_priority` has no effect while all candidate nodes have the same weight.
 
 The pipeline accepts additional independently weighted scorers and alternate
 pickers without coupling them to `SmartRouter`. This is the extension point for

@@ -1,8 +1,9 @@
-import { app, BaseWindow, clipboard, dialog, ipcMain, safeStorage, session, shell, WebContentsView, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { app, BaseWindow, clipboard, dialog, ipcMain, powerMonitor, safeStorage, session, shell, WebContentsView, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { DESKTOP_CAPABILITIES } from '../shared/apiGroups'
 import { CHANNEL_KIND, type EventChannel, type EventContract } from '../shared/ipc'
 import type { FolderPickResult } from '../shared/types'
 import { isStrippedVar } from './childEnv'
@@ -15,14 +16,18 @@ import { probeSandbox } from './sandboxProbe'
 import { spawnRunner } from './sandboxSetup'
 import { setAppMenu } from './menu'
 import { menuBarVisible } from './menuModel'
+import { TraySnapshot } from './traySnapshot'
+import { TraySelection } from './trayTarget'
 import { createTray, type LauncherTray } from './tray'
+import { runShutdown } from './shutdown'
 import { decideClose, shouldStartVisible } from './trayPolicy'
 import { checkForLauncherUpdate, getUpdaterStatus, initSelfUpdate, installLauncherUpdate, setLauncherChannel } from './selfUpdate'
 import { GithubReleasesProvider, RedirectFirstProvider } from './updateProvider'
 import { platformTarget } from './platform'
 import { resolveLayout } from './paths'
 import { findFreePort, hardwareSummary, portProcess } from './hostTools'
-import { externalUrl, partitionForOrigin } from './webuiPolicy'
+import { externalUrl } from '../core/webuiPolicy'
+import { partitionForOrigin } from './webuiPartition'
 import { WebuiHost } from './webuiView'
 import { DesktopNotifier } from './notifyGlue'
 import { WebuiCredentials } from './webuiCredential'
@@ -55,6 +60,9 @@ let dimLayer: DimLayer | undefined
 let lastLayout: Layout | undefined
 let lastLayoutMode: string | undefined
 let tray: LauncherTray | undefined
+let snapshot: TraySnapshot | undefined
+let traySelection: TraySelection | undefined
+const resumeTray = () => snapshot?.resume()
 let trayCreated = false
 let quitRequested = false
 let confirming = false
@@ -64,6 +72,7 @@ let unreadCount = 0
 
 /** Sends an event to the shell view only. The status bar choice also updates both menus; WebUI state changes the layout. */
 function emit<C extends EventChannel>(channel: C, payload: EventContract[C]): void {
+  if (channel === 'launcher:server:event' || channel === 'launcher:servers:event') traySelection?.sync()
   if (channel === 'launcher:status-bar:event') refreshMenus(payload as boolean)
   if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send(channel, payload)
   if (channel === 'launcher:webui:event') relayout()
@@ -282,16 +291,57 @@ function createWindow() {
 async function shutdown(code = 0) {
   if (quitRequested) return
   quitRequested = true
-  notifier?.stop()
-  try {
-    await core?.shutdown()
-  } finally {
-    const n = credentials.pending().length
-    await credentials.clearAtQuit().catch(() => undefined)
-    if (n) signal(`webui-cookies-cleared=${n}`)
-    signal('exit')
-    app.exit(code)
-  }
+  await runShutdown(
+    {
+      log: (m) => {
+        signal(m)
+        try {
+          core?.log(m, 'info')
+        } catch {
+          /* the log is closed */
+        }
+      },
+      exit: (c) => {
+        // app.exit can stall on macOS while a native menu or a view is still alive; end the process if it does.
+        setTimeout(() => process.exit(c), 3000).unref()
+        app.exit(c)
+      },
+      steps: [
+        {
+          name: 'tray',
+          run: () => {
+            if (!traySelection) return
+            powerMonitor.off('resume', resumeTray)
+            traySelection.stop()
+            traySelection = undefined
+            snapshot = undefined
+          },
+        },
+        { name: 'notifications', run: () => notifier?.stop() },
+        // The server stop alone may take its grace time plus the kill wait (13 s by default).
+        { name: 'core', run: () => core?.shutdown(), timeoutMs: 20_000 },
+        {
+          name: 'webui-cookies',
+          run: async () => {
+            const n = credentials.pending().length
+            await credentials.clearAtQuit()
+            if (n) signal(`webui-cookies-cleared=${n}`)
+          },
+        },
+        {
+          // Close the WebUI view and the window ourselves, so the exit does not depend on their teardown order.
+          name: 'windows',
+          run: () => {
+            webui?.destroy()
+            if (win && !win.isDestroyed()) win.destroy()
+          },
+          timeoutMs: 3000,
+        },
+        { name: 'exit', run: () => signal('exit') },
+      ],
+    },
+    code,
+  )
 }
 
 /** Restarts the launcher with the same arguments. An AppImage restarts from its file, not from its mount. */
@@ -367,6 +417,7 @@ function registerIpc(c: LauncherCore) {
       trayActive: trayCreated,
       sandboxed: !app.commandLine.hasSwitch('no-sandbox'),
       configNotice: c.configNotice,
+      capabilities: DESKTOP_CAPABILITIES,
     }),
     listModels,
     // Deep link: /app or /app?model=<id>, in the WebUI view (or the browser when it is not embedded).
@@ -376,7 +427,7 @@ function registerIpc(c: LauncherCore) {
     chooseLogExportPath,
     getUpdater: getUpdaterStatus,
     checkForLauncherUpdate,
-    installLauncherUpdate: () => installLauncherUpdate({ beforeQuit: () => c.shutdown(), relaunch, log: (m, level) => c.log(m, level) }),
+    installLauncherUpdate: () => installLauncherUpdate({ beforeQuit: () => c.shutdown(), markQuitting: () => { quitRequested = true }, clearQuitting: () => { quitRequested = false }, relaunch, log: (m, level) => c.log(m, level) }),
     relaunch: async () => relaunch(),
     openExternal,
     findFreePort: (from) => findFreePort(from),
@@ -456,7 +507,7 @@ if (!gotLock) {
       networkInterfaces: () => os.networkInterfaces(),
       webuiCredential,
       notificationTargetsChanged: () => notifier?.sync(),
-      remoteFetch: (origin) => {
+      webuiSessionFetch: (origin) => {
         const ses = session.fromPartition(partitionForOrigin(origin))
         return ((input: string | URL | Request, init?: RequestInit) => ses.fetch(input as string, init)) as typeof fetch
       },
@@ -477,10 +528,28 @@ if (!gotLock) {
         win?.focus()
       },
       onToggleStatusBar: toggleStatusBar,
+      onRefresh: () => void snapshot?.refresh(),
       onQuit: () => void shutdown(),
     })
     trayCreated = tray !== undefined
-    tray?.setUnread(unreadCount)
+    if (tray) {
+      snapshot = new TraySnapshot((rows: string[]) => {
+        // Replacing the menu while the Quit item is still being handled can wedge the main process.
+        if (!quitRequested) tray?.setSnapshotRows(rows)
+      })
+      traySelection = new TraySelection(snapshot, () => core!.trayTarget(), (origin, changed) => {
+        const cookies = session.fromPartition(partitionForOrigin(origin)).cookies
+        const listener = (_event: Electron.Event, cookie: Electron.Cookie, cause: string) => {
+          if (cause === 'inserted-no-change-overwrite' || cause === 'inserted-no-value-change-overwrite') return
+          if (cookie.name === 'session' || cookie.name === 'token') changed()
+        }
+        cookies.on('changed', listener)
+        return () => cookies.off('changed', listener)
+      })
+      powerMonitor.on('resume', resumeTray)
+      traySelection.sync()
+      tray.setUnread(unreadCount)
+    }
     notifier = new DesktopNotifier({
       core: () => core,
       windowFocused: () => !!win && !win.isDestroyed() && win.isVisible() && win.isFocused(),

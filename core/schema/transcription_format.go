@@ -7,6 +7,13 @@ import (
 )
 
 func TranscriptionResponse(tr *TranscriptionResult, resFmt TranscriptionResponseFormatType) string {
+	// Some backends return the text without segments (llama-cpp audio
+	// models, localai-proxy with a plain JSON upstream). The plain-text
+	// format is built from the segments, so it would come back empty.
+	if resFmt == TranscriptionResponseFormatText && len(tr.Segments) == 0 {
+		return strings.TrimSpace(tr.Text)
+	}
+
 	var out string
 	if resFmt == TranscriptionResponseFormatLrc {
 		out = "[by:LocalAI]\n[re:LocalAI]\n"
@@ -35,5 +42,5 @@ func TranscriptionResponse(tr *TranscriptionResult, resFmt TranscriptionResponse
 
 func durationStr(d time.Duration, millisSeparator rune) string {
 	m := d.Milliseconds()
-	return fmt.Sprintf("%02d:%02d:%02d%c%03d", m/3600000, m/60000, int(d.Seconds())%60, millisSeparator, m%1000)
+	return fmt.Sprintf("%02d:%02d:%02d%c%03d", m/3600000, (m/60000)%60, (m/1000)%60, millisSeparator, m%1000)
 }

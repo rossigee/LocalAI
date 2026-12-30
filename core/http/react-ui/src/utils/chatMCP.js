@@ -8,7 +8,7 @@ export const PREFIX = 'connector:'
 
 export function emptyMCP() {
   return {
-    id: '', name: '', transport: 'http', url: '', command: '', argsText: '', enabled: false,
+    id: '', name: '', transport: 'http', url: '', command: '', argsText: '', enabled: false, agents_only: false,
     token: '', headers: [], env: [], clearToken: false, clearHeaders: false, clearEnv: false,
     has_token: false, has_headers: false, has_env: false,
   }
@@ -25,9 +25,10 @@ const pairs = (rows) => {
 
 // The body of a create or replace request. Token, headers and environment go only
 // when typed, so an update keeps what the server stored; a clear flag sends the
-// empty value that removes it.
+// empty value that removes it. enabled and agents_only go every time: a replace
+// without them sets them false.
 export function mcpPayload(form) {
-  const body = { name: (form.name || '').trim(), transport: form.transport, enabled: Boolean(form.enabled) }
+  const body = { name: (form.name || '').trim(), transport: form.transport, enabled: Boolean(form.enabled), agents_only: Boolean(form.agents_only) }
   if (form.transport === 'stdio') {
     body.command = (form.command || '').trim()
     body.args = (form.argsText || '').split('\n').map(x => x.trim()).filter(Boolean)
@@ -37,6 +38,15 @@ export function mcpPayload(form) {
     return body
   }
   body.url = (form.url || '').trim()
+  if (form.oauth) {
+    body.oauth = true
+    body.client_id = (form.client_id || '').trim()
+    body.requested_scopes = (form.requested_scopes || '').trim()
+    if (form.has_token) body.token = ''
+    if (form.has_headers) body.headers = {}
+    return body
+  }
+  if (form.wasOAuth) body.oauth = false
   const token = (form.token || '').trim()
   if (form.clearToken) body.token = ''
   else if (token) body.token = token
@@ -94,14 +104,14 @@ export function nameProblem(value, taken = []) {
 export function formFingerprint(form) {
   if (!form) return ''
   const rows = (list) => (list || []).filter(r => (r.name || '').trim() || (r.value || '')).map(r => [r.name, r.value])
-  return JSON.stringify([form.name, form.transport, form.url, form.command, form.argsText, form.token,
-    rows(form.headers), rows(form.env), form.clearToken, form.clearHeaders, form.clearEnv])
+  return JSON.stringify([Boolean(form.oauth), form.client_id, form.requested_scopes, form.name, form.transport, form.url, form.command, form.argsText, form.token,
+    rows(form.headers), rows(form.env), form.clearToken, form.clearHeaders, form.clearEnv, Boolean(form.agents_only)])
 }
 
 // The form of an existing connector: secrets are never read back, so they start
 // empty.
 export function formOf(c) {
-  return { ...emptyMCP(), ...c, argsText: (c.args || []).join('\n'), token: '', headers: [], env: [] }
+  return { ...emptyMCP(), ...c, wasOAuth: Boolean(c.oauth), argsText: (c.args || []).join('\n'), token: '', headers: [], env: [] }
 }
 
 // --- the last connection test of each connector, kept in this browser ---
@@ -129,7 +139,7 @@ export function isAuthError(text) {
 // It is a hash: the address may hold a key in its query, and browser storage
 // must not keep it.
 export function connectorSig(c) {
-  const text = JSON.stringify([c.transport, c.url || '', c.command || '', c.args || [], Boolean(c.has_token), Boolean(c.has_headers), Boolean(c.has_env)])
+  const text = JSON.stringify([c.oauth?.state, c.oauth && c.updated, c.transport, c.url || '', c.command || '', c.args || [], Boolean(c.has_token), Boolean(c.has_headers), Boolean(c.has_env)])
   // FNV-1a, 32 bits twice with two seeds: enough to tell a change, not a secret.
   let a = 0x811c9dc5
   let b = 0x01000193 ^ text.length

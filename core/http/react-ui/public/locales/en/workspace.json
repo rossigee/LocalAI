@@ -19,7 +19,10 @@
     "trashCount_other": "{{count}} items in the Trash"
   },
   "trash": {
-    "empty": "The Trash is empty.",
+    "loadMore": "Load more",
+    "previewFailed": "Could not read the deletion preview.",
+    "empty": "No items to restore.",
+    "nothingToPurge": "Nothing to delete permanently.",
     "restore": "Restore",
     "emptyAll": "Empty Trash",
     "purge": "Delete permanently",
@@ -38,7 +41,8 @@
     "confirmOne": {
       "title": "Delete permanently?",
       "message": "{{path}}: this permanently deletes {{what}}, with earlier versions. It cannot be undone."
-    }
+    },
+    "restoring": "Restoring…"
   },
   "history": {
     "empty": "No changes yet.",
@@ -86,8 +90,6 @@
     "noText": "This file has no text to show.",
     "slide": "Slide {{n}}",
     "notes": "Speaker notes",
-    "pdfTitle": "PDF {{name}}",
-    "pdfFallback": "If the PDF does not show here, download it.",
     "htmlTitle": "Preview of {{name}}",
     "imageFailed": "The image could not be shown.",
     "zoomIn": "Show at full size",
@@ -100,7 +102,8 @@
     "officeTooLarge": "This file is over {{size}}, too large to draw here, so the text is shown instead.",
     "slideOf": "Slide {{n}} of {{total}}",
     "prevSlide": "Previous slide",
-    "nextSlide": "Next slide"
+    "nextSlide": "Next slide",
+    "expand": "Full screen"
   },
   "wellKnown": {
     "revert": "Revert to previous version",
@@ -148,7 +151,8 @@
     },
     "ui": {
       "title": "Appearance",
-      "lede": "How LocalAI looks for you. Changes show at once; Save keeps them."
+      "lede": "How LocalAI looks for you. Changes show at once; Save keeps them.",
+      "browserLede": "How LocalAI looks in this browser. A change applies at once and is kept here."
     },
     "shortcuts": {
       "title": "Shortcuts",
@@ -178,7 +182,8 @@
         "list": "List",
         "metric": "Metric",
         "chats": "Last chats",
-        "page": "Page"
+        "page": "Page",
+        "addon": "Add-on"
       },
       "left": "{{count}} left",
       "fromChats": "from chats",
@@ -300,6 +305,20 @@
         "nothingToRevert": "There is no earlier version to go back to.",
         "revertFailed": "The revert did not work.",
         "removeFailed": "The page could not be removed from Home."
+      },
+      "addon": {
+        "from": "From add-ons",
+        "add": "Add",
+        "addNamed": "Add {{name}}",
+        "loading": "Loading the widget",
+        "failed": "This widget did not load",
+        "retry": "Try again",
+        "off": "{{name}} is turned off.",
+        "stopped": "{{name}} is not running.",
+        "removed": "{{name}} is not installed, or you cannot use it.",
+        "denied": "You cannot use add-ons.",
+        "gone": "{{name}} no longer offers this widget.",
+        "remove": "Remove widget"
       }
     },
     "fields": {
@@ -344,8 +363,25 @@
         }
       },
       "ui": {
-        "theme": {
+        "palette": {
           "label": "Theme",
+          "help": "The colours of the interface. Each theme has a dark and a light mode.",
+          "options": {
+            "localai": "LocalAI",
+            "graphite": "Graphite",
+            "paper": "Paper",
+            "black": "Black",
+            "high-contrast": "High contrast",
+            "terminal": "Terminal",
+            "dusk": "Dusk",
+            "neon": "Neon",
+            "nord": "Nord",
+            "dracula": "Dracula",
+            "solarized": "Solarized"
+          }
+        },
+        "theme": {
+          "label": "Mode",
           "help": "System follows the setting of your device.",
           "options": {
             "dark": "Dark",
@@ -377,6 +413,10 @@
           "label": "Chat background",
           "help": "A colour, a gradient or a picture from your files behind your chats. Other pages stay as they are."
         },
+        "pageBackground": {
+          "label": "Other pages",
+          "help": "Applies everywhere except Home and chat."
+        },
         "look": {
           "label": "Look",
           "help": "Font, corners, messages and code, from fixed lists."
@@ -399,7 +439,12 @@
     "details": "Details",
     "bg": {
       "kind": "Background type",
+      "shape": "Shape",
+      "linear": "Linear",
+      "radial": "Radial",
+      "grain": "Grain {{n}}%",
       "kinds": {
+        "theme": "Theme",
         "none": "None",
         "color": "Colour",
         "gradient": "Gradient",
@@ -430,7 +475,84 @@
       "pickFailed": "The folder could not be read.",
       "pickEmpty": "No pictures or folders here.",
       "pickEmptyVideo": "No videos or folders here.",
-      "pickClose": "Close"
+      "pickClose": "Close",
+      "sheet": {
+        "title": "Choose the background",
+        "previewLabel": "Preview of the background",
+        "hello": "Good morning",
+        "intensity": "Strength",
+        "blur": "Blur",
+        "veil": "Veil for the text",
+        "grain": "Grain",
+        "fitCover": "Fill",
+        "fitContain": "Show all",
+        "search": "Search by name",
+        "filters": "Filter",
+        "filter": {
+          "all": "All",
+          "image": "Pictures",
+          "video": "Videos",
+          "mine": "Mine"
+        },
+        "sort": "Sort",
+        "sorts": {
+          "recent": "Most recent",
+          "name": "Name"
+        },
+        "shown": "Showing {{shown}} of {{total}}",
+        "loading": "Loading files…",
+        "drop": "Drop to upload",
+        "loadMore": "Load more",
+        "emptyTitle": "No pictures or videos in your files",
+        "emptyHint": "Drop a file here, or use Upload. Pictures (png, jpg, webp, gif, avif) and videos (mp4, webm, mov) work; the type is read from the file.",
+        "uploadOne": "Upload a file",
+        "noMatch": "No results for “{{q}}”",
+        "noneHere": "Nothing of this kind yet.",
+        "listFailed": "Your files could not be read.",
+        "retry": "Try again",
+        "gridLabel": "Available backgrounds",
+        "keyMove": "move",
+        "keyEnter": "Enter",
+        "keyChoose": "chooses",
+        "keySearch": "search",
+        "apply": "Apply",
+        "cancel": "Cancel",
+        "notApplied": "preview, not applied yet",
+        "uploading": "Uploading {{done}} of {{total}}…",
+        "videoBadge": "Video",
+        "kind": {
+          "image": "Picture",
+          "video": "Video"
+        },
+        "change": "Change",
+        "remove": "Remove",
+        "special": {
+          "upload": {
+            "name": "Upload",
+            "sub": "or drop here"
+          },
+          "theme": {
+            "name": "Default",
+            "sub": "Follows the theme"
+          },
+          "none": {
+            "name": "None",
+            "sub": "Plain page"
+          },
+          "color": {
+            "name": "Colour",
+            "sub": "Flat colour"
+          },
+          "gradient": {
+            "name": "Gradient",
+            "sub": "Two colours"
+          }
+        },
+        "uploadFailed_one": "{{count}} file could not be uploaded.",
+        "uploadFailed_other": "{{count}} files could not be uploaded.",
+        "ignored_one": "{{count}} file skipped: use a picture or a video.",
+        "ignored_other": "{{count}} files skipped: use pictures or videos."
+      }
     },
     "nav": {
       "title": "Navigation",
@@ -461,7 +583,8 @@
         "group": "group",
         "page": "page",
         "chat": "chat",
-        "url": "link"
+        "url": "link",
+        "addon": "add-on"
       },
       "add": {
         "page": "Page",
@@ -665,7 +788,7 @@
   },
   "discovery": {
     "ex": {
-      "title": "Make LocalAI yours",
+      "title": "Make {{appName}} yours",
       "lede": "Say it in a chat. The assistant saves it, and you can change or undo it.",
       "hide": "Hide these",
       "hiddenToast": "Examples hidden.",
@@ -767,8 +890,8 @@
       "new": "Notes about new things",
       "newHint": "A short \"New\" label in the sidebar the first time something appears.",
       "examples": "Examples on Home",
-      "examplesShown": "The \"Make LocalAI yours\" cards show on Home while you have something left to try.",
-      "examplesHidden": "You hid the \"Make LocalAI yours\" cards.",
+      "examplesShown": "The \"Make {{appName}} yours\" cards show on Home while you have something left to try.",
+      "examplesHidden": "You hid the \"Make {{appName}} yours\" cards.",
       "showExamples": "Show the examples again",
       "examplesBack": "The examples are back on Home.",
       "dismissed": "What the assistant learned",
@@ -1301,5 +1424,6 @@
   },
   "projectMark": {
     "open": "Open project {{name}}"
-  }
+  },
+  "extracting": "Extracting…"
 }

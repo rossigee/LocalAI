@@ -15,12 +15,15 @@ on:
       - 'Makefile'
       - '.github/workflows/tests-ui-unit.yml'
   push:
+    paths-ignore:
+      - 'backend/python/*/requirements*.txt'
+      - 'addons/sandbox/images/guest/python-requirements.txt'
     branches:
       - master
 
 concurrency:
-  group: ci-tests-ui-unit-${{ github.event.pull_request.number || github.sha }}-${{ github.repository }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-tests-ui-unit-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.sha }}-${{ github.repository }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
 
 permissions:
   contents: read

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -146,6 +147,13 @@ type fakeModelRouter struct {
 	narrowByDiskErr error
 	// Free bytes demanded by each NarrowByDiskHeadroom call, in call order.
 	narrowByDiskRequired []uint64
+	// The nodes NarrowByDiskHeadroomFor checks with the real per-node filter:
+	// when none fits it fails as the registry does, otherwise it passes the
+	// candidate set through, like NarrowByDiskHeadroom's default. Nil skips the
+	// check. diskRequiredFor records what it demanded of each node.
+	diskNodes       []BackendNode
+	diskRequiredFor map[string]uint64
+	diskForErr      error // a registry read failure of NarrowByDiskHeadroomFor
 
 	// Track calls for assertions
 	decrementCalls []string // "nodeID:modelName"
@@ -178,20 +186,23 @@ func (f *fakeModelRouter) LoadedReplicaStats(_ context.Context, modelName string
 
 // fakeLoadJobStore is an in-memory LoadJobStore so tests that build a
 // SmartRouter over a fake registry get the real claim/wait semantics without a
-// database.
+// database. Jobs are keyed by (model, node), as in the registry.
 type fakeLoadJobStore struct {
 	mu   sync.Mutex
 	jobs map[string]*ModelLoadJob
 }
 
-func (s *fakeLoadJobStore) ClaimLoadJob(_ context.Context, trackingKey, owner string) (*ModelLoadJob, bool, error) {
+func fakeJobKey(trackingKey, nodeID string) string { return trackingKey + "\x00" + nodeID }
+
+func (s *fakeLoadJobStore) ClaimLoadJobOn(_ context.Context, trackingKey, nodeID, owner string) (*ModelLoadJob, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.jobs == nil {
 		s.jobs = map[string]*ModelLoadJob{}
 	}
 	now := time.Now()
-	if existing, ok := s.jobs[trackingKey]; ok {
+	key := fakeJobKey(trackingKey, nodeID)
+	if existing, ok := s.jobs[key]; ok {
 		past := func(t *time.Time) bool { return t != nil && now.After(*t) }
 		reclaim := existing.State == LoadJobStateFailed && past(existing.StopDeadline) ||
 			existing.State != LoadJobStateFailed && past(existing.LeaseUntil)
@@ -201,31 +212,57 @@ func (s *fakeLoadJobStore) ClaimLoadJob(_ context.Context, trackingKey, owner st
 		}
 	}
 	lease := now.Add(loadJobLeaseTTL)
-	job := &ModelLoadJob{TrackingKey: trackingKey, Generation: uuid.NewString(), State: LoadJobStatePending, OwnerReplica: owner, CreatedAt: now, UpdatedAt: now, LastProgress: now, LeaseUntil: &lease}
-	s.jobs[trackingKey] = job
+	job := &ModelLoadJob{TrackingKey: trackingKey, NodeID: nodeID, Generation: uuid.NewString(), State: LoadJobStatePending, OwnerReplica: owner, CreatedAt: now, UpdatedAt: now, LastProgress: now, ProgressAt: &now, LeaseUntil: &lease}
+	s.jobs[key] = job
 	cp := *job
 	return &cp, true, nil
 }
 
-func (s *fakeLoadJobStore) GetLoadJob(_ context.Context, trackingKey string) (*ModelLoadJob, error) {
+// ClaimLoadJob claims the job of the empty node, as the registry's does.
+func (s *fakeLoadJobStore) ClaimLoadJob(ctx context.Context, trackingKey, owner string) (*ModelLoadJob, bool, error) {
+	return s.ClaimLoadJobOn(ctx, trackingKey, "", owner)
+}
+
+func (s *fakeLoadJobStore) ListLoadJobs(_ context.Context, trackingKey string) ([]ModelLoadJob, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	job, ok := s.jobs[trackingKey]
-	if !ok {
-		return nil, nil
+	out := []ModelLoadJob{}
+	for _, job := range s.jobs {
+		if job.TrackingKey == trackingKey {
+			out = append(out, *job)
+		}
 	}
-	cp := *job
-	return &cp, nil
+	slices.SortFunc(out, func(a, b ModelLoadJob) int { return strings.Compare(a.NodeID, b.NodeID) })
+	return out, nil
+}
+
+func (s *fakeLoadJobStore) GetLoadJob(ctx context.Context, trackingKey string) (*ModelLoadJob, error) {
+	jobs, err := s.ListLoadJobs(ctx, trackingKey)
+	return MostAdvancedLoadJob(jobs), err
+}
+
+func (s *fakeLoadJobStore) GetLoadJobByRef(_ context.Context, ref LoadJobRef) (*ModelLoadJob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if job := s.owned(ref); job != nil {
+		cp := *job
+		return &cp, nil
+	}
+	return nil, nil
 }
 
 // owned returns the row ref still names, or nil when the attempt lost it.
 // Callers hold s.mu.
 func (s *fakeLoadJobStore) owned(ref LoadJobRef) *ModelLoadJob {
-	job, ok := s.jobs[ref.TrackingKey]
-	if !ok || !ref.owned() || job.Generation != ref.Generation {
+	if !ref.owned() {
 		return nil
 	}
-	return job
+	for _, job := range s.jobs {
+		if job.TrackingKey == ref.TrackingKey && job.Generation == ref.Generation {
+			return job
+		}
+	}
+	return nil
 }
 
 func (s *fakeLoadJobStore) UpdateLoadJob(_ context.Context, ref LoadJobRef, u LoadJobUpdate) error {
@@ -238,8 +275,10 @@ func (s *fakeLoadJobStore) UpdateLoadJob(_ context.Context, ref LoadJobRef, u Lo
 	if u.State != "" {
 		job.State = u.State
 	}
-	if u.NodeID != "" {
+	if u.NodeID != "" && job.NodeID == "" {
 		job.NodeID = u.NodeID
+	}
+	if u.NodeID != "" {
 		job.ReplicaIndex = u.ReplicaIndex
 	}
 	if u.NodeName != "" {
@@ -275,6 +314,10 @@ func (s *fakeLoadJobStore) FailLoadJob(_ context.Context, ref LoadJobRef, msg st
 	return nil
 }
 
+func (s *fakeLoadJobStore) remove(job *ModelLoadJob) {
+	delete(s.jobs, fakeJobKey(job.TrackingKey, job.NodeID))
+}
+
 func (s *fakeLoadJobStore) DeleteLoadJob(_ context.Context, ref LoadJobRef) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -282,7 +325,7 @@ func (s *fakeLoadJobStore) DeleteLoadJob(_ context.Context, ref LoadJobRef) erro
 	if job == nil || job.State == LoadJobStateFailed {
 		return ErrStaleLoadJob
 	}
-	delete(s.jobs, ref.TrackingKey)
+	s.remove(job)
 	return nil
 }
 
@@ -304,7 +347,7 @@ func (s *fakeLoadJobStore) DeleteFailedLoadJob(_ context.Context, ref LoadJobRef
 	if job == nil || job.State != LoadJobStateFailed || job.StopDeadline == nil || time.Now().Before(*job.StopDeadline) {
 		return ErrStaleLoadJob
 	}
-	delete(s.jobs, ref.TrackingKey)
+	s.remove(job)
 	return nil
 }
 
@@ -461,6 +504,25 @@ func (f *fakeModelRouter) NarrowByDiskHeadroom(_ context.Context, candidateNodeI
 	return candidateNodeIDs, nil
 }
 
+func (f *fakeModelRouter) NarrowByDiskHeadroomFor(_ context.Context, candidateNodeIDs []string, required func(BackendNode) uint64) ([]string, error) {
+	if f.diskForErr != nil {
+		return candidateNodeIDs, f.diskForErr
+	}
+	if f.diskNodes == nil {
+		return candidateNodeIDs, nil
+	}
+	f.diskRequiredFor = map[string]uint64{}
+	fit, short := nodesWithDiskHeadroomFor(f.diskNodes, func(n BackendNode) uint64 {
+		need := required(n)
+		f.diskRequiredFor[n.ID] = need
+		return need
+	})
+	if len(fit) == 0 {
+		return nil, fmt.Errorf("%w: %s", ErrInsufficientDisk, strings.Join(short, ", "))
+	}
+	return candidateNodeIDs, nil
+}
+
 func (f *fakeModelRouter) ReserveVRAM(_ context.Context, _ string, _ uint64) error {
 	return nil
 }
@@ -587,6 +649,12 @@ type fakeUnloader struct {
 	// node that is reachable but answering badly.
 	pingErr   error
 	unloadErr error
+	// unloadHook, if non-nil, runs at the start of UnloadModelOnNode, so a
+	// spec can change the registry between two unloads of one pass.
+	unloadHook func(nodeID, modelName string)
+	// opProgress, if non-nil, is what OperationControl reports for each
+	// renewed operation.
+	opProgress func(id string) (workerctl.OperationProgress, bool)
 }
 
 // installCall captures the args we care about when asserting that the
@@ -637,7 +705,18 @@ func (f *fakeUnloader) StopLoadOperation(_ context.Context, _ string, req worker
 }
 
 func (f *fakeUnloader) OperationControl(_ string, req workerctl.OperationRequest) (*workerctl.OperationReply, error) {
-	return &workerctl.OperationReply{Renewed: req.Renew, Completed: req.Complete}, nil
+	reply := &workerctl.OperationReply{Renewed: req.Renew, Completed: req.Complete}
+	if f.opProgress != nil {
+		for _, id := range req.Renew {
+			if p, ok := f.opProgress(id); ok {
+				if reply.Progress == nil {
+					reply.Progress = map[string]workerctl.OperationProgress{}
+				}
+				reply.Progress[id] = p
+			}
+		}
+	}
+	return reply, nil
 }
 
 func (f *fakeUnloader) StopModelReplica(_ context.Context, _ string, replica NodeModel, _ bool) (workerctl.ModelStopReply, error) {
@@ -669,6 +748,9 @@ func (f *fakeUnloader) StopBackend(nodeID, backend string) error {
 }
 
 func (f *fakeUnloader) UnloadModelOnNode(nodeID, modelName string) error {
+	if f.unloadHook != nil {
+		f.unloadHook(nodeID, modelName)
+	}
 	f.unloadCalls = append(f.unloadCalls, nodeID+":"+modelName)
 	return f.unloadErr
 }
@@ -1181,6 +1263,35 @@ var _ = Describe("SmartRouter", func() {
 		})
 	})
 
+	// The warm path must judge a cached replica by the rule the way placement
+	// does: a selector it cannot read, or labels it cannot read, are not
+	// proof that the node matches, so the replica is not used.
+	Describe("nodeMatchesScheduling fails closed", func() {
+		node := &BackendNode{ID: "n-1", Name: "node-1"}
+
+		It("rejects a node when the selector cannot be parsed", func() {
+			reg := &fakeModelRouter{getNodeLabels: []NodeLabel{{NodeID: "n-1", Key: "gpu.vendor", Value: "nvidia"}}}
+			router := NewSmartRouter(reg, SmartRouterOptions{})
+			Expect(router.nodeMatchesScheduling(context.Background(), node,
+				&ModelSchedulingConfig{ModelName: "m", NodeSelector: `{not json`})).To(BeFalse())
+		})
+
+		It("rejects a node when its labels cannot be read", func() {
+			reg := &fakeModelRouter{getNodeLabelsErr: errors.New("canceling statement due to statement timeout")}
+			router := NewSmartRouter(reg, SmartRouterOptions{})
+			Expect(router.nodeMatchesScheduling(context.Background(), node,
+				&ModelSchedulingConfig{ModelName: "m", NodeSelector: `{"gpu.vendor":"nvidia"}`})).To(BeFalse())
+		})
+
+		It("accepts a node that carries every label of the selector", func() {
+			reg := &fakeModelRouter{getNodeLabels: []NodeLabel{{NodeID: "n-1", Key: "gpu.vendor", Value: "nvidia"}}}
+			router := NewSmartRouter(reg, SmartRouterOptions{})
+			Expect(router.nodeMatchesScheduling(context.Background(), node,
+				&ModelSchedulingConfig{ModelName: "m", NodeSelector: `{"gpu.vendor":"nvidia"}`})).To(BeTrue())
+			Expect(router.nodeMatchesScheduling(context.Background(), node, nil)).To(BeTrue())
+		})
+	})
+
 	Describe("ScheduleAndLoadModel (mock-based)", func() {
 		It("returns an error and does not fire a NATS install when no load info is stored", func() {
 			// Reproduces the reconciler scale-up bug: when GetModelLoadInfo
@@ -1346,8 +1457,9 @@ var _ = Describe("SmartRouter", func() {
 
 		It("returns the input set unchanged when the model has no conflicts", func() {
 			candidates := []string{"n1", "n2", "n3"}
-			out, err := router.narrowByGroupAntiAffinity(ctx, "lonely", candidates)
+			out, planned, err := router.narrowByGroupAntiAffinity(ctx, "lonely", candidates)
 			Expect(err).ToNot(HaveOccurred())
+			Expect(planned).To(BeNil())
 			Expect(out).To(Equal(candidates))
 		})
 
@@ -1356,19 +1468,21 @@ var _ = Describe("SmartRouter", func() {
 			reg.findNodesWithModelByName = map[string][]BackendNode{
 				"a": {{ID: "n1"}},
 			}
-			out, err := router.narrowByGroupAntiAffinity(ctx, "b", []string{"n1", "n2"})
+			out, planned, err := router.narrowByGroupAntiAffinity(ctx, "b", []string{"n1", "n2"})
 			Expect(err).ToNot(HaveOccurred())
+			Expect(planned).To(BeNil())
 			Expect(out).To(ConsistOf("n2"))
 		})
 
-		It("returns the original set unchanged when every candidate has a conflict (soft fallback)", func() {
+		It("returns the original set unchanged when every candidate has a conflict and none can be evicted", func() {
 			resolver.conflicts["b"] = []string{"a"}
 			reg.findNodesWithModelByName = map[string][]BackendNode{
 				"a": {{ID: "n1"}, {ID: "n2"}},
 			}
 			candidates := []string{"n1", "n2"}
-			out, err := router.narrowByGroupAntiAffinity(ctx, "b", candidates)
+			out, planned, err := router.narrowByGroupAntiAffinity(ctx, "b", candidates)
 			Expect(err).ToNot(HaveOccurred())
+			Expect(planned).To(BeNil())
 			Expect(out).To(Equal(candidates))
 		})
 
@@ -1378,8 +1492,9 @@ var _ = Describe("SmartRouter", func() {
 				"a": {{ID: "n1"}},
 				"b": {{ID: "n2"}},
 			}
-			out, err := router.narrowByGroupAntiAffinity(ctx, "c", []string{"n1", "n2", "n3"})
+			out, planned, err := router.narrowByGroupAntiAffinity(ctx, "c", []string{"n1", "n2", "n3"})
 			Expect(err).ToNot(HaveOccurred())
+			Expect(planned).To(BeNil())
 			Expect(out).To(ConsistOf("n3"))
 		})
 
@@ -1388,8 +1503,9 @@ var _ = Describe("SmartRouter", func() {
 			reg.findNodesWithModelByName = map[string][]BackendNode{
 				"a": {{ID: "n1"}, {ID: "n2"}},
 			}
-			out, err := router.narrowByGroupAntiAffinity(ctx, "b", nil)
+			out, planned, err := router.narrowByGroupAntiAffinity(ctx, "b", nil)
 			Expect(err).ToNot(HaveOccurred())
+			Expect(planned).To(BeNil())
 			// nil in → nil out: caller's "any healthy node" semantics preserved.
 			// Hard-narrowing nil would silently exclude every other node.
 			Expect(out).To(BeNil())
@@ -1398,8 +1514,9 @@ var _ = Describe("SmartRouter", func() {
 		It("is a no-op when no resolver is configured", func() {
 			plain := NewSmartRouter(reg, SmartRouterOptions{})
 			candidates := []string{"n1", "n2"}
-			out, err := plain.narrowByGroupAntiAffinity(ctx, "b", candidates)
+			out, planned, err := plain.narrowByGroupAntiAffinity(ctx, "b", candidates)
 			Expect(err).ToNot(HaveOccurred())
+			Expect(planned).To(BeNil())
 			Expect(out).To(Equal(candidates))
 		})
 	})
@@ -1446,6 +1563,24 @@ var _ = Describe("SmartRouter", func() {
 			}
 			Expect(unloader.installCalls).To(HaveLen(1),
 				"singleflight should coalesce 5 concurrent identical loads into 1 NATS call")
+		})
+
+		It("runs the hook of SetBeforeInstall for the node before the worker is asked", func() {
+			var seen []string
+			unloader := &fakeUnloader{installReply: &workerctl.BackendInstallReply{Success: true, Address: "10.0.0.1:50100"}}
+			unloader.installHook = func() { seen = append(seen, "install") }
+			router := NewSmartRouter(&fakeModelRouter{}, SmartRouterOptions{
+				Unloader:      unloader,
+				ClientFactory: &stubClientFactory{client: &stubBackend{}},
+			})
+			router.SetBeforeInstall(func(ctx context.Context, nodeID string) {
+				_, bounded := ctx.Deadline()
+				Expect(bounded).To(BeTrue())
+				seen = append(seen, nodeID)
+			})
+			_, err := router.installBackendOnNode(context.Background(), &BackendNode{ID: "n1", Name: "node-1"}, "llama-cpp", "my-model", 0)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(seen).To(Equal([]string{"n1", "install"}))
 		})
 
 		It("does NOT coalesce installs for different (modelID, replica) keys", func() {

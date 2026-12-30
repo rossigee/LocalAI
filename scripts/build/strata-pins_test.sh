@@ -26,6 +26,12 @@ fail() {
     failures=$((failures + 1))
 }
 
+# The version a family pins for a package, read from the Makefile, so a Strata
+# bump does not break the file-name checks below.
+pin_version() {
+    sed -n "s/^STRATA_$1_VERSION_$2?=//p" "$DIR/Makefile"
+}
+
 if ! make -C "$DIR" -s check-pins >/dev/null 2>&1; then
     fail "make check-pins reports a malformed pin"
 fi
@@ -65,12 +71,15 @@ for pkg in $(packages_for cublas 12 x86_64) $(packages_for cublas 13 x86_64) $(p
         grep -q "^STRATA_HY4_${var}_${pkg}?=" "$DIR/Makefile" || fail "no STRATA_HY4_${var}_${pkg} pin"
     done
 done
-want="strata-hy4-0.1.66-linux-x86_64-cuda-cuda12.tar.gz"
+hy4_version=$(pin_version HY4 linux_x86_64_cuda_cuda12)
+[ -n "$hy4_version" ] || fail "no STRATA_HY4_VERSION_linux_x86_64_cuda_cuda12 pin"
+want="strata-hy4-${hy4_version}-linux-x86_64-cuda-cuda12.tar.gz"
 got=$(make -C "$DIR" -s print-asset-hy4 PKG=linux_x86_64_cuda_cuda12)
 [ "$got" = "$want" ] || fail "Hy4 asset name: want '$want', got '$got'"
 grep -q '"HY4": "strata-hy4"' "$REPO_ROOT/.github/bump_strata.sh" || fail "bump_strata.sh does not read the Hy4 packages"
 # `make engine` fetches the Hy4 packages into engines-hy4/ with the program strata-hy4.
-if ! make -C "$DIR" -n engine BUILD_TYPE=cublas CUDA_MAJOR_VERSION=12 UNAME_S=Linux UNAME_M=x86_64 | grep -q "strata-hy4-0.1.66-linux-x86_64-cuda-cuda12.tar.gz.*engines-hy4 strata-hy4"; then
+plan_hy4=$(make -C "$DIR" -n engine BUILD_TYPE=cublas CUDA_MAJOR_VERSION=12 UNAME_S=Linux UNAME_M=x86_64)
+if ! grep -q "strata-hy4-${hy4_version}-linux-x86_64-cuda-cuda12.tar.gz.*engines-hy4 strata-hy4" <<<"$plan_hy4"; then
     fail "make engine does not fetch the Hy4 package into engines-hy4"
 fi
 
@@ -81,15 +90,42 @@ for pkg in $(packages_for cublas 12 x86_64) $(packages_for cublas 13 x86_64) $(p
         grep -q "^STRATA_INKLING_${var}_${pkg}?=" "$DIR/Makefile" || fail "no STRATA_INKLING_${var}_${pkg} pin"
     done
 done
-want="strata-inkling-0.1.66-linux-x86_64-cuda-cuda12.tar.gz"
+inkling_version=$(pin_version INKLING linux_x86_64_cuda_cuda12)
+[ -n "$inkling_version" ] || fail "no STRATA_INKLING_VERSION_linux_x86_64_cuda_cuda12 pin"
+want="strata-inkling-${inkling_version}-linux-x86_64-cuda-cuda12.tar.gz"
 got=$(make -C "$DIR" -s print-asset-inkling PKG=linux_x86_64_cuda_cuda12)
 [ "$got" = "$want" ] || fail "Inkling asset name: want '$want', got '$got'"
 grep -q '"INKLING": "strata-inkling"' "$REPO_ROOT/.github/bump_strata.sh" || fail "bump_strata.sh does not read the Inkling packages"
-if ! make -C "$DIR" -n engine BUILD_TYPE=cublas CUDA_MAJOR_VERSION=12 UNAME_S=Linux UNAME_M=x86_64 | grep -q "strata-inkling-0.1.66-linux-x86_64-cuda-cuda12.tar.gz.*engines-inkling strata-inkling"; then
+plan_inkling=$(make -C "$DIR" -n engine BUILD_TYPE=cublas CUDA_MAJOR_VERSION=12 UNAME_S=Linux UNAME_M=x86_64)
+if ! grep -q "strata-inkling-${inkling_version}-linux-x86_64-cuda-cuda12.tar.gz.*engines-inkling strata-inkling" <<<"$plan_inkling"; then
     fail "make engine does not fetch the Inkling package into engines-inkling"
 fi
 # The Python sources of the Inkling family are fetched with the others.
 grep -q 'inkling_tokenizer.py' "$DIR/Makefile" && grep -q 'inkling_dialect.py' "$DIR/Makefile" || fail "make engine-source does not fetch the Inkling Python sources"
+
+# Muse-Glimmer: the same, with its own program strata-glimmer (upstream publishes
+# it for every target since Strata v0.2.42, SYCL included).
+for pkg in $(packages_for cublas 12 x86_64) $(packages_for cublas 13 x86_64) $(packages_for cublas 13 aarch64) \
+    $(packages_for hipblas "" x86_64) $(packages_for intel "" x86_64) $(make -C "$DIR" -s print-packages UNAME_S=Darwin UNAME_M=arm64); do
+    for var in TAG VERSION SHA256; do
+        grep -q "^STRATA_GLIMMER_${var}_${pkg}?=" "$DIR/Makefile" || fail "no STRATA_GLIMMER_${var}_${pkg} pin"
+    done
+done
+glimmer_version=$(pin_version GLIMMER linux_x86_64_cuda_cuda12)
+[ -n "$glimmer_version" ] || fail "no STRATA_GLIMMER_VERSION_linux_x86_64_cuda_cuda12 pin"
+want="strata-glimmer-${glimmer_version}-linux-x86_64-cuda-cuda12.tar.gz"
+got=$(make -C "$DIR" -s print-asset-glimmer PKG=linux_x86_64_cuda_cuda12)
+[ "$got" = "$want" ] || fail "Glimmer asset name: want '$want', got '$got'"
+grep -q '"GLIMMER": "strata-glimmer"' "$REPO_ROOT/.github/bump_strata.sh" || fail "bump_strata.sh does not read the Glimmer packages"
+plan_glimmer=$(make -C "$DIR" -n engine BUILD_TYPE=cublas CUDA_MAJOR_VERSION=12 UNAME_S=Linux UNAME_M=x86_64)
+if ! grep -q "strata-glimmer-${glimmer_version}-linux-x86_64-cuda-cuda12.tar.gz.*engines-glimmer strata-glimmer" <<<"$plan_glimmer"; then
+    fail "make engine does not fetch the Glimmer package into engines-glimmer"
+fi
+plan_glimmer_sycl=$(make -C "$DIR" -n engine BUILD_TYPE=intel UNAME_S=Linux UNAME_M=x86_64)
+if ! grep -q "strata-glimmer-${glimmer_version}-linux-x86_64-sycl.tar.gz.*engines-glimmer strata-glimmer" <<<"$plan_glimmer_sycl"; then
+    fail "make engine does not fetch the Glimmer package for SYCL"
+fi
+grep -q 'muse_dialect.py' "$DIR/Makefile" || fail "make engine-source does not fetch the Muse Python sources"
 
 # Every strata matrix entry must resolve to a package.
 entries=$(python3 -I - "$MATRIX" <<'PY'

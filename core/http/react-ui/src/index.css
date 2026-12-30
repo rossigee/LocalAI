@@ -11,6 +11,14 @@ html {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* The scrollbar's room is kept, so a page that scrolls the document and one
+   that scrolls inside (chat) have the same content width. Not at phone widths:
+   fixed overlays cannot cover that room, and a sheet would leave a strip of
+   the page beside it. */
+@media (min-width: 641px) {
+  html { scrollbar-gutter: stable; }
+}
+
 body {
   font-family: var(--font-sans);
   font-size: var(--fs-body);

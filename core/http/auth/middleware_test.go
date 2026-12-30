@@ -42,6 +42,7 @@ var _ = Describe("Auth Middleware", func() {
 		{http.MethodGet, "/swagger"},
 		{http.MethodGet, "/swagger/index.html"},
 		{http.MethodGet, "/.well-known/localai.json"},
+		{http.MethodGet, "/.well-known/localai-mcp-client.json"},
 		{http.MethodGet, "/healthz"},
 		{http.MethodGet, "/readyz"},
 		{http.MethodGet, "/api/auth/status"},
@@ -67,6 +68,8 @@ var _ = Describe("Auth Middleware", func() {
 		{http.MethodGet, "/static/app.js"},
 		{http.MethodGet, "/api/branding"},
 		{http.MethodGet, "/branding/asset/logo"},
+		// The hook of an event trigger answers to the secret of the trigger.
+		{http.MethodPost, "/api/chats/triggers/abc/hook"},
 	}
 
 	privatePublicRouteLookalikes := []struct {
@@ -100,6 +103,17 @@ var _ = Describe("Auth Middleware", func() {
 		{http.MethodPost, "/branding/asset/logo"},
 		{http.MethodGet, "/branding/asset-private/logo"},
 		{http.MethodGet, "/api/node-private/models"},
+		{http.MethodPost, "/api/chats/triggers"},
+		{http.MethodGet, "/api/chats/triggers/abc/hook"},
+		{http.MethodPost, "/api/chats/triggers/abc/run"},
+		// An escaped form decodes to the hook path, but Echo routes on the raw
+		// form, so it is not the hook route.
+		{http.MethodPost, "/api/chats/triggers/abc/%68ook"},
+		{http.MethodPost, "/api/chats/triggers%2Fabc/hook"},
+		{http.MethodPost, "/api/chats/triggers/abc/hook/more"},
+		{http.MethodPost, "/api/chats/triggers/hook"},
+		{http.MethodPost, "/api/chats/triggers//hook"},
+		{http.MethodPost, "/api/chats/triggers/a/b/hook"},
 	}
 
 	Context("auth disabled, no API keys", func() {
@@ -626,6 +640,18 @@ var _ = Describe("Auth Middleware", func() {
 
 			rec = doRequest(app, http.MethodGet, "/api/backend-logs", withSessionCookie(sessionID))
 			Expect(rec.Code).To(Equal(http.StatusOK))
+
+			rec = doRequest(app, http.MethodGet, "/api/load-outcomes", withSessionCookie(sessionID))
+			Expect(rec.Code).To(Equal(http.StatusOK))
+
+			rec = doRequest(app, http.MethodPost, "/api/load-outcomes/dismiss", withSessionCookie(sessionID))
+			Expect(rec.Code).To(Equal(http.StatusOK))
+
+			rec = doRequest(app, http.MethodGet, "/api/backend-runs", withSessionCookie(sessionID))
+			Expect(rec.Code).To(Equal(http.StatusOK))
+
+			rec = doRequest(app, http.MethodPost, "/api/backend-runs/dismiss", withSessionCookie(sessionID))
+			Expect(rec.Code).To(Equal(http.StatusOK))
 		})
 
 		It("blocks non-admin from trace endpoints", func() {
@@ -637,6 +663,18 @@ var _ = Describe("Auth Middleware", func() {
 			Expect(rec.Code).To(Equal(http.StatusForbidden))
 
 			rec = doRequest(app, http.MethodGet, "/api/backend-logs", withSessionCookie(sessionID))
+			Expect(rec.Code).To(Equal(http.StatusForbidden))
+
+			rec = doRequest(app, http.MethodGet, "/api/load-outcomes", withSessionCookie(sessionID))
+			Expect(rec.Code).To(Equal(http.StatusForbidden))
+
+			rec = doRequest(app, http.MethodPost, "/api/load-outcomes/dismiss", withSessionCookie(sessionID))
+			Expect(rec.Code).To(Equal(http.StatusForbidden))
+
+			rec = doRequest(app, http.MethodGet, "/api/backend-runs", withSessionCookie(sessionID))
+			Expect(rec.Code).To(Equal(http.StatusForbidden))
+
+			rec = doRequest(app, http.MethodPost, "/api/backend-runs/dismiss", withSessionCookie(sessionID))
 			Expect(rec.Code).To(Equal(http.StatusForbidden))
 		})
 

@@ -3,18 +3,24 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/http/auth"
+	"github.com/mudler/LocalAI/core/priority"
+	"github.com/mudler/LocalAI/core/privacy"
+	"github.com/mudler/LocalAI/core/promptcache"
 	"github.com/mudler/LocalAI/core/schema"
 	"github.com/mudler/LocalAI/core/services/failover"
 	"github.com/mudler/LocalAI/core/services/galleryop"
+	"github.com/mudler/LocalAI/core/telemetry"
 	"github.com/mudler/LocalAI/core/templates"
 	"github.com/mudler/LocalAI/pkg/diagnostics"
 	"github.com/mudler/LocalAI/pkg/distributedhdr"
@@ -212,9 +218,7 @@ func (re *RequestExtractor) setModelAndConfig(initializer func() schema.LocalAIR
 			// Strip it for lookup so the listed name works on /api/chat,
 			// /v1/chat/completions, and the other model-bearing endpoints.
 			rawModelName := modelName
-			if strings.HasSuffix(modelName, ":latest") {
-				modelName = strings.TrimSuffix(modelName, ":latest")
-			}
+			modelName = config.TrimLatestTag(modelName)
 			// The one place that decides which model a paired client may use:
 			// the name the binder of this handler produced, and the name the
 			// lookup below uses. Every route of a client key goes through here,
@@ -232,16 +236,26 @@ func (re *RequestExtractor) setModelAndConfig(initializer func() schema.LocalAIR
 					return auth.ClientModelDenialResponse(c, d)
 				}
 			}
+			// The same for a user with a model allowlist or quotas.
+			if d := auth.AuthorizeServedModel(c, rawModelName, modelName); d != nil {
+				return auth.ModelDeniedResponse(c, d)
+			}
 			ctx := c.Request().Context()
 			endConfig := diagnostics.Begin(ctx, diagnostics.PhaseConfigLoadDefaults)
 			cfg, err := re.modelConfigLoader.LoadModelConfigFileByNameDefaultOptions(modelName, re.applicationConfig)
 			endConfig(diagnosticOutcome(ctx, err != nil), 0)
 
+			if errors.Is(err, utils.ErrInvalidModelName) {
+				return c.JSON(http.StatusBadRequest, schema.ErrorResponse{
+					Error: &schema.APIError{
+						Message: err.Error(),
+						Code:    http.StatusBadRequest,
+						Type:    "invalid_request_error",
+					},
+				})
+			}
 			if err != nil {
 				xlog.Warn("Model Configuration File not found", "model", modelName, "error", err)
-			} else if cfg.Model == "" && modelName != "" {
-				xlog.Debug("config does not include model, using input", "input.ModelName", modelName)
-				cfg.Model = modelName
 			}
 
 			// If a model name was specified, verify it actually exists before proceeding.
@@ -300,8 +314,30 @@ func (re *RequestExtractor) setModelAndConfig(initializer func() schema.LocalAIR
 					})
 				}
 				cfg = resolved
+			} else if cfg != nil && cfg.HasRouter() {
+				// RouteModel may pick a chain, and a retry needs the body.
+				c.Set(contextKeyFailoverResolver, failoverResolver(re.resolveFailover))
 			} else {
 				stopFailoverRecording(c)
+			}
+
+			// A config without parameters.model is identified by the name of
+			// the config that serves the request. Take it after alias and
+			// failover resolution: the target and every alias or chain that
+			// points to it share one backend process (keyed by ModelID), and
+			// cfg.Model is the ModelIdentity that process checks on every
+			// call (pkg/grpc/server.go checkModelIdentity). The requested
+			// name would give each of them a different identity, and the
+			// first one loaded would reject the others.
+			if cfg != nil && cfg.Model == "" {
+				served := cfg.Name
+				if served == "" {
+					served = modelName
+				}
+				if served != "" {
+					xlog.Debug("config does not include model, using the served config name", "model", served)
+					cfg.Model = served
+				}
 			}
 
 			// Check if the model is disabled
@@ -368,7 +404,23 @@ func (re *RequestExtractor) SetOpenAIRequest(c echo.Context) (err error) {
 	// Add the correlation ID to the new context
 	ctxWithCorrelationID := context.WithValue(c1, CorrelationIDKey, correlationID)
 	ctxWithCorrelationID = distributedhdr.Inherit(ctxWithCorrelationID, reqCtx)
+	// The model call runs on a context of its own: keep the incognito level.
+	ctxWithCorrelationID = privacy.WithLevel(ctxWithCorrelationID, privacy.FromContext(reqCtx))
 	ctxWithCorrelationID = diagnostics.Inherit(ctxWithCorrelationID, reqCtx)
+	ctxWithCorrelationID = telemetry.Inherit(ctxWithCorrelationID, reqCtx)
+
+	cls, err := requestPriority(c, reqCtx, re.applicationConfig, input.ServiceTier)
+	if err != nil {
+		cancel()
+		return err
+	}
+	ctxWithCorrelationID = priority.WithClass(ctxWithCorrelationID, cls)
+	ctxWithCorrelationID = promptcache.WithNamespace(ctxWithCorrelationID, PromptCacheNamespace(c))
+	// Keep the tier that applied, so a proxied request forwards the clamped
+	// value and not the one the caller asked for.
+	if input.ServiceTier != "" {
+		input.ServiceTier = cls.ServiceTier()
+	}
 
 	input.Context = ctxWithCorrelationID
 	input.Cancel = cancel
@@ -392,6 +444,21 @@ func (re *RequestExtractor) SetOpenAIRequest(c echo.Context) (err error) {
 	c.Set(CONTEXT_LOCALS_KEY_MODEL_CONFIG, cfg)
 
 	return nil
+}
+
+// PromptCacheNamespace is the disk prompt cache namespace of the request,
+// from the authenticated principal only: a paired client key has its own
+// namespace, a user (session, user API key, legacy API key) has one, and a
+// request with no principal (auth off) is local. Request Metadata never takes
+// part: it is the caller's to write.
+func PromptCacheNamespace(c echo.Context) string {
+	if key := auth.GetAPIKey(c); key != nil && key.IsClientKey() && key.ID != "" {
+		return promptcache.ClientNamespace(key.ID)
+	}
+	if u := auth.GetUser(c); u != nil && u.ID != "" {
+		return promptcache.UserNamespace(u.ID)
+	}
+	return promptcache.Local
 }
 
 // extractToolChoiceFunctionName parses a tool_choice map and returns the
@@ -473,7 +540,7 @@ func mergeOpenAIRequestAndModelConfig(config *config.ModelConfig, input *schema.
 	}
 
 	if input.Backend != "" {
-		config.Backend = input.Backend
+		config.Backend = model.ResolveModelBackend(input.Backend)
 	}
 
 	if input.ClipSkip != 0 {
@@ -618,6 +685,12 @@ func mergeOpenAIRequestAndModelConfig(config *config.ModelConfig, input *schema.
 
 	// Decode each request's message content
 	imgIndex, vidIndex, audioIndex := 0, 0, 0
+	// Shared by all audio parts, so many small clips cannot add up either.
+	audioBudget := utils.MaxTranscodedAudioBytes
+	audioCtx := input.Context
+	if audioCtx == nil {
+		audioCtx = context.Background()
+	}
 	for i, m := range input.Messages {
 		nrOfImgsInMessage := 0
 		nrOfVideosInMessage := 0
@@ -650,37 +723,57 @@ func mergeOpenAIRequestAndModelConfig(config *config.ModelConfig, input *schema.
 				case "video", "video_url":
 					// Decode content as base64 either if it's an URL or base64 text
 					base64, err := utils.GetContentURIAsBase64(pp.VideoURL.URL)
+					if errors.Is(err, utils.ErrInvalidBase64) {
+						return invalidMediaError("video", err)
+					}
 					if err != nil {
 						xlog.Error("Failed encoding video", "error", err)
 						continue CONTENT
 					}
-					input.Messages[i].StringVideos = append(input.Messages[i].StringVideos, base64) // TODO: make sure that we only return base64 stuff
+					input.Messages[i].StringVideos = append(input.Messages[i].StringVideos, base64)
 					vidIndex++
 					nrOfVideosInMessage++
 				case "audio_url", "audio":
 					// Decode content as base64 either if it's an URL or base64 text
 					base64, err := utils.GetContentURIAsBase64(pp.AudioURL.URL)
+					if errors.Is(err, utils.ErrInvalidBase64) {
+						return invalidMediaError("audio", err)
+					}
 					if err != nil {
 						xlog.Error("Failed encoding audio", "error", err)
 						continue CONTENT
 					}
-					input.Messages[i].StringAudios = append(input.Messages[i].StringAudios, base64) // TODO: make sure that we only return base64 stuff
+					base64, err = normalizeAudio(audioCtx, base64, &audioBudget)
+					if err != nil {
+						return err
+					}
+					input.Messages[i].StringAudios = append(input.Messages[i].StringAudios, base64)
 					audioIndex++
 					nrOfAudiosInMessage++
 				case "input_audio":
-					// TODO: make sure that we only return base64 stuff
-					input.Messages[i].StringAudios = append(input.Messages[i].StringAudios, pp.InputAudio.Data)
+					audio, err := utils.NormalizeInlineBase64(pp.InputAudio.Data)
+					if err != nil {
+						return invalidMediaError("audio", err)
+					}
+					audio, err = normalizeAudio(audioCtx, audio, &audioBudget)
+					if err != nil {
+						return err
+					}
+					input.Messages[i].StringAudios = append(input.Messages[i].StringAudios, audio)
 					audioIndex++
 					nrOfAudiosInMessage++
 				case "image_url", "image":
 					// Decode content as base64 either if it's an URL or base64 text
 					base64, err := utils.GetContentURIAsBase64(pp.ImageURL.URL)
+					if errors.Is(err, utils.ErrInvalidBase64) {
+						return invalidMediaError("image", err)
+					}
 					if err != nil {
 						xlog.Error("Failed encoding image", "error", err)
 						continue CONTENT
 					}
 
-					input.Messages[i].StringImages = append(input.Messages[i].StringImages, base64) // TODO: make sure that we only return base64 stuff
+					input.Messages[i].StringImages = append(input.Messages[i].StringImages, base64)
 
 					imgIndex++
 					nrOfImgsInMessage++
@@ -711,6 +804,10 @@ func mergeOpenAIRequestAndModelConfig(config *config.ModelConfig, input *schema.
 		config.RepeatPenalty = input.RepeatPenalty
 	}
 
+	if input.RepeatLastN != 0 {
+		config.RepeatLastN = input.RepeatLastN
+	}
+
 	if input.FrequencyPenalty != 0 {
 		config.FrequencyPenalty = input.FrequencyPenalty
 	}
@@ -739,7 +836,10 @@ func mergeOpenAIRequestAndModelConfig(config *config.ModelConfig, input *schema.
 		config.TypicalP = input.TypicalP
 	}
 
-	xlog.Debug("input.Input", "input", fmt.Sprintf("%+v", input.Input))
+	xlog.Debug("input.Input", "input", privacy.Redact(input.Context, fmt.Sprintf("%+v", input.Input)))
+	// The parsers of the model output log what they read; a request that may
+	// not keep content gets a mark in those lines instead.
+	config.FunctionsConfig.RedactLogs = !privacy.Allows(input.Context, privacy.StoreContent)
 
 	switch inputs := input.Input.(type) {
 	case string:
@@ -747,10 +847,15 @@ func mergeOpenAIRequestAndModelConfig(config *config.ModelConfig, input *schema.
 			config.InputStrings = append(config.InputStrings, inputs)
 		}
 	case []any:
+		// An array of numbers is one input of token ids, as in the OpenAI
+		// embeddings API; an array of arrays holds one input per array.
+		var flatTokens []int
 		for _, pp := range inputs {
 			switch i := pp.(type) {
 			case string:
 				config.InputStrings = append(config.InputStrings, i)
+			case float64:
+				flatTokens = append(flatTokens, int(i))
 			case []any:
 				tokens := []int{}
 				inputStrings := []string{}
@@ -769,6 +874,9 @@ func mergeOpenAIRequestAndModelConfig(config *config.ModelConfig, input *schema.
 				config.InputToken = append(config.InputToken, tokens)
 				config.InputStrings = append(config.InputStrings, inputStrings...)
 			}
+		}
+		if len(flatTokens) > 0 {
+			config.InputToken = append(config.InputToken, flatTokens)
 		}
 	}
 
@@ -880,7 +988,20 @@ func (re *RequestExtractor) SetOpenResponsesRequest(c echo.Context) (err error) 
 	// Add the correlation ID to the new context
 	ctxWithCorrelationID := context.WithValue(c1, CorrelationIDKey, correlationID)
 	ctxWithCorrelationID = distributedhdr.Inherit(ctxWithCorrelationID, reqCtx)
+	// The model call runs on a context of its own: keep the incognito level.
+	ctxWithCorrelationID = privacy.WithLevel(ctxWithCorrelationID, privacy.FromContext(reqCtx))
 	ctxWithCorrelationID = diagnostics.Inherit(ctxWithCorrelationID, reqCtx)
+	ctxWithCorrelationID = telemetry.Inherit(ctxWithCorrelationID, reqCtx)
+
+	cls, err := requestPriority(c, reqCtx, re.applicationConfig, input.ServiceTier)
+	if err != nil {
+		cancel()
+		return err
+	}
+	ctxWithCorrelationID = priority.WithClass(ctxWithCorrelationID, cls)
+	ctxWithCorrelationID = promptcache.WithNamespace(ctxWithCorrelationID, PromptCacheNamespace(c))
+	// The response echoes the tier that applied.
+	input.ServiceTier = cls.ServiceTier()
 
 	input.Context = ctxWithCorrelationID
 	input.Cancel = cancel
@@ -915,6 +1036,13 @@ func MergeOpenResponsesConfig(config *config.ModelConfig, input *schema.OpenResp
 	// TopP
 	if input.TopP != nil {
 		config.TopP = input.TopP
+	}
+
+	if input.PresencePenalty != nil {
+		config.PresencePenalty = *input.PresencePenalty
+	}
+	if input.FrequencyPenalty != nil {
+		config.FrequencyPenalty = *input.FrequencyPenalty
 	}
 
 	// MaxOutputTokens -> Maxtokens
@@ -985,4 +1113,29 @@ func MergeOpenResponsesConfig(config *config.ModelConfig, input *schema.OpenResp
 		return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("unable to validate configuration after merging: %v", err))
 	}
 	return nil
+}
+
+// invalidMediaError answers 400 for inline media that is not base64. The model
+// would otherwise answer as if the part was never sent.
+func invalidMediaError(kind string, err error) error {
+	return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("invalid %s input: %v", kind, err))
+}
+
+// normalizeAudio transcodes audio llama.cpp can't decode (Ogg/WebM Opus from
+// browser recordings) to WAV and charges the result to budget. A request over
+// the budget is rejected. Any other failure is logged and keeps the original,
+// so the backend reports its own error; b64 must be checked base64.
+func normalizeAudio(ctx context.Context, b64 string, budget *int64) (string, error) {
+	out, used, err := utils.NormalizeAudioBase64(ctx, b64, *budget)
+	if errors.Is(err, utils.ErrAudioTooLong) {
+		return "", echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf(
+			"audio is too long: a request can hold at most %s of Ogg, WebM, MP4 or AAC audio",
+			time.Duration(utils.MaxTranscodedAudioBytes/32000)*time.Second))
+	}
+	if err != nil {
+		xlog.Warn("Failed converting audio to wav, passing it through", "error", err)
+		return b64, nil
+	}
+	*budget -= used
+	return out, nil
 }

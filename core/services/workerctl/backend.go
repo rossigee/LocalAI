@@ -1,6 +1,12 @@
 package workerctl
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mudler/LocalAI/pkg/sanitize"
+)
 
 // BackendInstallRequest is the payload for a backend.install control request.
 type BackendInstallRequest struct {
@@ -61,7 +67,15 @@ type BackendInstallReply struct {
 	// model for the load deadline. The capability belongs to the worker, not to
 	// the transport.
 	ReportsOperations bool `json:"reports_operations,omitempty"`
+	// ShuttingDown is set on a refusal from a worker that shuts down. The
+	// install did not run and will not: the controller places the load on
+	// another node.
+	ShuttingDown bool `json:"shutting_down,omitempty"`
 }
+
+// ErrWorkerShuttingDownMsg is the error text of an install or upgrade that a
+// worker refused because it shuts down.
+const ErrWorkerShuttingDownMsg = "the worker is shutting down"
 
 // BackendUpgradeRequest is the payload for a backend.upgrade control request.
 // It is intentionally a strict subset of BackendInstallRequest: there is no
@@ -86,14 +100,85 @@ type BackendUpgradeRequest struct {
 	// install-progress subject is reused rather than minting a new one; that adds no new
 	// NATS permission or rolling-update compat surface). Empty on legacy callers.
 	OpID string `json:"op_id,omitempty"`
+	// KeepPrevious asks the worker to keep the build it replaces, as the only
+	// one, for backend.previous. A frontend older than this field sends
+	// nothing, and the worker then keeps none.
+	KeepPrevious bool `json:"keep_previous,omitempty"`
 }
 
-// BackendUpgradeReply mirrors BackendInstallReply minus Address: upgrade does
-// not start a process, so there is no port to advertise. The subsequent
-// routine load will re-bind via backend.install and learn the new address.
+// The actions of backend.previous.
+const (
+	// PreviousRollBack puts the kept build back.
+	PreviousRollBack = "rollback"
+	// PreviousForget removes the kept build.
+	PreviousForget = "forget"
+	// PreviousRelease ends the hold a roll back put on the installed build.
+	PreviousRelease = "release"
+)
+
+// BackendPreviousRequest is the payload of a backend.previous control request:
+// it acts on the previous build that the worker keeps of a backend. A frontend
+// sends it only to a worker whose backend.list says KeepsPrevious.
+type BackendPreviousRequest struct {
+	// Backend is the installed backend, by the name backend.list gives it.
+	Backend string `json:"backend"`
+	// Action is rollback, forget or release.
+	Action string `json:"action"`
+	// OpID is the operation that asks.
+	OpID string `json:"op_id,omitempty"`
+}
+
+// PreviousBuild is the previous build that a worker keeps of a backend.
+type PreviousBuild struct {
+	Version    string    `json:"version,omitempty"`
+	Digest     string    `json:"digest,omitempty"`
+	ReplacedAt time.Time `json:"replaced_at"`
+	// ChangeID is the operation that replaced it.
+	ChangeID string `json:"change_id,omitempty"`
+	Newer    bool   `json:"newer,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+}
+
+// BackendUpgradeReply is the answer of backend.upgrade. It advertises no
+// address: the processes the upgrade stopped are started again on new ports
+// (RestartedProcessKeys) with no model loaded, and the next routine load
+// learns the address through backend.install.
+//
+// The worker keeps the build it had until the new build starts from its final
+// path (a candidate start with the readiness check of a model load). When the
+// new build does not start, the worker puts the previous build back and
+// answers Success false, Code "start" and RolledBack true. The fields travel
+// the same way on every route (NATS, and the tunnel over a websocket or P2P).
+// Frontend and workers are upgraded together: a worker that does not send
+// Code is not supported.
 type BackendUpgradeReply struct {
 	Success bool   `json:"success"`
 	Error   string `json:"error,omitempty"`
+
+	// Code is the gallery.UpgradeFailureCode of a failed upgrade ("download",
+	// "verify", "swap", "start", "not_installed", "no_update", "unknown").
+	// Empty when Success is true.
+	Code string `json:"code,omitempty"`
+	// RolledBack is true when the new build was in place, failed, and the
+	// previous build was restored and registered again: the node runs the
+	// version it ran before the upgrade.
+	RolledBack bool `json:"rolled_back,omitempty"`
+	// Verified is true when the new build passed the candidate start. A
+	// candidate start proves the process starts and answers a health check,
+	// not that a model loads on the GPU. It is false for an upgrade that did
+	// not replace an installed build (nothing to keep, so nothing checked).
+	Verified bool `json:"verified,omitempty"`
+	// Cause is the end of the output of the failed candidate start, bounded
+	// (CauseLimit bytes) and on one line, so the reason a build did not
+	// start reaches the frontend. Empty when there is none.
+	Cause string `json:"cause,omitempty"`
+	// RestartedProcessKeys lists the stopped processes that the worker
+	// started again after the upgrade (on the build in place then: the new
+	// one, or the restored one). They hold no model until the next load.
+	RestartedProcessKeys []string `json:"restarted_process_keys,omitempty"`
+	// RestartError says why some stopped processes could not be started
+	// again. The next load starts them; it does not fail the upgrade.
+	RestartError string `json:"restart_error,omitempty"`
 
 	// StoppedProcessKeys / ReportsStoppedProcesses carry the same
 	// stale-row-invalidation contract as on BackendDeleteReply; an upgrade
@@ -111,6 +196,10 @@ type BackendListRequest struct{}
 type BackendListReply struct {
 	Backends []NodeBackendInfo `json:"backends"`
 	Error    string            `json:"error,omitempty"`
+	// KeepsPrevious says that this worker can keep the build an upgrade
+	// replaces, and serves backend.previous. A worker older than this field
+	// does neither.
+	KeepsPrevious bool `json:"keeps_previous,omitempty"`
 }
 
 // NodeBackendInfo describes a backend installed on a worker node.
@@ -132,6 +221,10 @@ type NodeBackendInfo struct {
 	Version string `json:"version,omitempty"`
 	URI     string `json:"uri,omitempty"`
 	Digest  string `json:"digest,omitempty"`
+	// Held is true when a roll back holds the backend at this build.
+	Held bool `json:"held,omitempty"`
+	// Previous is the build the worker keeps for a roll back, nil when none.
+	Previous *PreviousBuild `json:"previous,omitempty"`
 }
 
 // BackendStopRequest controls worker-side process shutdown. Force skips the
@@ -140,6 +233,8 @@ type NodeBackendInfo struct {
 type BackendStopRequest struct {
 	Backend string `json:"backend"`
 	Force   bool   `json:"force,omitempty"`
+	// Reason goes into the record of each process (model.StopReason). Optional.
+	Reason string `json:"reason,omitempty"`
 }
 
 // BackendStopReply is the worker's answer to a backend.stop request.
@@ -219,4 +314,46 @@ func (r *BackendInstallRequest) UnmarshalJSON(data []byte) error {
 	*r = BackendInstallRequest(decoded.wire)
 	r.EnvVars = decoded.EnvVars
 	return nil
+}
+
+// Sanitize bounds and cleans the free-text fields of a reply on receipt.
+// The worker bounds Cause and RestartError itself, but the frontend must not
+// trust that: a compromised or an older worker can send megabytes, markup or
+// a credential, which would reach the operation status, the run item, the
+// database and the context of the assistant. Each of Error, Cause and
+// RestartError keeps its last CauseLimit bytes (BoundCause) and is then
+// cleaned as every run text is (sanitize.Text).
+func (r *BackendUpgradeReply) Sanitize() {
+	if r == nil {
+		return
+	}
+	r.Error = boundReplyText(r.Error)
+	r.Cause = boundReplyText(r.Cause)
+	r.RestartError = boundReplyText(r.RestartError)
+}
+
+func boundReplyText(s string) string {
+	if s == "" {
+		return s
+	}
+	return sanitize.Text(BoundCause(s), CauseLimit)
+}
+
+// CauseLimit bounds BackendUpgradeReply.Cause in bytes.
+const CauseLimit = 512
+
+// BoundCause makes s fit BackendUpgradeReply.Cause: control characters are
+// dropped, lines are joined with "; " and only the last CauseLimit bytes are
+// kept, because the end of a process output says why it stopped.
+func BoundCause(s string) string {
+	out := sanitize.JoinLines(s)
+	if len(out) <= CauseLimit {
+		return out
+	}
+	out = out[len(out)-CauseLimit:]
+	// Do not start in the middle of a rune.
+	for len(out) > 0 && !utf8.RuneStart(out[0]) {
+		out = out[1:]
+	}
+	return out
 }

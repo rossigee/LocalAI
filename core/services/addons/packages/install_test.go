@@ -129,6 +129,26 @@ var _ = Describe("immutable packages", func() {
 		Expect(e).To(HaveOccurred())
 		Expect(filepath.Join(receipt.Directory, "bin/sample")).To(BeAnExistingFile())
 	})
+	It("names the check that refused a package, and keeps ErrPackage for the caller", func() {
+		// A digest that does not match the downloaded bytes.
+		i, r := fixture(archive(nil, m), func(r *catalog.Release, _ *catalog.Source) {
+			r.Digest = "sha256:" + strings.Repeat("0", 64)
+		})
+		_, e := i.Stage(context.Background(), r, nil)
+		Expect(e).To(MatchError(ErrPackage))
+		Expect(e.Error()).To(ContainSubstring("does not match its digest"))
+	})
+	It("names a package folder that other users can open", func() {
+		if runtime.GOOS == "windows" {
+			Skip("Windows has no mode bits; the folder is made private instead")
+		}
+		i, r := fixture(archive(nil, m))
+		Expect(os.MkdirAll(i.Root, 0o700)).To(Succeed())
+		Expect(os.Chmod(i.Root, 0o755)).To(Succeed())
+		_, e := i.Stage(context.Background(), r, nil)
+		Expect(e).To(MatchError(ErrPackage))
+		Expect(e.Error()).To(ContainSubstring("private to the LocalAI user"))
+	})
 	It("refuses a package that needs a newer feature level, from the entry and from the manifest", func() {
 		i, r := fixture(archive(nil, m), func(r *catalog.Release, _ *catalog.Source) { r.Requires.FeatureLevel = 2 })
 		_, e := i.Stage(context.Background(), r, nil)
@@ -658,6 +678,8 @@ var _ = Describe("trusted signed staging", func() {
 				Expect(receipt.Digest).To(Equal(digest))
 			} else {
 				Expect(e).To(MatchError(ErrPackage))
+				// The log names the check that refused the package.
+				Expect(e.Error()).To(ContainSubstring("signature check"))
 				entries, e := os.ReadDir(i.Root)
 				Expect(e).NotTo(HaveOccurred())
 				Expect(entries).To(HaveLen(1))
@@ -984,6 +1006,67 @@ var _ = Describe("multi-platform add-on index", func() {
 			r.Artifact, r.Digest = artifact, "sha256:"+strings.Repeat("0", 64)
 		})
 		_, e = i.Stage(context.Background(), r, nil)
+		Expect(e).To(MatchError(ErrPackage))
+	})
+})
+
+var _ = Describe("repeated paths across OCI layers", func() {
+	layerTar := func(entries ...*tar.Header) []byte {
+		var b bytes.Buffer
+		w := tar.NewWriter(&b)
+		for _, h := range entries {
+			Expect(w.WriteHeader(h)).To(Succeed())
+			if h.Size > 0 {
+				_, e := w.Write(make([]byte, h.Size))
+				Expect(e).NotTo(HaveOccurred())
+			}
+		}
+		Expect(w.Close()).To(Succeed())
+		return b.Bytes()
+	}
+	dir := func(n string) *tar.Header { return &tar.Header{Name: n, Typeflag: tar.TypeDir, Mode: 0755} }
+	file := func(n string) *tar.Header { return &tar.Header{Name: n, Typeflag: tar.TypeReg, Mode: 0644, Size: 1} }
+	extractLayers := func(layers ...[]byte) (string, error) {
+		img := empty.Image
+		for _, data := range layers {
+			layer, e := tarball.LayerFromReader(bytes.NewReader(data))
+			Expect(e).NotTo(HaveOccurred())
+			img, e = mutate.AppendLayers(img, layer)
+			Expect(e).NotTo(HaveOccurred())
+		}
+		root := GinkgoT().TempDir()
+		dest := filepath.Join(root, "stage")
+		Expect(os.Mkdir(dest, 0700)).To(Succeed())
+		i := &Installer{MaxBytes: 1 << 20}
+		_, e := i.extractImage(context.Background(), img, dest, func(Progress) {})
+		return dest, e
+	}
+	It("accepts a directory that a later layer carries again", func() {
+		dest, e := extractLayers(
+			layerTar(dir("ui/"), file("ui/a.js")),
+			layerTar(dir("ui/"), file("ui/b.js")))
+		Expect(e).NotTo(HaveOccurred())
+		Expect(filepath.Join(dest, "ui", "a.js")).To(BeARegularFile())
+		Expect(filepath.Join(dest, "ui", "b.js")).To(BeARegularFile())
+		st, e := os.Stat(filepath.Join(dest, "ui"))
+		Expect(e).NotTo(HaveOccurred())
+		if runtime.GOOS != "windows" { // Windows reports no Unix mode bits for directories
+			Expect(st.Mode().Perm()).To(Equal(os.FileMode(0700)))
+		}
+	})
+	It("still refuses a file that a later layer repeats", func() {
+		_, e := extractLayers(layerTar(dir("ui/"), file("ui/a.js")), layerTar(file("ui/a.js")))
+		Expect(e).To(MatchError(ErrPackage))
+		Expect(e.Error()).To(ContainSubstring(`"ui/a.js"`))
+	})
+	It("still refuses a type change at the same path", func() {
+		_, e := extractLayers(layerTar(file("ui")), layerTar(dir("ui/")))
+		Expect(e).To(MatchError(ErrPackage))
+		_, e = extractLayers(layerTar(dir("ui/")), layerTar(file("ui")))
+		Expect(e).To(MatchError(ErrPackage))
+	})
+	It("still refuses a directory repeated inside one layer", func() {
+		_, e := extractLayers(layerTar(dir("ui/"), dir("ui/")))
 		Expect(e).To(MatchError(ErrPackage))
 	})
 })

@@ -3,7 +3,7 @@ import { resourcesPayload } from './agentUses.js'
 
 // builtins_off and builtins_on are the switches of the built-in tool groups
 // (see utils/agentTools.js); they are lists like the grants.
-export const LIST_KEYS = ['mcp_servers', 'addons', 'collections', 'skills', 'builtins_off', 'builtins_on', 'builtins']
+export const LIST_KEYS = ['mcp_servers', 'addons', 'collections', 'skills', 'plugins', 'builtins_off', 'builtins_on', 'builtins']
 
 // The grants that an agent without a grant list holds for its messaging
 // connections (not sensitive, so implied). As soon as the list names any
@@ -108,7 +108,7 @@ export function withMemoryChoice(form, choice) {
 }
 
 export function emptyAgent() {
-  return { id: '', name: '', description: '', instructions: '', model: '', mcp_servers: [], addons: [], collections: [], skills: [], builtins_off: [], builtins_on: [], builtins: [], network: 'off', folders: [] }
+  return { id: '', name: '', description: '', instructions: '', model: '', mcp_servers: [], addons: [], collections: [], skills: [], plugins: [], builtins_off: [], builtins_on: [], builtins: [], network: 'off', folders: [] }
 }
 
 // Adds a name to a list: trimmed, not empty, once.
@@ -120,6 +120,16 @@ export function addEntry(list, text) {
 
 export function removeEntry(list, name) {
   return list.filter(x => x !== name)
+}
+
+// The body of a change to a saved agent as it was read: the fields a replace
+// would clear are repeated, the rest are left out so the server keeps them.
+const REPLACED_KEYS = ['name', 'description', 'instructions', 'model', 'mcp_servers', 'addons', 'collections', 'skills', 'plugins', 'network', 'sandbox_profile']
+
+export function replaceBody(agent) {
+  const body = {}
+  for (const k of REPLACED_KEYS) if (agent[k] !== undefined) body[k] = agent[k]
+  return body
 }
 
 // The body of a create or replace request. The server refuses a bad one with the
@@ -154,15 +164,37 @@ export function agentPayload(form, opts) {
       .map(([k, ids]) => [k, [].concat(ids || []).filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim()).filter((id, i, a) => a.indexOf(id) === i)])
       .filter(([, ids]) => ids.length))
   }
+  // The destinations the agent may send to. Sent once the agent has a list or
+  // the person changed it ([] clears); a write without it keeps the stored one.
+  if (Array.isArray(form.send_to)) body.send_to = form.send_to.map((d) => ({ connection: d.connection, channel: d.channel }))
   // The resources the agent may use for each add-on that scopes them per
   // agent. Sent once the agent has the field or the person changed it ({}
   // clears); a write without it keeps the stored list.
   if (form.resources && typeof form.resources === 'object') body.resources = resourcesPayload(form.resources)
+  // What the agent takes and gives as a step of a workflow. Sent once the
+  // form has the list (an empty one clears it); a write without it keeps
+  // the stored ones.
+  for (const k of ['takes', 'gives']) if (Array.isArray(form[k])) body[k] = portsPayload(form[k])
+  // Runs at once: a number of 1 or more is the limit, 0 clears it. A form that
+  // never touched it sends nothing, so the stored one stays.
+  if (Number.isInteger(form.runs_at_once) && form.runs_at_once >= 0) body.runs_at_once = form.runs_at_once
   if (opts && 'initialFolders' in opts) {
     const folders = foldersPayload(opts.initialFolders, form.folders)
     if (folders) body.folders = folders
   }
   return body
+}
+
+// The ports of an agent as the server takes them: named rows only, the name
+// trimmed, items only on a list, no empty label.
+export function portsPayload(rows) {
+  return rows.filter((r) => (r.path || '').trim()).map((r) => {
+    const p = { path: r.path.trim(), type: r.type || 'text' }
+    if (p.type === 'list' && r.items) p.items = r.items
+    if ((r.label || '').trim()) p.label = r.label.trim()
+    if ((r.description || '').trim()) p.description = r.description.trim()
+    return p
+  })
 }
 
 // A short line for the list: what the agent grants.

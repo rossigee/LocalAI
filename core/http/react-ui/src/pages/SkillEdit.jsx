@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { chatSkillsApi } from '../utils/api'
 import { useAuth } from '../context/AuthContext'
 // eslint-disable-next-line no-unused-vars
-import { Button, Callout, LoadError, Page, PageHeader, SkeletonRows } from '../components/ui'
+import { Button, Callout, LoadError, Page, PageHeader, PageLoading } from '../components/ui'
 import { estimateTokens } from '../utils/library'
 import Icon from '../components/Icon'
 import './library.css'
@@ -83,12 +83,12 @@ export default function SkillEdit() {
 
   if (loading || loadError) {
     return (
-      <Page>
+      <Page width="medium">
         <div className="ag-home">
           {back}
           {loadError
             ? <LoadError title={t('edit.loadFailed')} error={loadError} onRetry={() => { setLoadError(null); setLoading(true); setAttempt(n => n + 1) }} />
-            : <SkeletonRows count={3} />}
+            : <PageLoading />}
         </div>
       </Page>
     )
@@ -97,7 +97,7 @@ export default function SkillEdit() {
   const nameBad = isNew && form.name !== '' && !new RegExp(`^${NAME_PATTERN}$`).test(form.name)
 
   return (
-    <Page>
+    <Page width="medium">
       <div className="ag-edit__head">
         {back}
         <PageHeader title={isNew ? t('edit.titleNew') : t('edit.titleEdit', { name })} />

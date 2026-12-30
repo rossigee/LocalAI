@@ -421,7 +421,7 @@ var _ = Describe("OAuth routes of the connections", func() {
 		env.srv.Set(func(s *oauthtokentest.Server) { s.Fail, s.FailStatus, s.Scope = "", 0, "write" })
 		Expect(class(url.Values{"code": {"c"}})).To(Equal("scopes_missing"))
 		env.srv.Set(func(s *oauthtokentest.Server) {
-			s.Scope, s.Body = "", `{"access_token":"`+strings.Repeat("a", 4097)+`","token_type":"bearer"}`
+			s.Scope, s.Body = "", `{"access_token":"`+strings.Repeat("a", contract.MaxCredentialBytes+1)+`","token_type":"bearer"}`
 		})
 		Expect(class(url.Values{"code": {"c"}})).To(Equal("token_too_large"))
 		Expect(env.logs.String()).NotTo(ContainSubstring("description-sentinel"))
@@ -518,6 +518,8 @@ var _ = Describe("OAuth routes of the connections", func() {
 			resolver, err := clientip.New([]string{"192.0.2.0/24"})
 			Expect(err).NotTo(HaveOccurred())
 			s.e.Pre(middleware.TrustedProxies(resolver))
+			// As in the server: the scheme follows the same trusted proxies.
+			s.e.SchemeExtractor = resolver.SchemeExtractor()
 			Expect(redirect("10.0.0.5:8080", func(r *http.Request) {
 				r.Header.Set("X-Forwarded-Host", "chat.example.test")
 				r.Header.Set("X-Forwarded-Proto", "https")

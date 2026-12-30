@@ -31,10 +31,17 @@ type Options struct {
 	grpcAttemptsDelay int
 	parallelRequests  bool
 
-	// modelSizeBytes is the estimated total weight size in bytes, pre-computed
-	// by the caller using the vram estimation scaffolding.  When non-zero it is
-	// registered with the watchdog so size-aware eviction can rank models.
-	modelSizeBytes int64
+	// localPlacement marks a load that a distributed frontend runs on this
+	// machine because the router said that no worker can serve the model.
+	// Only Load sets it.
+	localPlacement bool
+
+	// modelSize returns the estimated total weight size in bytes, computed by
+	// the caller with the vram estimation scaffolding. The loader calls it only
+	// after it loads a model, and registers a non-zero size with the watchdog
+	// so size-aware eviction can rank models. Requests for a model that is
+	// already loaded do not pay for the estimate.
+	modelSize func() int64
 
 	// envVars contains model-specific environment variables to pass to the backend process
 	envVars map[string]string
@@ -51,6 +58,12 @@ type Option func(*Options)
 
 var EnableParallelRequests = func(o *Options) {
 	o.parallelRequests = true
+}
+
+func withLocalPlacement() Option {
+	return func(o *Options) {
+		o.localPlacement = true
+	}
 }
 
 func WithExternalBackend(name string, uri string) Option {
@@ -129,6 +142,23 @@ func (o *Options) finalized() (*Options, error) {
 	return &cp, nil
 }
 
+// detachedLoadContext preserves values from ctx while detaching cancellation
+// and deadlines so a local cold load outlives the initiating client request.
+func detachedLoadContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return context.WithoutCancel(ctx)
+}
+
+// withoutCancel returns a shallow copy of o whose context preserves values
+// without propagating cancellation or deadlines from the caller's request.
+func (o *Options) withoutCancel() *Options {
+	cp := *o
+	cp.context = detachedLoadContext(o.context)
+	return &cp
+}
+
 func WithContext(ctx context.Context) Option {
 	return func(o *Options) {
 		o.context = ctx
@@ -142,8 +172,14 @@ func WithModelID(id string) Option {
 }
 
 func WithModelSizeBytes(bytes int64) Option {
+	return WithModelSizeEstimate(func() int64 { return bytes })
+}
+
+// WithModelSizeEstimate sets the function that estimates the weight size of
+// the model. The loader calls it only when it loads the model.
+func WithModelSizeEstimate(estimate func() int64) Option {
 	return func(o *Options) {
-		o.modelSizeBytes = bytes
+		o.modelSize = estimate
 	}
 }
 

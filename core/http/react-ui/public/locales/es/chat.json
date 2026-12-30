@@ -4,15 +4,21 @@
     "tool": "Herramienta",
     "result": "Resultado",
     "toolResult": "Resultado de {{name}}",
-    "thinking": "Pensando..."
+    "thinking": "Pensando...",
+    "toolCall": "Llamada de herramienta",
+    "toolCalls_one": "{{count}} llamada de herramienta",
+    "toolCalls_other": "{{count}} llamadas de herramienta"
   },
   "header": {
-    "manageModeTooltip": "Este chat puede instalar modelos, editar configuraciones y administrar backends hablando con LocalAI.",
+    "manageModeTooltip": "Este chat puede instalar modelos, editar configuraciones y administrar backends hablando con {{appName}}.",
     "modelInfo": "Información del modelo",
     "chatSettings": "Ajustes del chat",
     "modelInfoTitle": "Información del modelo: {{model}}",
     "editConfig": "Editar configuración",
-    "close": "Cerrar"
+    "close": "Cerrar",
+    "chatName": "Nombre del chat",
+    "find": "Buscar en el chat",
+    "more": "Más"
   },
   "modelInfo": {
     "backend": "Backend",
@@ -29,7 +35,7 @@
     "title": "Ajustes del chat",
     "manageMode": "Modo administración",
     "serverKept": "El servidor guarda este chat. Su modelo y su agente se fijan al empezar.",
-    "manageModeOn": "Este chat tiene las herramientas de gestión de LocalAI. Usa /assistant para iniciar otro.",
+    "manageModeOn": "Este chat tiene las herramientas de gestión de {{appName}}. Usa /assistant para iniciar otro.",
     "agent": "Agente",
     "agentHelp": "Este chat usa el agente {{name}}: sus instrucciones y solo las herramientas que concede.",
     "editAgent": "Editar agente",
@@ -44,10 +50,43 @@
       "topK": "Elige entre este número de las palabras más probables. Un entero, 0 o más.",
       "contextSize": "De 512 a 4194304 tokens.",
       "effort": "Se aplica al instante, desde el siguiente turno."
-    }
+    },
+    "focusMode": "Modo de enfoque",
+    "focusModeDesc": "Colapsa la barra lateral y reduce el encabezado mientras una conversación está activa. Esc los restaura temporalmente; desactiva esto para mantener el diseño completo.",
+    "behaviour": "Comportamiento",
+    "conversation": "Esta conversación",
+    "answers": "Respuestas",
+    "answersHelp": "Estos se aplican desde el siguiente turno. Los campos vacíos usan los valores propios del modelo.",
+    "systemPrompt": "Prompt del sistema",
+    "systemPromptPlaceholder": "Añadido a las instrucciones de este chat",
+    "temperature": "Temperatura",
+    "topP": "Top P",
+    "topK": "Top K",
+    "contextSize": "Tamaño de contexto (tokens)",
+    "reasoningEffort": "Esfuerzo de razonamiento",
+    "modelDefault": "Valor predeterminado del modelo",
+    "effort": {
+      "default": "Predeterminado",
+      "none": "Ninguno",
+      "minimal": "Mínimo",
+      "low": "Bajo",
+      "medium": "Medio",
+      "high": "Alto"
+    },
+    "invalid": {
+      "temperature": "Usa un número del 0 al 2.",
+      "topP": "Usa un número mayor que 0 y como máximo 1.",
+      "topK": "Usa un número entero, 0 o más.",
+      "contextSize": "Usa un número entero de 512 a 4194304.",
+      "effort": "Elige uno de los valores listados."
+    },
+    "save": "Guardar configuración",
+    "saving": "Guardando...",
+    "saved": "Guardado. El siguiente turno usa esta configuración.",
+    "saveFailed": "No se pudo guardar la configuración."
   },
   "empty": {
-    "manageTitle": "Administra LocalAI chateando",
+    "manageTitle": "Administra {{appName}} chateando",
     "manageText": "Pide instalar modelos, cambiar backends, editar configuraciones o consultar el estado. El asistente resumirá las acciones y esperará tu confirmación antes de cambiar nada.",
     "startTitle": "Inicia una conversación",
     "readyText": "Listo para chatear con {{model}}",
@@ -67,7 +106,12 @@
     "recent": "Recientes",
     "hintEnter": "Enter para enviar",
     "hintShiftEnter": "Shift+Enter para nueva línea",
-    "hintAttach": "Adjuntar archivos"
+    "hintAttach": "Adjuntar archivos",
+    "title": "¿En qué estás trabajando?",
+    "try": "Prueba",
+    "warmReady": "{{model}} está cargado y listo.",
+    "coldReady": "{{model}} aún no está cargado. La primera respuesta lo carga.",
+    "hintKeys": "Pulsa Intro para enviar o Mayús+Intro para añadir una línea. Pulsa Ctrl+K para ver todos los chats."
   },
   "errors": {
     "viewTraces": "Ver trazas para más detalles"
@@ -75,16 +119,29 @@
   "actions": {
     "copy": "Copiar",
     "regenerate": "Regenerar",
-    "jumpToLatest": "Jump to latest",
-    "reuse": "Editar y enviar de nuevo"
+    "jumpToLatest": "Ir a lo último",
+    "reuse": "Editar y enviar de nuevo",
+    "editResend": "Reenviar",
+    "editMessage": "Editar mensaje",
+    "editHelp": "Enviar la edición elimina todo lo que hay después de este mensaje y vuelve a ejecutar el chat.",
+    "editSend": "Enviar edición",
+    "editCancel": "Cancelar",
+    "branch": "Ramificar desde aquí"
   },
   "streaming": {
     "transferring": "Transfiriendo modelo...",
-    "transferringTo": "Transfiriendo modelo a {{node}}..."
+    "transferringTo": "Transfiriendo modelo a {{node}}...",
+    "waiting": "Esperando la respuesta"
   },
   "input": {
     "stopGenerating": "Detener generación",
-    "placeholderQueue": "El modelo está trabajando. Un mensaje enviado ahora espera a su siguiente paso."
+    "placeholderQueue": "El modelo está trabajando. Un mensaje enviado ahora espera a su siguiente paso.",
+    "agentPaused": "{{name}} está en pausa y no acepta mensajes nuevos.",
+    "send": "Enviar mensaje",
+    "placeholderModel": "Mensaje {{model}}...",
+    "placeholderNoModel": "Instala un modelo para empezar a chatear",
+    "selectModelFirst": "Selecciona un modelo primero",
+    "placeholderPick": "Elige un modelo para empezar"
   },
   "deleteAllDialog": {
     "title": "Eliminar todos los chats",
@@ -96,7 +153,15 @@
     "copied": "Copiado al portapapeles",
     "copyFailed": "No se pudo copiar al portapapeles",
     "newChatForModel": "Un chat conserva su modelo. Se inició un chat nuevo con {{model}}.",
-    "windowSet": "La ventana de contexto de {{model}} ahora es de {{window}} tokens."
+    "windowSet": "La ventana de contexto de {{model}} ahora es de {{window}} tokens.",
+    "chatCopied": "Chat copiado al portapapeles",
+    "branched": "Ramificado en un chat nuevo.",
+    "notAChat": "Este archivo no es una exportación de chat.",
+    "imported": "Se importó \"{{title}}\".",
+    "importFailed": "No se pudo importar el chat: {{message}}",
+    "modelChanged": "El siguiente turno usa {{model}}.",
+    "focusModeAutoCollapsed": "El modo enfoque ocultó la barra lateral.",
+    "dontShowAgain": "No mostrar de nuevo"
   },
   "menu": {
     "trigger": "Chats",
@@ -117,6 +182,7 @@
       "connector": "Desde un conector",
       "job": "Iniciado por un trabajo",
       "page": "Iniciado por una página",
+      "addon": "Iniciado por un complemento",
       "other": "Iniciado por otra cosa"
     },
     "originBadge": {
@@ -124,10 +190,15 @@
       "connector": "Conector",
       "job": "Trabajo",
       "page": "Página",
+      "addon": "Complemento",
       "other": "Automático"
     },
     "keys": {
-      "clear": "borrar"
+      "clear": "borrar",
+      "move": "mover",
+      "open": "abrir",
+      "rename": "renombrar",
+      "delete": "eliminar"
     },
     "find": {
       "searching": "Buscando…",
@@ -155,7 +226,8 @@
         "trigger": "Disparadores",
         "connector": "Apps de mensajería",
         "job": "Tareas",
-        "page": "Páginas"
+        "page": "Páginas",
+        "addon": "Complementos"
       },
       "when": "Cuándo",
       "anyTime": "Cualquier fecha",
@@ -170,11 +242,27 @@
       "to": "Hasta",
       "reset": "Restablecer filtros"
     },
-    "clearShown": "Vaciar los mostrados"
+    "clearShown": "Vaciar los mostrados",
+    "copyChat": "Copiar chat",
+    "title": "Conversaciones",
+    "noModel": "Sin modelo",
+    "group": {
+      "today": "Hoy",
+      "yesterday": "Ayer",
+      "week": "A principios de esta semana",
+      "older": "Más antiguo"
+    },
+    "deleted": "Se eliminó \"{{title}}\"",
+    "undo": "Deshacer",
+    "dismiss": "Descartar",
+    "exportJson": "Exportar como JSON",
+    "importChat": "Importar un chat"
   },
   "message": {
     "you": "You",
-    "loopRun": "Bucle, ejecución {{run}}"
+    "loopRun": "Bucle, ejecución {{run}}",
+    "assistant": "Asistente",
+    "wake": "Una espera ha terminado"
   },
   "tools": {
     "label": "Herramientas",
@@ -219,12 +307,17 @@
       "shared": "Compartida",
       "folder": "Espacio de trabajo",
       "addon": "{{name}}",
-      "addonFrom": "de {{name}}"
+      "addonFrom": "de {{name}}",
+      "plugin": "Plugin"
     },
     "replacedBy": "Reemplazada por {{name}}",
     "fallback_one": "{{skills}} integrada en uso: la habilidad propia del complemento {{name}} está desactivada o no se ejecuta aquí.",
     "fallback_other": "{{skills}} integradas en uso: las habilidades propias del complemento {{name}} están desactivadas o no se ejecutan aquí.",
-    "fromProject": "Del proyecto"
+    "fromProject": "Del proyecto",
+    "pluginGroup": "Complemento: {{name}}",
+    "pluginSwitch": "Usar {{name}} en este chat",
+    "pluginOff": "Desactivado en este chat. Sus skills, comandos y conectores no funcionan aquí.",
+    "pluginNoSkills": "Este plugin añade comandos o conectores, no skills."
   },
   "agent": {
     "label": "Agente",
@@ -235,7 +328,7 @@
     "fixed": "El agente de este chat"
   },
   "assistant": {
-    "chatTitle": "Asistente de LocalAI"
+    "chatTitle": "Asistente de {{appName}}"
   },
   "slash": {
     "delete": {
@@ -243,16 +336,21 @@
       "desc": "Eliminar esta conversación"
     },
     "assistant": {
-      "desc": "Iniciar un chat que puede gestionar LocalAI"
+      "desc": "Iniciar un chat que puede gestionar {{appName}}",
+      "label": "Modo administración"
     },
     "settings": {
-      "desc": "Modo enfoque, agente e información del modelo"
+      "desc": "Modo enfoque, agente e información del modelo",
+      "label": "Ajustes del chat"
     },
     "group": {
       "context": "Contexto",
       "skills": "Skills y agentes",
       "help": "Ayuda",
-      "yours": "Tuyos"
+      "yours": "Tuyos",
+      "plugins": "Plugins",
+      "chat": "Chat",
+      "view": "Ver"
     },
     "models": {
       "label": "Modelos",
@@ -307,7 +405,9 @@
       "shared": "compartida",
       "yours": "tuya",
       "prompt": "prompt",
-      "tool": "herramienta"
+      "tool": "herramienta",
+      "plugin": "plugin",
+      "command": "comando"
     },
     "collides": "solo con /skill",
     "errors": {
@@ -335,11 +435,41 @@
       "desc": "Cuánto piensa el modelo"
     },
     "userTool": "Usa la herramienta {{tool}}.",
-    "unavailable": "herramienta no disponible"
+    "unavailable": "herramienta no disponible",
+    "model": {
+      "label": "Cambiar modelo",
+      "desc": "Elige un modelo de chat diferente"
+    },
+    "new": {
+      "label": "Chat nuevo",
+      "desc": "Inicia una conversación vacía"
+    },
+    "chats": {
+      "label": "Conversaciones",
+      "desc": "Abre la lista de tus chats"
+    },
+    "find": {
+      "label": "Buscar en el chat",
+      "desc": "Busca en esta conversación"
+    },
+    "export": {
+      "label": "Exportar como Markdown",
+      "desc": "Descarga esta conversación"
+    }
   },
   "shortcuts": {
     "onMessage": "En un mensaje: copiar, editar, regenerar",
-    "editLast": "Editar tu último mensaje"
+    "editLast": "Editar tu último mensaje",
+    "title": "Atajos de teclado",
+    "conversations": "Abre tus conversaciones",
+    "find": "Busca en este chat",
+    "actions": "Acciones",
+    "send": "Enviar",
+    "newline": "Nueva línea",
+    "inEmptyBox": "en un cuadro vacío",
+    "stop": "Detiene la respuesta",
+    "moveMessages": "Muévete entre mensajes",
+    "close": "Cerrar"
   },
   "files": {
     "title": "Archivos de este chat",
@@ -373,6 +503,7 @@
       "write": "Guardado",
       "create": "Creado",
       "change": "Modificado",
+      "proposed": "Propuesto",
       "move": "Movido",
       "delete": "Eliminado",
       "search": "Buscado",
@@ -395,6 +526,7 @@
     "minutes": "{{min}} min {{sec}} s",
     "tool": "Herramienta",
     "input": "Entrada",
+    "confirmed": "confirmado",
     "showLess": "Mostrar menos",
     "running": "En curso",
     "failed": "Falló",
@@ -424,7 +556,15 @@
     "alsoSavedWorking_other": "También guardó {{count}} archivos de trabajo",
     "savedWorking_one": "Guardó {{count}} archivo de trabajo",
     "savedWorking_other": "Guardó {{count}} archivos de trabajo",
-    "workingTitle": "Archivo de trabajo (un script, un registro o un borrador): abrir {{path}}"
+    "workingTitle": "Archivo de trabajo (un script, un registro o un borrador): abrir {{path}}",
+    "group": {
+      "used_one": "Usó {{count}} herramienta",
+      "used_other": "Usó {{count}} herramientas",
+      "calls_one": "{{count}} llamada",
+      "calls_other": "{{count}} llamadas",
+      "failed_one": "{{count}} falló",
+      "failed_other": "{{count}} fallaron"
+    }
   },
   "error": {
     "title": "La respuesta falló",
@@ -439,6 +579,8 @@
       "model_cooldown_anon": "El modelo falló al iniciarse hace un momento y está en pausa.",
       "model_load_failed": "No se pudo iniciar el modelo \"{{model}}\".",
       "model_load_failed_anon": "No se pudo iniciar el modelo.",
+      "model_loading": "El modelo \"{{model}}\" todavía se está cargando.",
+      "model_loading_anon": "El modelo todavía se está cargando.",
       "model_not_found": "No se encontró el modelo \"{{model}}\".",
       "model_not_found_anon": "No se encontró el modelo.",
       "upstream_key": "El upstream rechazó la clave.",
@@ -456,6 +598,7 @@
       "model_backend_missing_admin": "Elige otro modelo o instala el backend desde la página Backends.",
       "model_cooldown": "Inténtalo de nuevo en {{seconds}} segundos.",
       "model_load_failed": "Revisa la configuración del modelo y su backend, y reintenta.",
+      "model_loading": "Un modelo grande puede tardar muchos minutos en cargarse. Inténtalo de nuevo en unos minutos.",
       "model_not_found": "Elige otro modelo o instala este desde la página Modelos.",
       "upstream_key": "Revisa la clave de API en los ajustes del modelo.",
       "upstream_path": "La dirección del upstream debe ser el endpoint completo, por ejemplo .../v1/chat/completions.",
@@ -464,7 +607,7 @@
       "timeout": "Reintenta o usa un modelo más pequeño o más rápido.",
       "cancelled": "Reintenta cuando quieras.",
       "model_backend_outdated": "Pide a un administrador que actualice el backend y reintenta.",
-      "model_backend_outdated_admin": "Actualiza el backend desde la página Actualizaciones y reintenta."
+      "model_backend_outdated_admin": "Actualiza el backend desde la página Cambios y reintenta."
     },
     "openBackends": "Abrir Backends",
     "titleInterrupted": "La respuesta se interrumpió",
@@ -479,9 +622,12 @@
     "updateBackendBusy": "Actualizando...",
     "updateBackendStarted": "La actualización de {{backend}} ha empezado. Reintenta cuando termine.",
     "updateBackendFailed": "No se pudo iniciar la actualización.",
-    "openUpdates": "Abrir Actualizaciones"
+    "openUpdates": "Abrir Cambios"
   },
   "allChats": {
+    "search": "Buscar en todos los chats",
+    "results": "Resultados de todos los chats",
+    "typeMore": "Escribe un carácter más para buscar.",
     "title": "Todos los chats",
     "supporting": "Todos los chats guardados. Busca, renombra, exporta o elimina.",
     "loadFailed": "No se pudieron cargar tus chats.",
@@ -501,6 +647,7 @@
         "connector": "Conectores",
         "job": "Trabajos",
         "page": "Páginas",
+        "addon": "Complementos",
         "other": "Otros"
       },
       "badge": {
@@ -508,6 +655,7 @@
         "connector": "Conector",
         "job": "Trabajo",
         "page": "Página",
+        "addon": "Complemento",
         "other": "Automático"
       },
       "chats": "Chats: {{count}}",
@@ -521,7 +669,10 @@
     }
   },
   "foot": {
+    "servingNode": "Nodo: <node>{{node}}</node>",
+    "lastServed": "Última respuesta de: <node>{{node}}</node>",
     "state": {
+      "generating": "Generando",
       "ready": "Listo",
       "nomodel": "Sin modelo",
       "sending": "Enviando",
@@ -558,10 +709,7 @@
     "details": {
       "title": "Contexto y velocidad",
       "context": "Contexto",
-      "contextOf": "{{used}} de {{limit}} tokens ({{pct}} %)",
       "contextUsed": "{{used}} tokens",
-      "contextLeft": "Quedan {{left}} tokens",
-      "contextHelp": "El contexto es lo que el modelo lee en cada solicitud: las instrucciones, este chat hasta ahora y los resultados de las herramientas.",
       "nearFull": "Este chat está cerca del límite. El servidor compacta la parte más antigua para que el modelo pueda seguir. La transcripción conserva todos los mensajes.",
       "limitUnknown": "El servidor no indicó el tamaño de la ventana de contexto.",
       "lastRequest": "Última solicitud",
@@ -575,7 +723,15 @@
       "speed": "Velocidad",
       "speedLive": "Velocidad estimada durante la transmisión",
       "average": "Media de las últimas {{count}} solicitudes",
-      "note": "Estas cifras vienen de las solicitudes que vio esta página. El servidor no las guarda, así que al recargar se borran."
+      "note": "Estas cifras vienen de las solicitudes que vio esta página. El servidor no las guarda, así que al recargar se borran.",
+      "pct": "{{pct}} %",
+      "pctOf": "del contexto en uso",
+      "usedNoLimit": "tokens en el contexto",
+      "contextOfTokens": "{{used}} de {{limit}} tokens",
+      "leftShort": "quedan {{left}}",
+      "contextWhat": "Lo que el modelo lee en cada petición: instrucciones, este chat y resultados de herramientas.",
+      "privacy": "Privacidad: {{label}}",
+      "resets": "La velocidad se reinicia al recargar"
     },
     "paused": {
       "after": "tras {{count}} pasos",
@@ -608,8 +764,14 @@
       "created": "Creado",
       "changed": "Modificado",
       "label": "{{verb}} {{name}}, abrir vista previa",
-      "row": "Archivos de esta respuesta"
-    }
+      "row": "Archivos de esta respuesta",
+      "more": "+{{count}} más",
+      "fewer": "Mostrar menos",
+      "filter": "Filtrar archivos",
+      "none": "Ningún archivo coincide.",
+      "showMore": "Mostrar más archivos"
+    },
+    "expand": "Pantalla completa"
   },
   "meter": {
     "usedOf": "{{used}} / {{limit}} tokens ({{pct}} %)",
@@ -632,7 +794,8 @@
       "turn_limit": "Usó todos sus turnos automáticos. Reanúdalo para darle más.",
       "step_limit": "Usó todos sus pasos. Reanúdalo para darle más.",
       "error": "Un turno falló. Reanúdalo para intentarlo de nuevo.",
-      "interrupted": "El servidor se detuvo durante un turno. Reanúdalo para continuar."
+      "interrupted": "El servidor se detuvo durante un turno. Reanúdalo para continuar.",
+      "agent_paused": "El agente se pausó. Reanude el agente y después el objetivo."
     },
     "blockedNote": "Necesita de ti: {{note}}",
     "doneNote": "{{note}}",
@@ -683,8 +846,9 @@
     }
   },
   "invoked": {
-    "skill": "Skill: {{name}}",
-    "agent": "Agente: {{name}}"
+    "skill": "Habilidad: {{name}}",
+    "agent": "Agente: {{name}}",
+    "command": "Comando: {{name}}"
   },
   "marker": {
     "compacted": "Contexto compactado: de {{before}} a {{after}} tokens",
@@ -707,8 +871,8 @@
     "toolsOn_one": "{{count}} activa",
     "toolsOn_other": "{{count}} activas",
     "skills": "Skills",
-    "skillsOn_one": "{{count}} skill",
-    "skillsOn_other": "{{count}} skills",
+    "skillsOn_one": "{{count}} habilidad",
+    "skillsOn_other": "{{count}} habilidades",
     "commands": "Comandos",
     "isolated": "Se ejecutan aislados",
     "host": "Se ejecutan en esta máquina",
@@ -744,6 +908,7 @@
       "connector": "un conector",
       "job": "un trabajo",
       "page": "una página",
+      "addon": "un complemento",
       "other": "otra cosa"
     }
   },
@@ -788,6 +953,7 @@
       "hold_cancelled": "Cancelada en el chat",
       "hold_expired": "No se confirmó a tiempo",
       "hold_failed": "No se pudo realizar",
+      "handover": "El trabajo delegado terminó",
       "other": "Nota",
       "why": "Por qué"
     }
@@ -811,17 +977,10 @@
     "toolsOff_one": "{{count}} desactivada",
     "toolsOff_many": "{{count}} desactivadas",
     "toolsOff_other": "{{count}} desactivadas",
-    "effort": "Esfuerzo {{level}}",
     "saveAs": "Guardar perfil actual como…",
     "manage": "Gestionar perfiles",
     "agentReason": "Un agente guardado decide el modelo y las herramientas de este chat.",
     "modelMissing": "El modelo “{{model}}” de este perfil no está instalado. Se mantiene el modelo actual.",
-    "line": {
-      "noTools": "Sin herramientas",
-      "toolCount_one": "{{count}} herramienta",
-      "toolCount_many": "{{count}} de herramientas",
-      "toolCount_other": "{{count}} herramientas"
-    },
     "update": "Actualizar “{{name}}”",
     "saveNew": "Guardar como nuevo…",
     "reset": "Restablecer",
@@ -845,7 +1004,9 @@
     "remove": "Eliminar",
     "removeConfirm": "¿Eliminar “{{name}}”?",
     "removeYes": "Eliminar",
-    "noModel": "Sin modelo"
+    "noModel": "Sin modelo",
+    "more": "Más configuraciones",
+    "modelMissingShort": "Modelo no instalado"
   },
   "live": {
     "button": "Live",
@@ -894,7 +1055,7 @@
     },
     "setup": {
       "title": "Configurar Live",
-      "description": "Live necesita un modelo que convierta tu voz en texto y otro que hable. Ambos se ejecutan en esta instancia de LocalAI.",
+      "description": "Live necesita un modelo que convierta tu voz en texto y otro que hable. Ambos se ejecutan en esta instancia de {{appName}}.",
       "part": {
         "stt": "Voz a texto",
         "tts": "Voz"
@@ -937,5 +1098,162 @@
     "message_one": "¿Eliminar el chat mostrado en {{project}} ({{count}})? Esta acción no se puede deshacer.",
     "message_other": "¿Eliminar los {{count}} chats mostrados en {{project}}? Esta acción no se puede deshacer.",
     "confirm": "Eliminar los mostrados"
+  },
+  "load": {
+    "phase": {
+      "pending": "Eligiendo un nodo",
+      "pendingOn": "Preparando en {{node}}",
+      "installing": "Iniciando el backend",
+      "installingOn": "Iniciando el backend en {{node}}",
+      "staging": "Copiando los archivos del modelo",
+      "stagingOn": "Copiando los archivos del modelo a {{node}}",
+      "loading": "Cargando el modelo",
+      "loadingOn": "Cargando el modelo en {{node}}",
+      "weightsRead": "Los pesos están leídos. El backend sigue iniciándose.",
+      "budget": "Este paso se detiene si no avanza durante {{time}}."
+    },
+    "title": "Cargando",
+    "bytes": "{{sent}} de {{total}}",
+    "queued": "Tu mensaje está en cola y se envía cuando el modelo esté listo. Detener lo cancela.",
+    "cold": "Este modelo aún no está cargado, así que la primera respuesta tardará más. Tu mensaje se envía en cuanto esté listo."
+  },
+  "plugins": {
+    "toolsGroup": "Plugins",
+    "toolsDescribe": "Sus conectores en este chat: {{names}}.",
+    "connectorFrom": "Del plugin {{name}}."
+  },
+  "privacy": {
+    "name": "Privacidad: {{label}}",
+    "updated": "Se actualiza cuando cambian el modelo o las herramientas.",
+    "howItWorks": "Cómo funciona",
+    "via": "{{model}} ({{via}})",
+    "viaKind": {
+      "alias": "destino del alias",
+      "vision_alias": "modelo para imágenes",
+      "failover": "destino de failover",
+      "router": "elección del router",
+      "router_fallback": "respaldo del router",
+      "router_classifier": "clasificador del router",
+      "pipeline": "etapa de la pipeline"
+    },
+    "level": {
+      "local": {
+        "label": "Solo local",
+        "summary": "Todo lo de este chat se queda en este servidor {{appName}}."
+      },
+      "tools": {
+        "label": "Herramientas hacia fuera",
+        "summary": "El modelo se ejecuta aquí, pero algunas herramientas envían datos a otros servicios."
+      },
+      "remote": {
+        "label": "Sale de este servidor",
+        "summary": "Los mensajes van a un servicio fuera de este servidor. Trátalos como compartidos."
+      },
+      "unknown": {
+        "label": "Desconocido",
+        "summary": "El servidor no dijo adónde van los datos de este chat. Trata los mensajes como compartidos."
+      }
+    },
+    "action": {
+      "changeModel": "Cambiar modelo",
+      "turnOff": "Desactivar",
+      "manage": "Gestionar",
+      "settings": "Ajustes"
+    },
+    "reason": {
+      "noModel": "No hay modelo elegido",
+      "autoBackend": "backend elegido al cargar",
+      "modelLocal": "El modelo se ejecuta en este servidor",
+      "chainLocal": "{{count}} modelos en su cadena, todos en este servidor",
+      "modelProxy": "El modelo pasa por un proxy",
+      "modelProxyVia": "Un modelo al que puede pasar la petición usa un proxy",
+      "proxyTo": "{{model}} · {{backend}} hacia {{host}}",
+      "modelExternal": "El modelo se ejecuta en un backend externo",
+      "externalDetail": "{{model}} · {{backend}} en una dirección de red",
+      "modelUnknown": "No se sabe dónde se ejecuta el modelo",
+      "unknownDetail": "{{model}} no tiene configuración en este servidor",
+      "modelTooDeep": "La cadena de modelos es demasiado larga para comprobarla",
+      "tooDeepDetail": "La comprobación se detiene en {{model}}",
+      "modelTools": "El modelo tiene herramientas propias",
+      "modelToolsDetail": "{{model}} tiene en su configuración herramientas que pueden llegar a otros servicios",
+      "web": "Búsqueda web",
+      "webDetail": "Las búsquedas van al proveedor de búsqueda y las páginas se leen de sus sitios.",
+      "webAddon": "La ofrece el add-on {{addon}}",
+      "shellHost": "Los comandos se ejecutan en esta máquina",
+      "shellHostDetail": "Tienen la red de este servidor.",
+      "shellNetwork": "Los comandos pueden usar la red",
+      "shellNetworkRegistries": "Solo registros de paquetes",
+      "shellNetworkAll": "Cualquier host público",
+      "shellRules": "Los comandos pueden llegar a hosts permitidos",
+      "shellRulesDetail_one": "{{count}} host permitido para este chat",
+      "shellRulesDetail_many": "{{count}} hosts permitidos para este chat",
+      "shellRulesDetail_other": "{{count}} hosts permitidos para este chat",
+      "shellUnenforced": "Los comandos podrían usar la red",
+      "shellUnenforcedDetail": "El add-on que los ejecuta no confirma que bloquee la red.",
+      "shellOffline": "Los comandos no tienen red",
+      "shellOfflineDetail": "El add-on que los ejecuta bloquea la red.",
+      "addon": "Add-on {{addon}}",
+      "addonConnections_one": "Usa {{count}} conexión",
+      "addonConnections_many": "Usa {{count}} conexiones",
+      "addonConnections_other": "Usa {{count}} conexiones",
+      "addonDetail": "Sus herramientas pueden conectarse a otros servicios.",
+      "mcpServer": "Servidor MCP {{name}}",
+      "mcpConnector": "Conector {{name}}",
+      "mcpDetail": "Sus herramientas pueden enviar datos a otros servicios.",
+      "helperMedia": "Las herramientas de imagen y audio usan un modelo no local",
+      "helperCollections": "La búsqueda en colecciones usa un modelo no local",
+      "clientTools": "Herramientas cliente de {{appName}}",
+      "clientToolsDetail_one": "Pueden llamar a {{count}} modelo que pasa por un proxy",
+      "clientToolsDetail_many": "Pueden llamar a {{count}} modelos que pasan por un proxy",
+      "clientToolsDetail_other": "Pueden llamar a {{count}} modelos que pasan por un proxy",
+      "savedAgents": "Agentes guardados",
+      "savedAgentsDetail": "Trabajan con su propio modelo y sus propias herramientas.",
+      "adminTools": "Herramientas de administración de {{appName}}",
+      "adminToolsDetail": "Pueden descargar modelos y backends.",
+      "unknownGroup": "Herramientas: {{group}}",
+      "unknownGroupDetail": "No se sabe adónde se conectan estas herramientas.",
+      "noTools": "Ninguna herramienta envía datos fuera",
+      "noToolsDetail": "La búsqueda web, los add-ons y los servidores MCP están desactivados.",
+      "other": "Otro motivo"
+    }
+  },
+  "addonMessage": {
+    "from": "Del complemento {{name}}",
+    "answered": "Elegiste: {{label}}",
+    "closed": "Estas acciones han terminado.",
+    "gone": "Esta acción ya no está disponible.",
+    "failed": "No se pudo guardar la elección."
+  },
+  "picker": {
+    "readyNow": "listo ahora",
+    "fits": "{{amount}} GB libres",
+    "spill": "La CPU se encarga de {{amount}} GB",
+    "over": "{{amount}} GB más que los que tiene esta máquina",
+    "memory": "Memoria",
+    "gpuMemory": "Memoria de GPU",
+    "memoryUsed": "{{used}} de {{total}} {{unit}} en uso"
+  },
+  "find": {
+    "placeholder": "Busca en este chat",
+    "count": "{{current}} de {{total}}",
+    "none": "Sin coincidencias",
+    "previous": "Coincidencia anterior",
+    "next": "Coincidencia siguiente",
+    "close": "Cerrar búsqueda"
+  },
+  "noModel": {
+    "title": "El chat necesita un modelo de lenguaje",
+    "body": "Instala uno para empezar a chatear. Lo que escribas aquí se mantiene mientras se instala.",
+    "bodyMember": "Aún no hay ningún modelo de chat instalado en este servidor. Pide a un administrador que instale uno.",
+    "gallery": "Explorar la galería",
+    "import": "Importar un modelo"
+  },
+  "browserImport": {
+    "found_one": "Este navegador aún conserva {{count}} conversación de la página de chat anterior.",
+    "found_other": "Este navegador todavía tiene {{count}} chats del chat antiguo.",
+    "import": "Importarlos",
+    "dismiss": "Ahora no",
+    "done": "Se han importado {{imported}}, se han omitido {{skipped}}, se ha producido un error en {{failed}}.",
+    "failed": "No se han podido importar los chats antiguos: {{message}}"
   }
 }

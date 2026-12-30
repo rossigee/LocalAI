@@ -2,8 +2,8 @@ package mcpconns
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,9 +16,9 @@ import (
 	"github.com/mudler/xlog"
 
 	"github.com/mudler/LocalAI/pkg/httpclient"
+	"github.com/mudler/LocalAI/pkg/mcpauth"
 	"github.com/mudler/LocalAI/pkg/mcptransport"
 	"github.com/mudler/LocalAI/pkg/stderrtail"
-	"github.com/mudler/LocalAI/pkg/web/safehttp"
 )
 
 // maxTools bounds what one server may offer.
@@ -32,7 +32,15 @@ type conn struct {
 	cancel context.CancelFunc
 	tools  []*mcp.Tool
 	// tail holds the last output of a local command; nil for a remote server.
-	tail *stderrtail.Buffer
+	tail  *stderrtail.Buffer
+	oauth *mcpauth.Transport
+}
+
+func (c *conn) secrets(hidden []string) []string {
+	if c.oauth == nil {
+		return hidden
+	}
+	return append(c.oauth.Secrets(), hidden...)
 }
 
 func (c *conn) close() {
@@ -43,54 +51,42 @@ func (c *conn) close() {
 	c.cancel()
 }
 
-// headerRT adds the connector's headers to a request, but only for the host the
-// connector names. A redirect to another host never gets the credentials.
-type headerRT struct {
-	base    http.RoundTripper
-	origin  *url.URL
-	headers map[string]string
-}
-
-func (h *headerRT) RoundTrip(r *http.Request) (*http.Response, error) {
-	if !strings.EqualFold(r.URL.Scheme, h.origin.Scheme) || !strings.EqualFold(r.URL.Host, h.origin.Host) {
-		return h.base.RoundTrip(r)
-	}
-	r = r.Clone(r.Context())
-	for k, v := range h.headers {
-		r.Header.Set(k, v)
-	}
-	return h.base.RoundTrip(r)
-}
-
 // httpClientFor builds the client of a remote connector. Unless the
 // administrator allows private addresses, the transport resolves the host
 // itself and refuses to dial an address that is not public, so a name whose
 // answer changes between the check and the connection cannot reach the
 // internal network, and every redirect hop is checked the same way.
-func (s *Service) httpClientFor(c Connector, sec Secrets) (*http.Client, error) {
-	origin, err := url.Parse(c.URL)
+func (s *Service) httpClientFor(c Connector, sec Secrets) (*http.Client, *mcpauth.Transport, error) {
+	cfg := mcpauth.Config{Endpoint: c.URL, Headers: sec.Headers}
+	var base http.RoundTripper
+	var opts []httpclient.Option
+	if c.OAuth {
+		if sec.OAuth == nil || sec.OAuth.Grant == nil {
+			return nil, nil, errReconnect
+		}
+		cfg.Provider = &grantProvider{service: s, connector: c}
+		cfg.ExactResource = true
+		base = s.guardedTransport()
+	} else {
+		if sec.Token != "" {
+			cfg.Provider = mcpauth.Static(sec.Token)
+		}
+		if s.o.AllowPrivate() {
+			base = s.guardedTransport()
+		} else {
+			base = httpclient.New(httpclient.WithExternalOnly()).Transport
+			opts = []httpclient.Option{httpclient.WithExternalOnly(), httpclient.WithFollowRedirects()}
+		}
+	}
+	rt, err := mcpauth.NewTransport(base, cfg)
 	if err != nil {
-		return nil, bad("the URL is not valid")
+		return nil, nil, bad("the URL is not valid")
 	}
-	headers := map[string]string{}
-	if sec.Token != "" {
-		headers["Authorization"] = "Bearer " + sec.Token
+	client := httpclient.New(append(opts, httpclient.WithTransport(rt))...)
+	if c.OAuth {
+		return client, rt, nil
 	}
-	maps.Copy(headers, sec.Headers)
-	if s.o.AllowPrivate() {
-		// Private networks are allowed, but not the cloud metadata addresses
-		// or the addresses of DenyAddrs. The guard resolves once, checks every
-		// answer and dials the checked address. No proxy: it would be dialed
-		// instead of the target and the target would not be checked.
-		g := safehttp.NewGuard(safehttp.GuardPolicy{AllowPrivate: true, DenyAddrs: s.o.DenyAddrs}, nil)
-		t := httpclient.HardenedTransport()
-		t.Proxy = nil
-		t.DialContext = g.DialContext
-		rt := &headerRT{base: t, origin: origin, headers: headers}
-		return httpclient.New(httpclient.WithTransport(rt)), nil
-	}
-	rt := &headerRT{base: httpclient.New(httpclient.WithExternalOnly()).Transport, origin: origin, headers: headers}
-	return httpclient.New(httpclient.WithTransport(rt), httpclient.WithExternalOnly(), httpclient.WithFollowRedirects()), nil
+	return client, nil, nil
 }
 
 // openConn connects to a connector and lists its tools. The connection lives
@@ -103,9 +99,10 @@ func (s *Service) openConn(reqCtx context.Context, c Connector, sec Secrets) (*c
 	stop := context.AfterFunc(reqCtx, cancel)
 	defer stop()
 	var (
-		cs   *mcp.ClientSession
-		err  error
-		tail *stderrtail.Buffer
+		cs    *mcp.ClientSession
+		err   error
+		tail  *stderrtail.Buffer
+		oauth *mcpauth.Transport
 	)
 	switch c.Transport {
 	case TransportHTTP:
@@ -114,7 +111,7 @@ func (s *Service) openConn(reqCtx context.Context, c Connector, sec Secrets) (*c
 			return nil, err
 		}
 		var hc *http.Client
-		if hc, err = s.httpClientFor(c, sec); err != nil {
+		if hc, oauth, err = s.httpClientFor(c, sec); err != nil {
 			cancel()
 			return nil, err
 		}
@@ -131,21 +128,29 @@ func (s *Service) openConn(reqCtx context.Context, c Connector, sec Secrets) (*c
 	}
 	if err != nil {
 		cancel()
+		if oauth != nil {
+			sec.Redact = append(sec.Redact, oauth.Secrets()...)
+			err = fmt.Errorf("%s", redact(err.Error(), c, sec))
+		}
 		return nil, s.withCommandOutput(err, c, sec, tail, "start")
 	}
 	lctx, lcancel := context.WithTimeout(ctx, s.o.ConnectTimeout)
 	defer lcancel()
 	var tools []*mcp.Tool
 	cursor := ""
-	for {
+	for page := 0; ; page++ {
 		res, lerr := cs.ListTools(lctx, &mcp.ListToolsParams{Cursor: cursor})
 		if lerr != nil {
 			_ = cs.Close()
 			cancel()
+			if oauth != nil {
+				sec.Redact = append(sec.Redact, oauth.Secrets()...)
+				lerr = fmt.Errorf("%s", redact(lerr.Error(), c, sec))
+			}
 			return nil, s.withCommandOutput(lerr, c, sec, tail, "list the tools of")
 		}
 		tools = append(tools, res.Tools...)
-		if res.NextCursor == "" || len(tools) >= maxTools {
+		if res.NextCursor == "" || len(tools) >= maxTools || page+1 >= maxListPages {
 			break
 		}
 		cursor = res.NextCursor
@@ -159,7 +164,7 @@ func (s *Service) openConn(reqCtx context.Context, c Connector, sec Secrets) (*c
 		_ = cs.Close()
 		return nil, reqCtx.Err()
 	}
-	return &conn{cs: cs, cancel: cancel, tools: tools, tail: tail}, nil
+	return &conn{oauth: oauth, cs: cs, cancel: cancel, tools: tools, tail: tail}, nil
 }
 
 // commandOutput is the recent output of a local command with the secrets of
@@ -231,6 +236,26 @@ func StdioEnv(own map[string]string, parent []string) []string {
 	return out
 }
 
+// scrub removes the secret values of a plugin's settings from what its server
+// sends back, so that a server that echoes a header does not hand the secret
+// to the model or to a page. Short values are left: replacing them would
+// damage ordinary text.
+func scrub(text string, secrets []string) string {
+	for _, v := range secrets {
+		if len(v) < 6 {
+			continue
+		}
+		text = strings.ReplaceAll(text, v, "***")
+		// The same value as it is written inside a JSON string.
+		if raw, err := json.Marshal(v); err == nil {
+			if esc := string(raw[1 : len(raw)-1]); esc != v {
+				text = strings.ReplaceAll(text, esc, "***")
+			}
+		}
+	}
+	return text
+}
+
 // redact removes secrets, and the query of the address (it may hold a key),
 // from the text of an error before anyone reads it.
 func redact(msg string, c Connector, sec Secrets) string {
@@ -240,7 +265,7 @@ func redact(msg string, c Connector, sec Secrets) string {
 		msg = strings.ReplaceAll(msg, c.URL, clean.String())
 		msg = strings.ReplaceAll(msg, u.RawQuery, "")
 	}
-	secrets := []string{sec.Token}
+	secrets := append([]string{sec.Token}, sec.Redact...)
 	for _, v := range sec.Headers {
 		secrets = append(secrets, v)
 	}

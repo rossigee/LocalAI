@@ -39,8 +39,8 @@ func (i *LlamaCPPImporter) AutoDetects() bool { return true }
 func (i *LlamaCPPImporter) AdditionalBackends() []KnownBackendEntry {
 	return []KnownBackendEntry{
 		{Name: "ik-llama-cpp", Modality: "text", Description: "GGUF drop-in replacement for llama-cpp with ik-quants"},
-		{Name: "turboquant", Modality: "text", Description: "GGUF drop-in replacement for llama-cpp with TurboQuant optimizations"},
 		{Name: "vllm-cpp", Modality: "text", Description: "vLLM-style continuous-batching engine (vllm.cpp) consuming GGUF, by the LocalAI team"},
+		{Name: "colibri", Modality: "text", Description: "colibri (experimental): very large mixture-of-experts GGUF models with the experts streamed from disk"},
 	}
 }
 
@@ -67,7 +67,7 @@ func (i *LlamaCPPImporter) Match(details Details) bool {
 		return true
 	}
 
-	if strings.HasSuffix(details.URI, ".gguf") {
+	if strings.HasSuffix(uriPath(details.URI), ".gguf") {
 		return true
 	}
 
@@ -115,7 +115,7 @@ func (i *LlamaCPPImporter) Import(details Details) (gallery.ModelConfig, error) 
 
 	name, nameProvided := preferencesMap["name"].(string)
 	if !nameProvided {
-		name = filepath.Base(details.URI)
+		name = filepath.Base(uriPath(details.URI))
 		if isOllama {
 			name = ollamaNames.model
 		}
@@ -153,7 +153,7 @@ func (i *LlamaCPPImporter) Import(details Details) (gallery.ModelConfig, error) 
 	backend := "llama-cpp"
 	if b, ok := preferencesMap["backend"].(string); ok {
 		switch b {
-		case "ik-llama-cpp", "turboquant", "vllm-cpp":
+		case "ik-llama-cpp", "vllm-cpp", "colibri":
 			backend = b
 		}
 	}
@@ -181,7 +181,10 @@ func (i *LlamaCPPImporter) Import(details Details) (gallery.ModelConfig, error) 
 	// engine-side parsing), so the tokenizer-template config carries over
 	// verbatim. Only `use_jinja` is dropped - that option is a llama-cpp
 	// backend knob with no meaning for vllm-cpp.
-	if backend == "vllm-cpp" {
+	// colibri works the same way: its gateway renders the chat template and
+	// parses the model's tool-call format, and the backend imports the GGUF
+	// into a colibri model directory on the first load.
+	if backend == "vllm-cpp" || backend == "colibri" {
 		modelConfig.Options = nil
 	}
 
@@ -240,7 +243,7 @@ func (i *LlamaCPPImporter) Import(details Details) (gallery.ModelConfig, error) 
 				Model: ociName,
 			},
 		}
-	case uri.LooksLikeURL() && strings.HasSuffix(details.URI, ".gguf"):
+	case uri.LooksLikeURL() && strings.HasSuffix(uriPath(details.URI), ".gguf"):
 		// Extract filename from URL
 		fileName, e := uri.FilenameFromUrl()
 		if e != nil {
@@ -404,6 +407,19 @@ func (i *LlamaCPPImporter) Import(details Details) (gallery.ModelConfig, error) 
 	cfg.ConfigFile = string(data)
 
 	return cfg, nil
+}
+
+// uriPath drops the query string and fragment of a URL, so that a link such
+// as ".../resolve/main/model.gguf?download=true" (the form Hugging Face's
+// download button gives) is recognised by its file name. Other URIs are
+// returned unchanged.
+func uriPath(uri string) string {
+	if downloader.URI(uri).LooksLikeURL() {
+		if i := strings.IndexAny(uri, "?#"); i >= 0 {
+			return uri[:i]
+		}
+	}
+	return uri
 }
 
 // modelNameFromShardGroup derives a human-facing model name from the picked

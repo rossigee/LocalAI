@@ -48,7 +48,7 @@ func resourceListingDefinition(a apps.App, l contract.ResourceList) ToolDefiniti
 	if noun == "" {
 		noun = "resource"
 	}
-	return ToolDefinition{Name: ToolName(a.ID, l.Tool), AddonID: a.ID, Tool: l.Tool, Kind: contract.ToolKindRead, ResourceScoped: a.Resources.AgentScoped,
+	return ToolDefinition{Name: ToolName(a.ID, l.Tool), AddonID: a.ID, Tool: l.Tool, Kind: contract.ToolKindRead, ResourceScoped: a.Resources.AgentScoped, ResourceDefaultAll: a.Resources.AgentScoped && a.Resources.AgentDefault == contract.AgentDefaultAll,
 		Description: fmt.Sprintf("List the %s resources you may read. At most %d, ordered by resource ID; truncated means incomplete. No pagination. Inspect a chosen %s before using it; never create one as a discovery fallback.", noun, contract.MaxListedResources, noun),
 		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}}
 }
@@ -156,4 +156,34 @@ func (t *ToolAdapter) listResources(ctx context.Context, actor contract.Actor, a
 		return ToolResult{}, gateway.ErrInvalidRequest
 	}
 	return readResult(name, contract.Result{Payload: payload})
+}
+
+// listToolName is the name of the listing tool of an add-on, or "" when it
+// declares none or this adapter cannot serve it.
+func (t *ToolAdapter) listToolName(a apps.App) string {
+	l, ok := t.listingOf(a)
+	if !ok {
+		return ""
+	}
+	return ToolName(a.ID, l.Tool)
+}
+
+// soleResource returns the resource of the add-on when the person has exactly
+// one that this call may use: the listing of the add-on, cut to the list of the
+// agent of the chat. It says false for none, several, a list cut short or a
+// listing that failed, and the caller then tells the model to look or ask.
+// The choice is not stored: the person's selection stays what they made.
+func (t *ToolAdapter) soleResource(ctx context.Context, actor contract.Actor, a apps.App) (string, bool) {
+	if _, ok := t.listingOf(a); !ok {
+		return "", false
+	}
+	rows, truncated, err := t.listRows(ctx, actor, a)
+	if err != nil || truncated {
+		return "", false
+	}
+	rows = limitRows(ctx, a.Resources != nil && a.Resources.AgentScoped, a.ID, rows, func(r listedResource) string { return r.ResourceID }, func(r *listedResource) { r.Role = "viewer" })
+	if len(rows) != 1 {
+		return "", false
+	}
+	return rows[0].ResourceID, true
 }

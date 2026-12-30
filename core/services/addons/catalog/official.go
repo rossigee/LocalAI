@@ -46,6 +46,10 @@ var ReleaseAssetHosts = []string{
 // match, so such a build reads the development library.
 var releaseVersionRE = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z-]+)*)?$`)
 
+// IsReleaseVersion reports whether version is the version of a tagged build
+// (v<semver>), which reads the files of its own tag rather than master.
+func IsReleaseVersion(version string) bool { return releaseVersionRE.MatchString(version) }
+
 // OfficialLibrary is the library a standard install registers on its first
 // start. A release build (internal.Version is a v<semver> tag) reads the index
 // attached to its own release and requires the signature of the add-on package
@@ -100,6 +104,17 @@ func IsOfficialPackage(sourceID, sourceURL, verification string) bool {
 	return sourceID == OfficialLibraryID && verification == "sha256+sigstore" && isOfficialAddonURL(sourceURL)
 }
 
+// IsOfficialSigner reports whether identity is the signer the shipped add-on
+// library has used: the packaging workflow on master or on a release tag.
+func IsOfficialSigner(identity string) bool {
+	ref, ok := strings.CutPrefix(identity, officialSignerPrefix)
+	if !ok {
+		return false
+	}
+	tag, isTag := strings.CutPrefix(ref, "refs/tags/")
+	return ref == "refs/heads/master" || (isTag && releaseVersionRE.MatchString(tag))
+}
+
 // IsOfficialSource reports whether a library is the official add-on library:
 // it has the official ID and an address that the shipped library has used. The
 // ID alone is not enough, since an administrator names libraries freely.
@@ -144,6 +159,33 @@ const (
 	// gallery/index.yaml is generated from it.
 	OfficialModelLibraryURL = "https://raw.githubusercontent.com/mudler/LocalAI/master/gallery/models/index.yaml"
 )
+
+const (
+	// OfficialModelLibraryMirrorURL and OfficialBackendLibraryMirrorURL serve
+	// the same bytes as the two library files above from the LocalAI index
+	// mirror, so a start does not depend on GitHub raw being up. Each answer is
+	// the library file unchanged, so the mirror adds no trust of its own: the
+	// sha256 of model files, the signature policy of the backend images and
+	// the digests in the entries are checked as they are for the GitHub copy.
+	OfficialModelLibraryMirrorURL   = "https://index.localai.io/model-library"
+	OfficialBackendLibraryMirrorURL = "https://index.localai.io/backend-library"
+)
+
+// OfficialIndexMirrors maps the address of an official library index to the
+// addresses that serve the same file and are tried before it, in order. Only
+// the two official defaults are listed. The key stays the identity of the
+// source (a saved source, its receipts and its cache are named by it); only
+// the order of the fetch changes. It is a variable so a test can serve the
+// addresses it needs.
+var OfficialIndexMirrors = map[string][]string{
+	OfficialModelLibraryURL:   {OfficialModelLibraryMirrorURL},
+	OfficialBackendLibraryURL: {OfficialBackendLibraryMirrorURL},
+}
+
+// PreferredIndexMirrors returns the mirrors to try before url, or nil when url
+// is not an address of an official library index. A source an admin pointed at
+// another address, or a source that sends a credential, is never given one.
+func PreferredIndexMirrors(url string) []string { return OfficialIndexMirrors[url] }
 
 // OfficialModelLibrary is the library of the models of the model gallery. It
 // has no signature policy of its own; the sha256 of each model file is checked

@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+<a href="https://trendshift.io/repositories/5539" target="_blank"><img src="https://trendshift.io/api/badge/repositories/5539" alt="mudler%2FLocalAI | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
+</p>
+
+<p align="center">
 <a href="https://localai.io/">Documentation</a> |
 <a href="#quick-start">Quick start</a> |
 <a href="https://discord.gg/uJAeKSAGDy">Discord</a> |
@@ -29,6 +33,15 @@ Created by [Ettore Di Giacinto](https://github.com/mudler) and maintained by the
 
 ## Quick start
 
+<p align="center">
+<a href="https://github.com/mudler/LocalAI/releases/latest/download/LocalAI.dmg"><img src="https://img.shields.io/badge/Download%20for%20macOS-DMG%2C%20Apple%20silicon-111111?style=flat-square&logo=apple" alt="Download for macOS (DMG, Apple silicon)"></a>
+<a href="https://github.com/mudler/LocalAI/releases/latest/download/LocalAI-Launcher-x86_64.AppImage"><img src="https://img.shields.io/badge/Download%20for%20Linux-AppImage%2C%20x86--64-1f6feb?style=flat-square&logo=linux&logoColor=white" alt="Download for Linux (AppImage, x86-64)"></a>
+<a href="https://github.com/mudler/LocalAI/releases/latest/download/LocalAI-Launcher-arm64.AppImage"><img src="https://img.shields.io/badge/Download%20for%20Linux-AppImage%2C%20ARM64-1f6feb?style=flat-square&logo=linux&logoColor=white" alt="Download for Linux (AppImage, ARM64)"></a>
+<a href="https://github.com/mudler/LocalAI/releases/latest/download/LocalAI-Launcher-Setup-x64.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-installer%2C%20x64%20(experimental)-0078d4?style=flat-square" alt="Download for Windows (installer, x64, experimental)"></a>
+</p>
+
+The buttons download the desktop app from the latest release. For other ways to install, see [Install LocalAI](https://localai.io/docs/start/install/).
+
 **Script** (Linux, and macOS on Apple Silicon): it downloads the release binary for your machine and checks it against the release checksums.
 
 ```bash
@@ -39,20 +52,23 @@ local-ai
 
 The script installs the program and does not start it; `local-ai` starts the server. To run a model directly, name it, for example `local-ai run gemma-4-e2b-it-qat-q4_0`, a small Google Gemma 4 model for CPUs (4.3 GB to download: 3.35 GB for the model and 0.99 GB for the image projector).
 
-**Container** (Docker, podman, ...):
+**Container** (Docker Compose): the compose file keeps models, backends, settings and data in named volumes.
 
 ```bash
-docker run -ti --name local-ai -p 8080:8080 localai/localai:latest
+curl -fsSL https://localai.io/install/docker-compose.yaml -o docker-compose.yaml
+docker compose up -d
 ```
 
-**Desktop app**: it installs, updates, starts and stops the server for you and shows the web interface in its own window, on macOS and Linux. It is in the 5.0 release. Download it from the [latest release](https://github.com/mudler/LocalAI/releases/latest). See the [desktop app guide](https://localai.io/docs/start/install/desktop/).
+**Desktop app**: it installs, updates, starts and stops the server for you and shows the web interface in its own window, on macOS and Linux (Windows is experimental). Use the download buttons above. See the [desktop app guide](https://localai.io/docs/start/install/desktop/).
 
 The install script and the `latest` image give 5.0.0.
 
-Then open `http://localhost:8080`. To restart an existing container, use `docker start -i local-ai`. More ways to install: [Install LocalAI](https://localai.io/docs/start/install/).
+Then open `http://localhost:8080`. To upgrade the container, run `docker compose pull && docker compose up -d`. More ways to install, and `docker run` and Podman commands: [Containers](https://localai.io/docs/start/install/containers/).
 
 <details>
 <summary>GPU images (NVIDIA, AMD, Intel, Vulkan)</summary>
+
+In `docker-compose.yaml`, change `image` to one of these tags and remove the `#` from the block for your GPU. With `docker run`, use these flags, and add the `-v` options from [Containers](https://localai.io/docs/start/install/containers/#quick-start) to keep your data:
 
 ```bash
 # NVIDIA, CUDA 13
@@ -68,13 +84,13 @@ docker run -ti --name local-ai -p 8080:8080 --gpus all localai/localai:latest-nv
 docker run -ti --name local-ai -p 8080:8080 --gpus all localai/localai:latest-nvidia-l4t-arm64-cuda-13
 
 # AMD (ROCm)
-docker run -ti --name local-ai -p 8080:8080 --device=/dev/kfd --device=/dev/dri --group-add=video localai/localai:latest-gpu-hipblas
+docker run -ti --name local-ai -p 8080:8080 --device=/dev/kfd --device=/dev/dri localai/localai:latest-gpu-hipblas
 
 # Intel (oneAPI)
 docker run -ti --name local-ai -p 8080:8080 --device=/dev/dri/card1 --device=/dev/dri/renderD128 localai/localai:latest-gpu-intel
 
 # Vulkan
-docker run -ti --name local-ai -p 8080:8080 localai/localai:latest-gpu-vulkan
+docker run -ti --name local-ai -p 8080:8080 --device=/dev/dri localai/localai:latest-gpu-vulkan
 ```
 
 LocalAI detects your GPU and downloads the matching backend. See [GPU Acceleration](https://localai.io/docs/models/gpu-acceleration/).
@@ -120,7 +136,9 @@ LocalAI has more than 80 backends. Hardware acceleration covers NVIDIA (CUDA 12 
 
 ## Backends we build
 
-Most backends wrap an upstream engine such as llama.cpp or vLLM. We wrote 18 of them ourselves: native C, C++ and GGML engines with no Python at inference.
+LocalAI adds [paged serving, disk prompt caching and expert streaming](docs/content/models/engines/llama-cpp-patches.md) to llama.cpp. These features help keep concurrent chats responsive, reuse long prompts after a model reload and run large mixture-of-experts models on supported GPUs with limited memory.
+
+Most backends wrap an upstream engine such as llama.cpp or vLLM. We wrote 19 of them ourselves: native C, C++ and GGML engines with no Python at inference.
 
 | Backend | What it does |
 |---------|-------------|
@@ -137,6 +155,7 @@ Most backends wrap an upstream engine such as llama.cpp or vLLM. We wrote 18 of 
 | [depth-anything.cpp](https://github.com/mudler/depth-anything.cpp) | Depth Anything 3 monocular metric depth + camera pose estimation |
 | [face-detect.cpp](https://github.com/mudler/face-detect.cpp) | Face detection, recognition, demographics and anti-spoofing (SCRFD/ArcFace, YuNet/SFace), replacing the Python insightface backend |
 | [timestral.cpp](https://github.com/mudler/timestral.cpp) | Mistral Timestral time-series forecasting: quantile forecasts with covariates, on the CPU |
+| [avatarforcing.cpp](https://github.com/mudler/avatarforcing.cpp) | C++/GGML port of the AvatarForcing talking-head model: a portrait and speech in, a lip-synced 512x512 video out, on CPU, CUDA, ROCm and Vulkan |
 | [trellis2.cpp](https://github.com/localai-org/trellis2cpp) | C++/GGML port of Microsoft TRELLIS.2: single-image to textured 3D mesh (GLB with PBR materials) |
 | [gem-x.cpp](https://github.com/localai-org/gem-x.cpp) | Live human motion capture with SOMA and SMPL pose streams (CPU/Vulkan) |
 | [kimodo.cpp](https://github.com/localai-org/kimodo.cpp) | C++/GGML text-to-motion on CPU and Vulkan, exported as animated skeleton GLB |

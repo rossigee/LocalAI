@@ -1,6 +1,8 @@
 package anthropic
 
 import (
+	"strings"
+
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/schema"
 	. "github.com/onsi/ginkgo/v2"
@@ -51,32 +53,55 @@ var _ = Describe("Anthropic thinking outbound (non-stream)", func() {
 	})
 })
 
-var _ = Describe("Anthropic thinking outbound (stream)", func() {
-	It("sequences a thinking block before tool_use in streaming order", func() {
-		seq := anthropicStreamSequence(streamInput{
-			reasoningDeltas: []string{"think ", "more"},
-			thinkingEnabled: true,
-			toolCalls: []schema.ToolCall{{ID: "call_1", Type: "function",
-				FunctionCall: schema.FunctionCall{Name: "f", Arguments: "{}"}}},
-		})
-		types := eventTypes(seq)
-		Expect(types).To(ContainElements(
-			"content_block_start", "thinking_delta", "signature_delta", "content_block_stop"))
-		Expect(indexOf(types, "content_block_stop")).To(BeNumerically("<", indexOf(types, "tool_use_start")))
+var _ = Describe("Anthropic stream blocks", func() {
+	var events []schema.AnthropicStreamEvent
+	var blocks *blockStream
+
+	BeforeEach(func() {
+		events = nil
+		blocks = &blockStream{send: func(e schema.AnthropicStreamEvent) { events = append(events, e) }}
 	})
 
-	It("omits the thinking sequence when thinking is not enabled", func() {
-		seq := anthropicStreamSequence(streamInput{
-			reasoningDeltas: []string{"hidden"},
-			thinkingEnabled: false,
-			toolCalls: []schema.ToolCall{{ID: "call_1", Type: "function",
-				FunctionCall: schema.FunctionCall{Name: "f", Arguments: "{}"}}},
-		})
-		types := eventTypes(seq)
-		Expect(types).NotTo(ContainElement("thinking_delta"))
-		Expect(types).NotTo(ContainElement("signature_delta"))
+	It("streams the thinking block before the text and the tool call", func() {
+		blocks.thinking("think ")
+		blocks.thinking("more")
+		blocks.text("Checking.")
+		blocks.toolUse("call_1", "f", "{}")
+		blocks.close()
+
+		Expect(eventTypes(events)).To(Equal([]string{
+			"content_block_start", "thinking_delta", "thinking_delta", "signature_delta", "content_block_stop",
+			"content_block_start", "text_delta", "content_block_stop",
+			"tool_use_start", "input_json_delta", "content_block_stop",
+		}))
+		Expect(blockIndexes(events)).To(Equal([]int{0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2}))
+	})
+
+	It("opens another thinking block when the model reasons again after some text", func() {
+		blocks.thinking("first")
+		blocks.text("a")
+		blocks.thinking("second")
+		blocks.text("b")
+		blocks.close()
+
+		Expect(blockIndexes(events)).To(Equal([]int{0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3}))
+	})
+
+	It("starts no block for an empty delta", func() {
+		blocks.thinking("")
+		blocks.text("")
+		Expect(events).To(BeEmpty())
+		Expect(blocks.empty()).To(BeTrue())
 	})
 })
+
+func blockIndexes(events []schema.AnthropicStreamEvent) []int {
+	out := make([]int, 0, len(events))
+	for _, e := range events {
+		out = append(out, *e.Index)
+	}
+	return out
+}
 
 // eventTypes maps each streaming event to a stable logical label so ordering
 // assertions read naturally: content_block_start of a tool_use block is
@@ -104,24 +129,156 @@ func eventTypes(events []schema.AnthropicStreamEvent) []string {
 	return out
 }
 
-func indexOf(items []string, target string) int {
-	for i, s := range items {
-		if s == target {
-			return i
-		}
-	}
-	return -1
-}
-
 var _ = Describe("Typed inbound conversion", func() {
 	It("preserves ordered typed text images and tool errors without mutation", func() {
 		yes := true
 		blocks := []schema.AnthropicContentBlock{{Type: "text", Text: "first"}, {Type: "image", Source: &schema.AnthropicImageSource{Type: "base64", MediaType: "image/png", Data: "AA=="}}, {Type: "text", Text: "second"}, {Type: "image", Source: &schema.AnthropicImageSource{Type: "base64", MediaType: "image/jpeg", Data: "AQ=="}}, {Type: "tool_result", ToolUseID: "id", Content: "failed", IsError: &yes}}
 		req := &schema.AnthropicRequest{Messages: []schema.AnthropicMessage{{Role: "user", Content: blocks}}}
 		msgs := convertAnthropicToOpenAIMessages(req)
-		Expect(msgs[0].StringContent).To(Equal("firstsecond\n[Tool Result for id]: Error: failed"))
-		Expect(msgs[0].StringImages).To(Equal([]string{"data:image/png;base64,AA==", "data:image/jpeg;base64,AQ=="}))
+		Expect(msgs).To(HaveLen(2))
+		Expect(msgs[0].Role).To(Equal("tool"))
+		Expect(msgs[0].ToolCallID).To(Equal("id"))
+		Expect(msgs[0].StringContent).To(Equal("Error: failed"))
+		Expect(msgs[1].Role).To(Equal("user"))
+		Expect(msgs[1].StringContent).To(Equal("firstsecond"))
+		Expect(msgs[1].StringImages).To(Equal([]string{"AA==", "AQ=="}))
 		Expect(req.Messages[0].Content).To(Equal(blocks))
+	})
+})
+
+var _ = Describe("Anthropic tool results inbound", func() {
+	toolUse := func(id, name string) map[string]any {
+		return map[string]any{"type": "tool_use", "id": id, "name": name, "input": map[string]any{}}
+	}
+	toolResult := func(id string, content any) map[string]any {
+		return map[string]any{"type": "tool_result", "tool_use_id": id, "content": content}
+	}
+	convert := func(userBlocks ...any) []schema.Message {
+		return convertAnthropicToOpenAIMessages(&schema.AnthropicRequest{Messages: []schema.AnthropicMessage{
+			{Role: "user", Content: "Read both files."},
+			{Role: "assistant", Content: []any{toolUse("toolu_1", "read"), toolUse("toolu_2", "list")}},
+			{Role: "user", Content: userBlocks},
+		}})
+	}
+
+	It("keeps the images in their result, in the order of the calls, for a backend that places them", func() {
+		image := func(data string) map[string]any {
+			return map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": data}}
+		}
+		msgs := convertAnthropicMessages(&schema.AnthropicRequest{Messages: []schema.AnthropicMessage{
+			{Role: "user", Content: "Read both files."},
+			{Role: "assistant", Content: []any{toolUse("toolu_1", "read"), toolUse("toolu_2", "list")}},
+			{Role: "user", Content: []any{
+				toolResult("toolu_2", []any{image("BB==")}),
+				toolResult("toolu_1", []any{image("AA=="), map[string]any{"type": "text", "text": "one"}}),
+				map[string]any{"type": "text", "text": "Compare them."}, image("CC=="),
+			}},
+		}}, true)
+		Expect(msgs).To(HaveLen(5))
+		Expect(msgs[2].ToolCallID).To(Equal("toolu_1"))
+		Expect(msgs[2].StringContent).To(Equal("one"))
+		Expect(msgs[2].StringImages).To(Equal([]string{"AA=="}))
+		Expect(msgs[3].StringImages).To(Equal([]string{"BB=="}))
+		Expect(msgs[4].StringContent).To(Equal("Compare them."))
+		Expect(msgs[4].StringImages).To(Equal([]string{"CC=="}))
+	})
+
+	It("sends each result as a tool message linked to its call", func() {
+		msgs := convert(toolResult("toolu_1", "one"), toolResult("toolu_2", "two"))
+		Expect(msgs).To(HaveLen(4))
+		Expect(msgs[2]).To(Equal(schema.Message{Role: "tool", Name: "read", ToolCallID: "toolu_1", Content: "one", StringContent: "one"}))
+		Expect(msgs[3]).To(Equal(schema.Message{Role: "tool", Name: "list", ToolCallID: "toolu_2", Content: "two", StringContent: "two"}))
+	})
+
+	It("keeps the user's text out of the tool result", func() {
+		msgs := convert(toolResult("toolu_1", "one"), toolResult("toolu_2", "two"),
+			map[string]any{"type": "text", "text": "Summarize the conversation."})
+		Expect(msgs).To(HaveLen(5))
+		Expect(msgs[3].StringContent).To(Equal("two"))
+		Expect(msgs[4].Role).To(Equal("user"))
+		Expect(msgs[4].StringContent).To(Equal("Summarize the conversation."))
+	})
+
+	It("keeps a result without text, so that every call has an answer", func() {
+		msgs := convert(toolResult("toolu_1", []any{map[string]any{"type": "text", "text": "one"}}), toolResult("toolu_2", nil))
+		Expect(msgs).To(HaveLen(4))
+		Expect(msgs[2].StringContent).To(Equal("one"))
+		Expect(msgs[3].ToolCallID).To(Equal("toolu_2"))
+		Expect(msgs[3].StringContent).To(BeEmpty())
+	})
+
+	It("keeps an image sent next to a result in the user message", func() {
+		msgs := convert(toolResult("toolu_1", "one"),
+			map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": "AA=="}})
+		Expect(msgs).To(HaveLen(4))
+		Expect(msgs[3].Role).To(Equal("user"))
+		Expect(msgs[3].StringImages).To(Equal([]string{"AA=="}))
+	})
+
+	It("drops image data that is not base64", func() {
+		msgs := convert(toolResult("toolu_1", "one"),
+			map[string]any{"type": "text", "text": "Describe it."},
+			map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": "/etc/passwd"}})
+		Expect(msgs).To(HaveLen(4))
+		Expect(msgs[3].StringContent).To(Equal("Describe it."))
+		Expect(msgs[3].StringImages).To(BeEmpty())
+	})
+
+	image := func(data string) map[string]any {
+		return map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": data}}
+	}
+
+	It("sends the images of the results in a user message and names them in the results", func() {
+		msgs := convert(toolResult("toolu_1", []any{image("AA==")}),
+			toolResult("toolu_2", []any{map[string]any{"type": "text", "text": "two"}, image("AQ==")}))
+		Expect(msgs).To(HaveLen(5))
+		Expect(msgs[2].StringContent).To(Equal("[Image 1 of the conversation, attached to a user message below]"))
+		Expect(msgs[2].StringImages).To(BeEmpty())
+		Expect(msgs[3].StringContent).To(Equal("two\n[Image 2 of the conversation, attached to a user message below]"))
+		Expect(msgs[4].Role).To(Equal("user"))
+		Expect(msgs[4].StringContent).To(Equal("[Images returned by the tools]\n[Images of the conversation, in order:\nImage 1: read {}\nImage 2: list {}]"))
+		Expect(msgs[4].Content).To(Equal(msgs[4].StringContent))
+		Expect(msgs[4].StringImages).To(Equal([]string{"AA==", "AQ=="}))
+	})
+
+	It("adds the images of a result to the user's own message when there is one", func() {
+		msgs := convert(toolResult("toolu_1", []any{image("AA==")}), toolResult("toolu_2", "two"),
+			map[string]any{"type": "text", "text": "Compare them."}, image("AQ=="))
+		Expect(msgs).To(HaveLen(5))
+		Expect(msgs[4].StringContent).To(Equal("Compare them.\n[Images of the conversation, in order:\nImage 1: read {}\nImage 2: sent by the user]"))
+		Expect(msgs[4].StringImages).To(Equal([]string{"AA==", "AQ=="}))
+	})
+
+	It("numbers the images across the whole conversation", func() {
+		msgs := convertAnthropicToOpenAIMessages(&schema.AnthropicRequest{Messages: []schema.AnthropicMessage{
+			{Role: "user", Content: []any{image("AA=="), map[string]any{"type": "text", "text": "Compare it with the file."}}},
+			{Role: "assistant", Content: []any{toolUse("toolu_1", "read")}},
+			{Role: "user", Content: []any{toolResult("toolu_1", []any{image("AQ==")})}},
+		}})
+		Expect(msgs).To(HaveLen(4))
+		Expect(msgs[2].StringContent).To(Equal("[Image 2 of the conversation, attached to a user message below]"))
+	})
+
+	It("lists the images only in the last user message, whatever it carries", func() {
+		path := strings.Repeat("é", 300)
+		msgs := convertAnthropicToOpenAIMessages(&schema.AnthropicRequest{Messages: []schema.AnthropicMessage{
+			{Role: "user", Content: "Look at the file."},
+			{Role: "assistant", Content: []any{map[string]any{"type": "tool_use", "id": "toolu_1", "name": "read", "input": map[string]any{"path": path}}}},
+			{Role: "user", Content: []any{toolResult("toolu_1", []any{image("AQ==")})}},
+			{Role: "assistant", Content: "Seen."},
+			{Role: "user", Content: "What was in it?"},
+		}})
+		Expect(msgs).To(HaveLen(6))
+		Expect(msgs[0].StringContent).To(Equal("Look at the file."))
+		Expect(msgs[3].StringContent).To(Equal("[Images returned by the tools]"))
+		Expect(msgs[5].StringContent).To(HavePrefix("What was in it?\n[Images of the conversation, in order:\nImage 1: read {\"path\":\"é"))
+		Expect(msgs[5].StringContent).To(HaveSuffix("é…]"))
+	})
+
+	It("adds nothing when no tool returned an image", func() {
+		msgs := convert(toolResult("toolu_1", "one"), toolResult("toolu_2", "two"),
+			map[string]any{"type": "text", "text": "And this?"}, image("AA=="))
+		Expect(msgs[4].StringContent).To(Equal("And this?"))
 	})
 })
 

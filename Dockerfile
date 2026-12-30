@@ -15,13 +15,15 @@ ENV DEBIAN_FRONTEND=noninteractive
 # hwdata ships /usr/share/hwdata/pci.ids. Without it, the ghw library we use
 # for hardware detection cannot resolve PCI vendor IDs and fails to enumerate
 # GPUs at all, so the image reports "No GPU detected" (see issue #10941).
+# git is run by the plugin fetcher (core/services/plugins/fetch) for git
+# marketplaces and plugin sources, the curated marketplace's included.
 RUN --mount=type=bind,source=.docker/apt-mirror.sh,target=/usr/local/sbin/apt-mirror \
     APT_MIRROR="${APT_MIRROR}" APT_PORTS_MIRROR="${APT_PORTS_MIRROR}" sh /usr/local/sbin/apt-mirror && \
     sh /usr/local/sbin/apt-mirror apt-get update && \
     sh /usr/local/sbin/apt-mirror apt-get install -y --no-install-recommends \
         ca-certificates curl wget espeak-ng libgomp1 \
         ffmpeg libopenblas0 libopenblas-dev libopus0 sox \
-        hwdata e2fsprogs && \
+        hwdata e2fsprogs git && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
@@ -244,8 +246,11 @@ EOT
 RUN curl -L -s https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz | tar -C /usr/local -xz
 ENV PATH=$PATH:/root/go/bin:/usr/local/go/bin
 
-# Install grpc compilers
-RUN go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.34.2 && \
+# Keep the Go binaries in the layer. Only downloads and compiler output
+# belong in the builder-local caches shared with make build.
+RUN --mount=type=cache,id=localai-go-mod,target=/root/go/pkg/mod \
+    --mount=type=cache,id=localai-go-build-${TARGETARCH}-${BUILD_TYPE},target=/root/.cache/go-build \
+    go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.34.2 && \
     go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@1958fcbe2ca8bd93af633f11e97d44e567e945af
 
 COPY --chmod=644 custom-ca-certs/* /usr/local/share/ca-certificates/
@@ -340,49 +345,27 @@ EOT
 FROM node:26-slim AS react-ui-builder
 WORKDIR /app
 COPY core/http/react-ui/package*.json ./
-RUN npm install
+RUN --mount=type=cache,id=localai-npm,target=/root/.npm npm install --prefer-offline
 COPY core/http/react-ui/ ./
 RUN npm run build
 
 ###################################
 ###################################
 
-# Compile backends first in a separate stage
+# Fetch the Makefile-pinned ./protoc before copying the changing source tree.
+# LD_FLAGS would expand Git metadata before .git is available. make build
+# generates both protobuf packages once the source and metadata are present.
 FROM builder-base AS builder-backends
-ARG TARGETARCH
-ARG TARGETVARIANT
+COPY Makefile .
+RUN env -u LD_FLAGS make protoc
 
-WORKDIR /build
-
-COPY ./Makefile .
-COPY ./backend ./backend
-COPY ./go.mod .
-COPY ./go.sum .
-COPY ./.git ./.git
-
-# Some of the Go backends use libs from the main src, we could further optimize the caching by building the CPP backends before here
-COPY ./pkg/grpc ./pkg/grpc
-COPY ./pkg/motion ./pkg/motion
-COPY ./pkg/utils ./pkg/utils
-
-RUN ls -l ./
-RUN make protogen-go
-
-# The builder target compiles LocalAI. This target is not the target that will be uploaded to the registry.
-# Adjustments to the build process should likely be made here.
 FROM builder-backends AS builder
-
-WORKDIR /build
-
 COPY . .
-
-# Copy pre-built React UI
 COPY --from=react-ui-builder /app/dist ./core/http/react-ui/dist
 
-## Build the binary
-## If we're on arm64 AND using cublas/hipblas, skip some of the llama-compat backends to save space
-## Otherwise just run the normal build
-RUN make build
+RUN --mount=type=cache,id=localai-go-mod,target=/root/go/pkg/mod \
+    --mount=type=cache,id=localai-go-build-${TARGETARCH}-${BUILD_TYPE},target=/root/.cache/go-build \
+    make build
 
 ###################################
 ###################################
@@ -399,9 +382,10 @@ RUN apt-get update && \
         ssh less
 # For the devcontainer, leave apt functional in case additional devtools are needed at runtime.
 
-RUN go install github.com/go-delve/delve/cmd/dlv@latest
-
-RUN go install github.com/mikefarah/yq/v4@latest
+RUN --mount=type=cache,id=localai-go-mod,target=/root/go/pkg/mod \
+    --mount=type=cache,id=localai-go-build-${TARGETARCH}-${BUILD_TYPE},target=/root/.cache/go-build \
+    go install github.com/go-delve/delve/cmd/dlv@latest && \
+    go install github.com/mikefarah/yq/v4@latest
 
 ###################################
 ###################################
@@ -442,14 +426,26 @@ RUN mkdir -p /models /backends /data
 # The unprivileged user that entrypoint.sh drops to. The image still starts as
 # root so that the entrypoint can hand a volume created by an older image over
 # to this user; the Sandbox add-on refuses to run as root.
+# Its home is in the data volume: LocalAI, Python and the backends keep caches
+# there, and a recreated container keeps them. A container started with
+# --user gets the same HOME, and entrypoint.sh moves it when it is not
+# writable.
 RUN groupadd --gid 10001 localai && \
-    useradd --uid 10001 --gid 10001 --home-dir /home/localai --create-home --shell /usr/sbin/nologin localai && \
-    chown localai:localai /models /backends /data
+    useradd --uid 10001 --gid 10001 --home-dir /data/home --no-create-home --shell /usr/sbin/nologin localai && \
+    mkdir -p /data/home && \
+    chown localai:localai /models /backends /data /data/home
+ENV HOME=/data/home
 
 # The default staging directory sits next to the binary, which is the root
 # directory here, and the unprivileged user cannot write there. Stage the
 # in-flight downloads in the data volume instead of the RAM-backed /tmp.
 ENV LOCALAI_DOWNLOAD_STAGING_PATH=/data/downloading
+
+# Generated images, audio and video, and the files of the files API, default
+# to the temp folder, which a container loses on restart and which is not
+# writable with a read-only root. Keep them in the data volume.
+ENV LOCALAI_GENERATED_CONTENT_PATH=/data/generated
+ENV LOCALAI_UPLOAD_PATH=/data/upload
 
 # Define the health check command.
 #

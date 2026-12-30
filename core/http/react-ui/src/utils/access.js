@@ -70,7 +70,9 @@ export function filterCounts(users, now = Date.now()) {
 // `default`. The words are the caller's, so a page can translate them.
 export function accessInfo(user, featureMeta) {
   if (user.role === 'admin') return { all: true, models: null, more: 0, fewer: 0, limits: 0, isDefault: false }
-  const perms = user.permissions || {}
+  // The stored keys, read against the defaults in force, so the summary
+  // follows a default changed after the list was loaded.
+  const perms = user.explicit_permissions || user.permissions || {}
   const features = [
     ...(featureMeta?.api_features || []),
     ...(featureMeta?.agent_features || []),
@@ -86,6 +88,61 @@ export function accessInfo(user, featureMeta) {
   const models = user.allowed_models?.enabled ? (user.allowed_models.models || []).length : null
   const limits = (user.quotas || []).length
   return { all: false, models, more, fewer, limits, isDefault: models === null && !more && !fewer && !limits }
+}
+
+// A user's permission map, as stored: only the features set to an explicit
+// value. A feature it does not name follows its default. The PUT of the access
+// sheet replaces this map, so the sheet must start from it and never from the
+// effective map, or every feature would become explicit. A server older than
+// explicit_permissions sends only the effective map, which then counts as
+// stored (what the sheet did before).
+export function storedPermissions(user) {
+  return { ...(user?.explicit_permissions || user?.permissions || {}) }
+}
+
+// The sheet keeps the administrator's changes apart from the stored map:
+// `edits` maps a feature to true or false (an explicit value) or to null (back
+// to the default). An edit that ends where the stored map already was is
+// dropped, so the save sends only real changes.
+const has = (map, key) => Object.prototype.hasOwnProperty.call(map, key)
+
+// What the switch of a feature shows, and whether the user has an explicit
+// value for it. `def` is the default in force, so a following feature moves
+// when the default changes.
+export function featureState(stored, edits, key, def) {
+  if (has(edits, key)) {
+    return edits[key] === null ? { on: !!def, explicit: false } : { on: !!edits[key], explicit: true }
+  }
+  if (has(stored, key)) return { on: !!stored[key], explicit: true }
+  return { on: !!def, explicit: false }
+}
+
+// The edits after the administrator sets a feature to value.
+export function setFeature(stored, edits, key, value, def) {
+  const next = { ...edits }
+  const unchanged = has(stored, key) ? stored[key] === value : value === !!def
+  if (unchanged) delete next[key]
+  else next[key] = value
+  return next
+}
+
+// The edits after "Use default": the feature follows its default again.
+export function followDefault(stored, edits, key) {
+  const next = { ...edits }
+  if (has(stored, key)) next[key] = null
+  else delete next[key]
+  return next
+}
+
+// The body of PUT /api/auth/admin/users/{id}/permissions: the stored keys with
+// the edits applied.
+export function permissionPayload(stored, edits) {
+  const out = { ...stored }
+  for (const [key, value] of Object.entries(edits)) {
+    if (value === null) delete out[key]
+    else out[key] = value
+  }
+  return out
 }
 
 // One line on what a person can use, in English: "2 models only · 1 limit".
@@ -155,3 +212,47 @@ export const KEY_EXPIRIES = [
   { value: '90d', label: '90 days' },
   { value: '1y', label: '1 year' },
 ]
+
+// movedQuotaIds are the saved rules whose row now names another model and whose
+// own model no row names. The server keys a rule by its model, so saving such a
+// row adds a rule and the old one has to be deleted. A model that another row
+// still names keeps its rule: saving that row writes it.
+export function movedQuotaIds(quotas, saved) {
+  return saved
+    .filter(rule => quotas.some(q => q.id === rule.id && q.model !== rule.model)
+      && !quotas.some(q => q.model === rule.model))
+    .map(rule => rule.id)
+}
+
+// settledQuotas are the limits rows after a save that stopped part way: what
+// the server holds (fresh), less the rules still waiting to be deleted
+// (pending), with the rows of quotas that were changed and not written. The
+// server keeps one rule per model, so a change takes the place and the id of
+// the rule of its model; when two unsaved rows name one model, only the first
+// takes it, so no two rows share an id (and a React key).
+export function settledQuotas(quotas, written, fresh, pending) {
+  const kept = fresh.filter(f => !pending.includes(f.id))
+  const taken = new Set()
+  const unsaved = quotas.filter(q => (q._dirty || q._new) && !written.includes(q)).map((q) => {
+    const match = kept.find(f => f.model === q.model)
+    if (match && !taken.has(match.id)) {
+      taken.add(match.id)
+      return { ...match, ...q, id: match.id, _new: false }
+    }
+    return { ...q, id: null, _new: true }
+  })
+  return [
+    ...kept.filter(f => !unsaved.some(q => q.model === f.model)).map(f => ({ ...f, _dirty: false })),
+    ...unsaved,
+  ]
+}
+
+// What the Users header shows about the account limit: nothing without a
+// limit, otherwise the places used of the places allowed. `full` is true when
+// no place is free.
+export function userLimitView(limit) {
+  const max = Number(limit?.max)
+  if (!Number.isFinite(max) || max <= 0) return null
+  const used = Math.max(0, Number(limit?.used) || 0)
+  return { used, max, full: used >= max }
+}

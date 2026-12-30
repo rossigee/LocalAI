@@ -75,6 +75,9 @@ type Source struct {
 // auto_upgrade_backends; it covers gallery and library backends alike.
 type AutoUpdate struct {
 	Backends bool `json:"backends"`
+	// Locked is true when the deployment decides the switch, so a change of
+	// the settings would not hold: a page shows the value and no control.
+	Locked bool `json:"locked,omitempty"`
 }
 
 // Item is one backend that has an update.
@@ -97,6 +100,15 @@ type Item struct {
 	// DriftNodes is the subset that differs from the majority.
 	Nodes      []Node `json:"nodes,omitempty"`
 	DriftNodes int    `json:"driftNodes,omitempty"`
+	// HeldBack is true when the automatic update does not take this
+	// release: the same release already rolled back, or failed because it
+	// does not work here, in a recent upgrade run. A manual update still
+	// can. It goes away when the gallery lists another release.
+	HeldBack bool `json:"heldBack,omitempty"`
+	// Held is true when a roll back holds the backend at its version: the
+	// automatic update leaves it alone until a person updates it or releases
+	// the hold.
+	Held bool `json:"held,omitempty"`
 }
 
 // Node is one node that has the backend.
@@ -141,6 +153,8 @@ type Input struct {
 	Library       []backendlib.Update
 	LibraryStatus SourceStatus
 	AutoBackends  bool
+	// AutoLocked: the deployment decides the switch.
+	AutoLocked bool
 	// InstallsDisabled mirrors the server setting.
 	InstallsDisabled bool
 	Loaded           []LoadedModel
@@ -172,7 +186,7 @@ func Build(in Input) Snapshot {
 			KindGallery: in.GalleryStatus.source(),
 			KindLibrary: in.LibraryStatus.source(),
 		},
-		AutoUpdate:       AutoUpdate{Backends: in.AutoBackends},
+		AutoUpdate:       AutoUpdate{Backends: in.AutoBackends, Locked: in.AutoLocked},
 		InstallsDisabled: in.InstallsDisabled,
 		Throttled:        in.Throttled,
 		Items:            []Item{},
@@ -199,7 +213,7 @@ func Build(in Input) Snapshot {
 				ID: KindLibrary + ":" + u.SourceID + "/" + u.Name, Kind: KindLibrary, Name: u.Name, State: ItemUpdate,
 				SourceID: u.SourceID, Signed: u.Signed,
 				InstalledVersion: u.InstalledVersion, InstalledDigest: u.InstalledDigest,
-				AvailableVersion: u.Version, AvailableDigest: u.Digest,
+				AvailableVersion: u.Version, AvailableDigest: u.Digest, Held: u.Held,
 			})
 		}
 	}
@@ -225,7 +239,7 @@ func galleryItem(key string, u gallery.UpgradeInfo, byNode map[string][]LoadedMo
 		ID: KindGallery + ":" + name, Kind: KindGallery, Name: name, State: ItemUpdate,
 		InstalledVersion: u.InstalledVersion, AvailableVersion: u.AvailableVersion,
 		InstalledDigest: u.InstalledDigest, AvailableDigest: u.AvailableDigest,
-		Reason: u.Reason,
+		Reason: u.Reason, Held: u.Held,
 	}
 	drift := map[string]bool{}
 	for _, d := range u.NodeDrift {
@@ -258,7 +272,7 @@ func uniqueSorted(in []string) []string {
 }
 
 // PendingUpdates is the list of updates that need a person, with the same rule as the
-// badge of the Updates page (badgeOf in utils/updates.js): every listed item
+// badge of the Changes page (badgeOf in utils/updates.js): every listed item
 // counts, unless the automatic update will apply it, or this server refuses
 // installs so nobody can act on it. The ids name an item and the version or
 // digest it would move to, so a newer release of the same backend is a new id.

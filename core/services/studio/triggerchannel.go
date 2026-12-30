@@ -3,7 +3,7 @@ package studio
 import (
 	"context"
 	"errors"
-	"slices"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -21,13 +21,48 @@ import (
 // delivery time, so a channel that waits for a paired sender is not a target
 // for reports.
 func (h *Triggers) checkChannelTarget(ctx context.Context, c builtins.Chat, channel string) (string, error) {
-	return h.checkChannelTargetOf(ctx, c, c.OriginID, channel)
+	return h.checkChannelTargetOf(ctx, chatAsker(c), c.OriginID, channel)
+}
+
+// deliveryAsker is who asks for a delivery: a chat, through its model, or the
+// owner in person on the trigger form. The checks of a destination read only
+// this, so both use the same rules.
+type deliveryAsker struct {
+	// Owner is the principal whose connections are the only ones allowed.
+	Owner string
+	// Agent is the agent that the capability check of a connection names.
+	Agent string
+	// Connector says that the ask comes from a chat in a messaging app.
+	Connector bool
+	// require checks a capability of the sender of the turn; nil holds all,
+	// as the owner on the form does.
+	require func(capability string) error
+}
+
+// Require checks a capability of the sender.
+func (a deliveryAsker) Require(capability string) error {
+	if a.require == nil {
+		return nil
+	}
+	return a.require(capability)
+}
+
+// chatAsker is the asker of a tool call in the chat c.
+func chatAsker(c builtins.Chat) deliveryAsker {
+	return deliveryAsker{Owner: c.Actor.Principal, Agent: c.AgentID, Connector: c.Origin == session.OriginConnector, require: c.Require}
+}
+
+// ownerAsker is the owner who sets the delivery of a trigger of the agent
+// agentID on the trigger form. The owner sees the change before saving it, so
+// no card asks again.
+func ownerAsker(owner, agentID string) deliveryAsker {
+	return deliveryAsker{Owner: owner, Agent: agentID}
 }
 
 // checkChannelTargetOf is checkChannelTarget for the binding bindingID, which
 // is the binding of the chat in a messaging app, or the binding that proposed
-// the trigger when a chat in Studio changes it.
-func (h *Triggers) checkChannelTargetOf(ctx context.Context, c builtins.Chat, bindingID, channel string) (string, error) {
+// the trigger when a chat in Studio or the owner changes it.
+func (h *Triggers) checkChannelTargetOf(ctx context.Context, a deliveryAsker, bindingID, channel string) (string, error) {
 	conns := h.svc.connectors
 	if conns == nil {
 		return "", errors.New("connections to messaging apps are off on this server")
@@ -40,7 +75,7 @@ func (h *Triggers) checkChannelTargetOf(ctx context.Context, c builtins.Chat, bi
 	if err != nil {
 		return "", err
 	}
-	return ch.ID, c.Require(contract.CapTalkbackChannels)
+	return ch.ID, a.Require(contract.CapTalkbackChannels)
 }
 
 // channelLabel is the name the owner gave the channel of a trigger, for the
@@ -142,8 +177,9 @@ func (h *Triggers) DeliveryOf(ctx context.Context, t triggers.Trigger) DeliveryV
 		return d
 	}
 	d.ConnectionName, d.ConnectionKind, d.ConnectionAddon = b.Name, b.Kind, b.AddonID
+	// The kind of an add-on the owner may not use is not named.
 	k := c.kindOf(ctx, b)
-	if k != nil {
+	if k != nil && c.addonAllowed(ctx, b.Owner, b.AddonID) == nil {
 		d.ConnectionKindTitle = k.Title
 	}
 	switch {
@@ -173,6 +209,12 @@ func (h *Triggers) DeliveryOf(ctx context.Context, t triggers.Trigger) DeliveryV
 // returns false so that the Inbox gets the notice. fallback runs when a queued
 // message cannot be sent later.
 func (h *Triggers) deliverChannel(ctx context.Context, t triggers.Trigger, body string, fallback func()) bool {
+	return h.deliverChannelWith(ctx, t, body, nil, "", fallback)
+}
+
+// deliverChannelWith is deliverChannel with the buttons of the message, and
+// the hint that replaces them on a connection that shows none.
+func (h *Triggers) deliverChannelWith(ctx context.Context, t triggers.Trigger, body string, actions []contract.MessageAction, hint string, fallback func()) bool {
 	c := h.svc.connectors
 	refuse := func(why string) bool {
 		h.audit(ctx, proposals.ActionDeliver, t, "refused: "+why)
@@ -202,7 +244,7 @@ func (h *Triggers) deliverChannel(ctx context.Context, t triggers.Trigger, body 
 	case !h.svc.allowCap(ctx, CapabilityRequest{Capability: contract.CapTalkbackChannels, Binding: b.ID, Owner: t.Owner, Agent: t.AgentID}):
 		return refuse("capability off")
 	}
-	queued, err := c.Send(ctx, Outgoing{Binding: b.ID, Chat: t.Route.Channel, Text: body, Kind: SendDelivery, Capability: contract.CapTalkbackChannels,
+	queued, err := c.Send(ctx, Outgoing{Binding: b.ID, Chat: t.Route.Channel, Text: body, Actions: actions, Hint: hint, Kind: SendDelivery, Capability: contract.CapTalkbackChannels,
 		OnFail: func(error) {
 			h.audit(context.Background(), proposals.ActionDeliver, t, "failed; sent to the Inbox")
 			fallback()
@@ -257,11 +299,17 @@ func (h *Triggers) updateChannelsNote(ctx context.Context, c builtins.Chat) stri
 // Studio asks: a chat of a messaging app never changes where a Studio trigger
 // reports.
 func (h *Triggers) checkChangedDelivery(ctx context.Context, c builtins.Chat, target triggers.Trigger, kind, mode, channel, connection string) (*DeliveryPatch, error) {
+	return h.checkDeliveryChange(ctx, chatAsker(c), target, kind, mode, channel, connection)
+}
+
+// checkDeliveryChange is checkChangedDelivery for any asker: a chat, or the
+// owner on the trigger form.
+func (h *Triggers) checkDeliveryChange(ctx context.Context, a deliveryAsker, target triggers.Trigger, kind, mode, channel, connection string) (*DeliveryPatch, error) {
 	if !target.Route.FromConnector() {
-		if c.Origin == session.OriginConnector {
+		if a.Connector {
 			return nil, errors.New("delivery is for a trigger that was proposed in a messaging app; the answer of this trigger goes to the Inbox")
 		}
-		return h.checkStudioPatch(ctx, c, target, kind, mode, channel, connection)
+		return h.checkStudioPatch(ctx, a, target, kind, mode, channel, connection)
 	}
 	if connection != "" {
 		return nil, errors.New("delivery.connection is for a trigger that was proposed in Studio; this one reports through the connection that proposed it")
@@ -278,7 +326,7 @@ func (h *Triggers) checkChangedDelivery(ctx context.Context, c builtins.Chat, ta
 		return nil, errors.New("delivery.channel goes with the target channel")
 	}
 	if eff == triggers.TargetChannel && (kind == triggers.TargetChannel || channel != "") {
-		id, err := h.checkChannelTargetOf(ctx, c, target.Route.Binding, channel)
+		id, err := h.checkChannelTargetOf(ctx, a, target.Route.Binding, channel)
 		if err != nil {
 			return nil, err
 		}
@@ -291,39 +339,69 @@ func (h *Triggers) checkChangedDelivery(ctx context.Context, c builtins.Chat, ta
 }
 
 // checkChangedActs checks, as a proposal's acts are checked, the acts that a
-// change asks for: names that exist, a trigger that is not read only, nothing
-// the agent of the trigger does not hold and, for a trigger that a messaging
-// app proposed, nothing the owner does not allow for that connection. The
-// change still waits for the person on its card.
+// change asks for: names that exist and, for the acts it adds, a trigger that
+// is not read only, nothing the agent of the trigger does not hold and, for a
+// trigger that a messaging app proposed, nothing the owner does not allow for
+// that connection. An act the trigger already lists is not checked again, so
+// that it does not block an unrelated or narrowing change; a run still drops
+// what the agent lacks (triggerPolicy). The change still waits for the person
+// on its card.
 func (h *Triggers) checkChangedActs(ctx context.Context, target triggers.Trigger, names []string) ([]string, error) {
-	grants := h.svc.AgentGrants(ctx, target.Owner, target.AgentID)
-	if !target.Route.FromConnector() {
-		acts, err := checkProposedActs(names, target.AgentID, grants, false)
-		if acts == nil {
-			acts = []string{}
-		}
-		return acts, err
-	}
-	asked, err := checkProposedActs(names, "", nil, target.Route.ReadOnly)
+	connector := target.Route.FromConnector()
+	acts, err := cleanActs(names)
 	if err != nil {
+		return nil, err
+	}
+	if acts == nil {
+		acts = []string{}
+	}
+	var added []string
+	for _, n := range acts {
+		if !withinCeiling(n, target.Acts) {
+			added = append(added, n)
+		}
+	}
+	if len(added) == 0 {
+		return acts, nil
+	}
+	grants := h.svc.AgentGrants(ctx, target.Owner, target.AgentID)
+	if !connector {
+		if target.AgentID != "" {
+			if lacked := lackedActs(added, grants); len(lacked) > 0 {
+				return nil, h.agentLacksError(ctx, target.Owner, target.AgentID, lacked)
+			}
+		}
+		return acts, nil
+	}
+	if _, err := checkProposedActs(added, target.Route.ReadOnly); err != nil {
 		return nil, err
 	}
 	if h.svc.connectors == nil {
 		return nil, errors.New("connections to messaging apps are off on this server")
 	}
 	ap := h.svc.connectors.ApprovalOf(ctx, target.Route.Binding)
-	kept, dropped := limitConnectorActs(asked, ap, grants)
-	if !dropped.Empty() {
-		may := requestableActs(ap, grants)
-		list := "none"
-		if len(may) > 0 {
-			list = strings.Join(may, ", ")
+	var refused []string
+	if lacked := lackedActs(added, grants); len(lacked) > 0 {
+		refused = append(refused, h.agentLacksError(ctx, target.Owner, target.AgentID, lacked).Error())
+	}
+	var unallowed []string
+	for _, n := range added {
+		if !ap.AllowsAct(n) {
+			unallowed = append(unallowed, n)
 		}
-		return nil, bad("the acts %s are not available to this trigger (the owner does not allow them for its connection, or its agent does not hold them). Acts you may ask for: %s",
-			strings.Join(append(slices.Clone(dropped.Binding), dropped.Agent...), ", "), list)
 	}
-	if kept == nil {
-		kept = []string{}
+	if len(unallowed) > 0 {
+		refused = append(refused, fmt.Sprintf("the owner does not allow %s for the connection of this trigger. Leave that out", strings.Join(unallowed, ", ")))
 	}
-	return kept, nil
+	if len(refused) == 0 {
+		return acts, nil
+	}
+	list := "none"
+	if may := requestableActs(ap, grants); len(may) > 0 {
+		list = strings.Join(may, ", ")
+	}
+	for i := range refused {
+		refused[i] = strings.TrimPrefix(refused[i], ErrBadTrigger.Error()+": ")
+	}
+	return nil, bad("%s. Acts you may ask for: %s", strings.Join(refused, ". Also, "), list)
 }

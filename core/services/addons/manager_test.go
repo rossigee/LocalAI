@@ -251,6 +251,29 @@ var _ = Describe("designated owner lifecycle", func() {
 		Expect(abandoned).NotTo(BeADirectory())
 		Expect(s.Generations[0].Receipt.Directory).To(BeADirectory())
 	})
+	It("reports each package change once and ignores runtime actions and replay", func() {
+		cfg, c, i := fixture()
+		m := open(cfg, c, i)
+		var changes []PackageChange
+		m.SetPackageChanged(func(ch PackageChange) { changes = append(changes, ch) })
+		for n, action := range []string{"install", "disable", "upgrade", "uninstall"} {
+			cmd := command(fmt.Sprint(n), action)
+			_, err := m.Submit(ctx, actor, cmd)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = m.Submit(ctx, actor, cmd)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		status, err := m.Status(ctx, "sample")
+		Expect(err).NotTo(HaveOccurred())
+		first, second := status.Generations[0].Receipt.Manifest.Version, status.Generations[1].Receipt.Manifest.Version
+		Expect(first).NotTo(BeEmpty())
+		Expect(changes).To(Equal([]PackageChange{
+			{AddonID: "sample", Action: "install", To: first, Actor: actor},
+			{AddonID: "sample", Action: "upgrade", From: first, To: second, Actor: actor},
+			{AddonID: "sample", Action: "uninstall", From: second, Actor: actor},
+		}))
+	})
+
 	It("keeps immutable history on successful upgrade and reinstallation", func() {
 		cfg, c, i := fixture()
 		m := open(cfg, c, i)
@@ -264,6 +287,11 @@ var _ = Describe("designated owner lifecycle", func() {
 		Expect(s.Generations).To(HaveLen(3))
 		for n, g := range s.Generations {
 			Expect(g.Number).To(Equal(uint64(n + 1)))
+		}
+		// The journal keeps every generation; the disk keeps the packages
+		// of the current one and of the one before it.
+		Expect(s.Generations[0].Receipt.Directory).NotTo(BeAnExistingFile())
+		for _, g := range s.Generations[1:] {
 			Expect(filepath.Join(g.Receipt.Directory, "receipt.json")).To(BeAnExistingFile())
 		}
 	})

@@ -10,7 +10,7 @@ import { formatBytes } from '../utils/format'
 import { compactCount, durationText, filterRows, groupUsage, modelStats, sortModelRows } from '../utils/traffic'
 import WindowSwitch from '../components/traffic/WindowSwitch'
 import Icon from '../components/Icon'
-import { Button, EmptyState, LoadError, SearchField, SkeletonRows } from '../components/ui'
+import { Button, EmptyState, LoadError, SearchField, PageLoading } from '../components/ui'
 import './traffic.css'
 
 function SortHead({ col, label, sort, onSort, className }) {
@@ -67,7 +67,7 @@ export default function TrafficModels() {
   })
 
   return (
-    <div className="page page--wide tf-page" data-testid="traffic-models">
+    <div className="page tf-page" data-testid="traffic-models">
       <header className="tf-head">
         <div className="tf-head__lead">
           <h1 className="tf-title">{t('models.title')}</h1>
@@ -84,7 +84,7 @@ export default function TrafficModels() {
       )}
 
       {loading ? (
-        <SkeletonRows />
+        <PageLoading />
       ) : all.length === 0 ? (
         <EmptyState
           testId="models-empty"

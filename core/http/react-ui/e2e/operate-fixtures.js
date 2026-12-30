@@ -147,6 +147,8 @@ export async function mockReadModel(page, upgrades = {}, answer = (route, body) 
 //   nodes        the cluster API's list
 //   resources    GET /api/resources (null answers 503)
 //   loaded       GET /system loaded_models
+//   telemetry    the optional telemetry object of GET /api/resources
+//   localHistory GET /api/resources/history, the answer of the local last-hour history (404 when null)
 //   upgrades     the read model of GET /api/backends/updates, built from the map of a backend with a newer build
 //   operations   GET /api/operations
 //   history      GET /api/operations/history
@@ -154,6 +156,10 @@ export async function mockReadModel(page, upgrades = {}, answer = (route, body) 
 //   catalog      GET /api/backends
 //   installed    GET /backends
 //   models       GET /api/models/capabilities
+//   outcomes     GET /api/load-outcomes
+//   runs         GET /api/backend-runs, the processes of the backends
+//   runWorkers   the workers of that answer
+//   nodeModels   GET /api/nodes/models
 //   delayMs      holds every answer, for a loading state
 //   hold         a promise that holds every answer until it settles; a loading
 //                state tied to the test, not to the speed of the machine
@@ -162,6 +168,8 @@ export async function mockOperate(page, {
   nodes = NODES,
   resources = gpuHost(),
   loaded = LOADED,
+  telemetry = null,
+  localHistory = null,
   upgrades = {},
   operations = [],
   history = [],
@@ -169,6 +177,10 @@ export async function mockOperate(page, {
   catalog = CATALOG,
   installed = INSTALLED,
   models = MODEL_CAPS,
+  outcomes = [],
+  runs = [],
+  runWorkers = [],
+  nodeModels = [],
   delayMs = 0,
   hold = null,
 } = {}) {
@@ -179,14 +191,19 @@ export async function mockOperate(page, {
   }
   // First, so the more specific /api/backends/... routes below win over it.
   await page.route('**/api/backends?*', route => answer(route, { backends: catalog, preferDevelopmentBackends: false }))
-  await page.route('**/api/features', route => route.fulfill({ json: { distributed, agents: true, mcp: true } }))
+  await page.route('**/api/features', route => route.fulfill({ json: { distributed, worker_pool: false, agents: true, mcp: true } }))
+  // The features above leave add-ons on, and the test server has none: the
+  // read would fail, which the Overview reports. mockUpdates, called later,
+  // answers with its own records.
+  await page.route('**/api/addons/dispatch', route => answer(route, { payload: { addons: [] } }))
   await page.route('**/api/nodes', route => (distributed
     ? answer(route, nodes)
     : route.fulfill({ status: 404, json: { message: 'Not Found' } })))
   await page.route('**/api/resources', route => (resources
-    ? answer(route, resources)
+    ? answer(route, telemetry ? { ...resources, telemetry } : resources)
     : answer(route, { error: 'resource monitor disabled' }, 503)))
   await page.route('**/system', route => answer(route, { backends: [], loaded_models: loaded }))
+  await page.route('**/api/resources/history*', route => (localHistory ? answer(route, localHistory) : answer(route, { error: 'no history' }, 404)))
   // The shell's UpdatesProvider reads the read model, not the old map: build
   // it from `upgrades` so a spec keeps saying "this backend has an update".
   await mockReadModel(page, upgrades, answer)
@@ -198,5 +215,9 @@ export async function mockOperate(page, {
     return route.continue()
   })
   await page.route('**/api/models/capabilities', route => answer(route, models))
+  await page.route('**/api/load-outcomes', route => answer(route, { outcomes }))
+  await page.route('**/api/backend-runs', route => answer(route, { runs, workers: runWorkers, storage: { persisted: true, max_size_mb: 100, retention_days: 7, used_bytes: 0 } }))
+  await page.route('**/api/nodes/models', route => answer(route, nodeModels))
+  await page.route(/\/api\/nodes\/[^/]+\/backend-logs$/, route => answer(route, []))
   await page.route('**/api/backend-logs', route => answer(route, ['qwen3-8b-instruct', 'whisper-large-v3']))
 }

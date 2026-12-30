@@ -46,6 +46,9 @@ func GenerateEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, evalu
 		}
 
 		applyOllamaOptions(input.Options, cfg)
+		if err := applyOllamaFormat(input.Format, cfg); err != nil {
+			return ollamaError(c, 400, err.Error())
+		}
 
 		// Build messages from prompt
 		var messages []schema.Message
@@ -56,11 +59,11 @@ func GenerateEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, evalu
 				Content:       input.System,
 			})
 		}
-		messages = append(messages, schema.Message{
-			Role:          "user",
-			StringContent: input.Prompt,
-			Content:       input.Prompt,
-		})
+		messages = append(messages, ollamaMessagesToOpenAI([]schema.OllamaMessage{{
+			Role:    "user",
+			Content: input.Prompt,
+			Images:  input.Images,
+		}})...)
 
 		openAIReq := &schema.OpenAIRequest{
 			PredictionOptions: schema.PredictionOptions{
@@ -87,8 +90,11 @@ func GenerateEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, evalu
 
 		var predInput string
 		if input.Raw {
-			// Raw mode: skip chat template, use prompt directly
+			// Raw mode bypasses every chat template, including the backend's:
+			// with messages present, a tokenizer-template model would get an
+			// empty prompt and apply its own template to the messages.
 			predInput = input.Prompt
+			openAIReq.Messages = nil
 		} else {
 			predInput = evaluator.TemplateMessages(*openAIReq, openAIReq.Messages, cfg, nil, false)
 		}
@@ -123,7 +129,7 @@ func handleOllamaGenerateNonStream(c echo.Context, input *schema.OllamaGenerateR
 		CreatedAt:       time.Now().UTC(),
 		Response:        result,
 		Done:            true,
-		DoneReason:      "stop",
+		DoneReason:      doneReason(tokenUsage.Completion, cfg.Maxtokens),
 		TotalDuration:   totalDuration.Nanoseconds(),
 		PromptEvalCount: tokenUsage.Prompt,
 		EvalCount:       tokenUsage.Completion,
@@ -152,13 +158,9 @@ func handleOllamaGenerateStream(c echo.Context, input *schema.OllamaGenerateRequ
 	_, tokenUsage, _, err := openaiEndpoint.ComputeChoices(openAIReq, predInput, cfg, cl, appConfig, ml, func(s string, choices *[]schema.Choice) {}, tokenCallback)
 	if err != nil {
 		xlog.Error("Ollama generate stream inference failed", "error", err)
-		errChunk := schema.OllamaGenerateResponse{
-			Model:      input.Model,
-			CreatedAt:  time.Now().UTC(),
-			Done:       true,
-			DoneReason: "error",
-		}
-		writeNDJSON(c, errChunk)
+		// Ollama ends a failed stream with an {"error": ...} object, which
+		// clients raise; a bare done chunk would look like an empty reply.
+		writeNDJSON(c, map[string]string{"error": fmt.Sprintf("model inference failed: %v", err)})
 		return nil
 	}
 
@@ -168,7 +170,7 @@ func handleOllamaGenerateStream(c echo.Context, input *schema.OllamaGenerateRequ
 		CreatedAt:       time.Now().UTC(),
 		Response:        "",
 		Done:            true,
-		DoneReason:      "stop",
+		DoneReason:      doneReason(tokenUsage.Completion, cfg.Maxtokens),
 		TotalDuration:   totalDuration.Nanoseconds(),
 		PromptEvalCount: tokenUsage.Prompt,
 		EvalCount:       tokenUsage.Completion,

@@ -58,16 +58,14 @@
     "system": "시스템",
     "settings": "설정",
     "api": "API",
-    "activity": "활동",
     "overview": "개요",
     "thisMachine": "이 머신",
     "failover": "페일오버",
     "p2p": "공유",
     "addons": "애드온",
-    "voiceLibrary": "Voice Library",
+    "voiceLibrary": "음성 라이브러리",
     "logs": "Logs",
     "trafficModels": "Models",
-    "gpuHost": "GPU and host",
     "prometheus": "Prometheus",
     "chats": "채팅 세션",
     "files": "파일",
@@ -77,7 +75,8 @@
     "pages": "페이지",
     "allChats": "모든 채팅",
     "inbox": "알림",
-    "apiKeys": "API 키"
+    "apiKeys": "API 키",
+    "changes": "변경 사항"
   },
   "footer": {
     "github": "GitHub",
@@ -88,8 +87,8 @@
   "console": {
     "automation": "자동화",
     "training": "학습",
-    "expandNavigation": "Expand {{section}} navigation",
-    "collapseNavigation": "Collapse {{section}} navigation"
+    "expandNavigation": "{{section}} 탐색 확장",
+    "collapseNavigation": "{{section}} 탐색 축소"
   },
   "hub": {
     "status": "상태",
@@ -113,11 +112,12 @@
       "addons": "애드온을 설치하고 그것이 제공하는 앱을 엽니다.",
       "triggers": "일정에 따라 또는 파일이 도착하면 채팅을 자동으로 시작합니다."
     },
-    "operateSupporting": "이 서버에서 실행 중인 것, 사용 현황, 설정을 확인합니다.",
-    "updates": "업데이트"
+    "operateSupporting": "이 서버에서 실행 중인 것, 사용 현황, 설정을 확인합니다."
   },
   "pinnedPages": "고정된 페이지",
   "new": "새 기능",
+  "pinChat": "{{title}} 채팅 고정",
+  "unpinChat": "{{title}} 채팅 고정 해제",
   "recentChats": "최근 채팅",
   "newChat": "새 채팅",
   "untitledChat": "제목 없는 채팅",
@@ -126,6 +126,8 @@
   "automatedRunning": "실행 중인 자동 채팅: {{count}}",
   "inboxUnread_one": "알림, 읽지 않음 {{count}}개",
   "inboxUnread_other": "알림, 읽지 않음 {{count}}개",
+  "inboxWaiting_one": "변경 {{count}}개가 확인을 기다립니다",
+  "inboxWaiting_other": "변경 {{count}}개가 확인을 기다립니다",
   "inboxArrived": "새 알림: {{title}}",
   "inboxArrivedMany_one": "새 알림 {{count}}개",
   "inboxArrivedMany_other": "새 알림 {{count}}개",
@@ -150,10 +152,9 @@
       "crumbs": "이동 경로"
     },
     "groups": {
-      "machine": "이 컴퓨터",
       "cluster": "클러스터",
-      "runtime": "모델 및 런타임",
-      "access": "접근"
+      "access": "접근",
+      "server": "서버"
     },
     "palette": {
       "label": "관리 검색",
@@ -175,5 +176,11 @@
       "active": "{{count}}개 설정됨",
       "sort": "정렬"
     }
+  },
+  "groups": {
+    "workspace": "작업 공간",
+    "build": "만들기",
+    "pinned": "고정됨",
+    "recent": "최근"
   }
 }

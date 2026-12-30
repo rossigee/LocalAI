@@ -141,19 +141,22 @@ test.describe('Add worker: the join token and the commands', () => {
     await expect(invite.getByTestId('command-block')).toContainText('LOCALAI_JOIN="localai://pair?v=1&k=worker')
     await expect(page.getByTestId('join-token')).toHaveCount(0)
     expect(mints(log)).toEqual([])
-    expect(share.calls.find(call => call.method === 'POST').body).toEqual({ kind: 'worker' })
+    expect(share.calls.find(call => call.method === 'POST').body).toEqual({ kind: 'worker', allow_open_relay: true })
     await invite.getByRole('radio', { name: 'Command line' }).click()
     await expect(invite.getByTestId('command-block')).toContainText('--join "localai://pair?v=1&k=worker')
     await expect(page.getByTestId('add-summary')).toContainText('This worker will attach over P2P')
   })
 
   test('NATS with P2P shows both: the token commands and the invite', async ({ page }) => {
-    const { log } = await open(page)
+    const { log, share } = await open(page)
     await way(page, 'websocket').getByRole('checkbox').uncheck()
     await way(page, 'p2p').getByRole('checkbox').check()
+    await expect(page.getByRole('checkbox', { name: 'Allow open relays in this invite' })).toBeChecked()
+    await page.getByRole('checkbox', { name: 'Allow open relays in this invite' }).uncheck()
     await toStep2(page)
     await expect(page.getByTestId('command-tabs')).toBeVisible()
     await expect(page.getByTestId('invite-panel').getByTestId('worker-invite')).toBeVisible()
+    expect(share.calls.find(call => call.method === 'POST').body).toEqual({ kind: 'worker', allow_open_relay: false })
     expect(mints(log)).toEqual([{ ttl_seconds: 600, uses: 1, routes: ['nats'] }])
     await expect(page.getByTestId('add-summary')).toContainText('NATS and P2P')
   })
@@ -314,11 +317,11 @@ test.describe('Add worker: other ways in', () => {
     await expect(page.getByTestId('add-step-choose')).toBeVisible()
   })
 
-  test('a single install starts with turning distributed mode on, as text it can copy', async ({ page }) => {
+  test('a single install points to the documentation, with no command to copy', async ({ page }) => {
     await mockSwarm(page, { nodes: null, features: { distributed: false } })
     await page.goto('/app/nodes/add')
     await expect(page.getByRole('heading', { name: 'Turn on distributed mode first' })).toBeVisible({ timeout: 15_000 })
-    await expect(page.getByTestId('command-block').first()).toContainText('local-ai run --distributed')
+    await expect(page.getByTestId('command-block')).toHaveCount(0)
     await expect(page.getByRole('link', { name: 'distributed mode documentation' })).toHaveAttribute('href', 'https://localai.io/features/distributed-mode/')
     await expect(page.getByTestId('add-step-choose')).toHaveCount(0)
   })

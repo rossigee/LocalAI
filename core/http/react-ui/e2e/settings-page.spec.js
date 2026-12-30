@@ -15,11 +15,11 @@ test.describe('Settings: groups and search', () => {
     await expect(page.getByTestId('settings-page')).toBeVisible()
   })
 
-  test('shows nine groups by intent and opens on memory and models', async ({ page }) => {
+  test('shows ten groups by intent, then Add-ons, and opens on memory and models', async ({ page }) => {
     const names = await page.locator('.st-group .st-group__label').allTextContents()
     expect(names).toEqual([
-      'Models in memory', 'Speed and defaults', 'Backends and galleries', 'Access and security',
-      'Debugging and traces', 'Chats and collections', 'Tools', 'Swarm and sharing', 'Look and feel',
+      'Models in memory', 'Storage', 'Speed and defaults', 'Backends and galleries', 'Access and security',
+      'Debugging and traces', 'Chats and collections', 'Tools', 'Swarm and sharing', 'Look and feel', 'Add-ons',
     ])
     await expect(page.locator('.st-group[aria-current="true"]')).toHaveText(/Models in memory/)
     await expect(page.getByRole('heading', { level: 2, name: /Models in memory/ })).toBeVisible()
@@ -44,7 +44,9 @@ test.describe('Settings: groups and search', () => {
     // A field a tab draws with its own controls (Settings > Tools) is found by
     // search, not as a row of its group. A field a host control draws is on
     // the page of the add-on that has it, not here.
-    const page_ = FIELDS.filter(f => !ownedByControl(f.key))
+    // A field that acts only on a distributed frontend is not on the page of
+    // a single install, which is what this fixture is.
+    const page_ = FIELDS.filter(f => !ownedByControl(f.key) && !f.cluster)
     const expected = page_.filter(f => !f.custom).map(f => f.key)
     expect([...seen].filter(k => !expected.includes(k)), 'shown but not in the schema').toEqual([])
     expect(expected.filter(k => !seen.has(k)), 'in the schema but in no group').toEqual([])
@@ -402,5 +404,25 @@ test.describe('Settings: reduced motion', () => {
     expect(seconds).toBeLessThan(0.001)
     const sw = await page.locator('.dk-switch').first().evaluate(el => parseFloat(getComputedStyle(el).transitionDuration))
     expect(sw).toBeLessThan(0.001)
+  })
+})
+
+test.describe('Settings: model swap', () => {
+  test('turns model swap off and says it applies to every node in a cluster', async ({ page }) => {
+    const state = await mockSettings(page, { model_swap: true, memory_scope: 'cluster', memory_revision: 3 })
+    await page.goto('/app/settings')
+    await expect(page.getByTestId('settings-memory-cluster')).toContainText('Applies to every worker node')
+    await expect(row(page, 'model_swap')).toContainText('Swap models when memory is full')
+    await expect(page.getByTestId('st-extra-vram_budget')).toContainText('on each worker node')
+    await sw(page, 'model_swap').click()
+    await page.getByRole('button', { name: 'Apply' }).click()
+    await expect.poll(() => state.posts.at(-1)).toMatchObject({ model_swap: false })
+  })
+
+  test('shows no cluster note on a single server', async ({ page }) => {
+    await mockSettings(page)
+    await page.goto('/app/settings')
+    await expect(row(page, 'model_swap')).toBeVisible()
+    await expect(page.getByTestId('settings-memory-cluster')).toHaveCount(0)
   })
 })

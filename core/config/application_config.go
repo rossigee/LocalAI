@@ -26,15 +26,23 @@ import (
 // AddonConfig is startup-only deployment configuration. Authority is injected
 // by the embedding host and cannot be loaded from runtime settings.
 type AddonConfig struct {
-	Transport     *gateway.CarrierConfig `json:"-" yaml:"-"`
-	ListenAddress string
+	RequireVerifiedManualFiles bool
+	Transport                  *gateway.CarrierConfig `json:"-" yaml:"-"`
+	ListenAddress              string
 
 	// Frontend is set for the frontend role, also when add-ons are off. A
 	// frontend keeps no owner state, so it never opens the library store.
 	Frontend bool
+	// Unwritable is set when add-ons are off because LocalAI cannot write the
+	// add-on folder, not because the operator turned them off.
+	Unwritable bool
 	// DedicatedOwner has no implicit legacy policy source. Migration must name
 	// an explicitly selected owner configuration; frontend state is never imported.
 	DedicatedOwner bool
+	// FirstInstall is set only by server startup for a data root with pending
+	// first-install provenance (including a retry after interrupted startup).
+	// An unmarked root, even without owner settings, is not a first install.
+	FirstInstall bool `json:"-" yaml:"-"`
 	// MigrateHostSettings selects only this owner process's effective legacy policy.
 	MigrateHostSettings   bool
 	HostSettingsMigration *hostsettings.Migration `json:"-" yaml:"-"`
@@ -99,11 +107,18 @@ func WithAddons(c AddonConfig) AppOption {
 
 type ApplicationConfig struct {
 	chatSelection *chatSelectionState
+	// apiKeys keeps the API keys of each source apart, so that a change of
+	// one source never brings back or drops the keys of another.
+	apiKeys *apiKeySourcesState
 	// OfficialLibraries is the switch for the shipped default library sources
 	// of every kind. On by default; off keeps them listed but unread.
 	OfficialLibraries bool
 
 	Addons AddonConfig `json:"-" yaml:"-"`
+
+	// Plugins holds the settings of the plugins in the Claude Code plugin
+	// format.
+	Plugins PluginsConfig `json:"-" yaml:"-"`
 
 	// AddonHostOps maps an add-on ID to the host operation prefixes it may
 	// call. It is startup-only. Nil or empty means no add-on gets a host
@@ -126,6 +141,9 @@ type ApplicationConfig struct {
 	// authentication is off. Without it they are locked in that mode, since
 	// anyone who can reach the port could change them.
 	AddonHostUIGrantsWithoutAuth bool `json:"-" yaml:"-"`
+	// AddonPreinstall lists the add-ons to install at start from signed
+	// bundle files. Read once from the deployment file.
+	AddonPreinstall AddonPreinstall `json:"-" yaml:"-"`
 
 	// DiagnosticsRecorder is startup-only and local to this frontend process.
 	DiagnosticsRecorder *diagnostics.Recorder `json:"-" yaml:"-"`
@@ -159,6 +177,11 @@ type ApplicationConfig struct {
 	UploadLimitMB, Threads, ContextSize int
 	ArtifactDownloadConcurrency         int
 
+	// ThreadsAutoDetected is true when Threads is the default detected on
+	// this host at startup: no flag, environment variable or saved setting
+	// set it. In distributed mode a worker then uses its own default.
+	ThreadsAutoDetected bool
+
 	// MaxConcurrentBackendOperations bounds how many backend install, upgrade
 	// and delete operations run at once. Always >= 1.
 	MaxConcurrentBackendOperations int
@@ -181,10 +204,18 @@ type ApplicationConfig struct {
 	TracingMaxItems              int
 	TracingMaxBodyBytes          int // Per-body cap for captured request/response bodies; 0 disables the cap
 	EnableBackendLogging         bool
+	BackendLogs                  BackendLogsConfig
 	GeneratedContentDir          string
 
 	UploadDir string
 	DataPath  string // Persistent data directory for collectiondb, agents, etc.
+
+	// VoiceProfilesPerUser and VoiceProfileBytesPerUser limit the voice
+	// profiles, and the bytes of their reference audio, that one user who is
+	// not an administrator may own. Zero means no limit; a negative value
+	// keeps the default of the voice profile store (20 profiles, 100 MiB).
+	VoiceProfilesPerUser     int
+	VoiceProfileBytesPerUser int64
 
 	DynamicConfigsDir             string
 	DynamicConfigsDirPollInterval time.Duration
@@ -203,6 +234,9 @@ type ApplicationConfig struct {
 	ApiKeys                  []string
 	// P2P configures the P2P layer (p2pnet): mode, discovery, relays.
 	P2P P2PSettings
+	// P2PRelayOverrides replaces the configured relay list at startup. Nil leaves it
+	// unchanged; ["none"] selects direct connections only.
+	P2PRelayOverrides []string
 
 	// ExternalBaseURL is the externally visible base URL of this instance
 	// (scheme+host[:port]), set via LOCALAI_BASE_URL. When non-empty it is
@@ -271,7 +305,32 @@ type ApplicationConfig struct {
 	VRAMPersistentCache                         bool
 	AutoUpgradeBackends                         bool
 	AutoUpgradeAddons                           bool
-	PreferDevelopmentBackends                   bool
+	// KeepPreviousVersions keeps the one version an update replaced, of each
+	// backend and each model, so an administrator can roll back to it.
+	KeepPreviousVersions      bool
+	PreferDevelopmentBackends bool
+
+	// Reclaim is the storage reclaim settings. Guarded by reclaimMu: use
+	// ReclaimSnapshot and SetReclaim.
+	Reclaim   ReclaimConfig
+	reclaimMu sync.RWMutex
+
+	// PromptCache is the disk tier of the llama.cpp prompt cache.
+	PromptCache PromptCacheConfig
+	// PromptCachePath is the root of the disk tier of this node when the
+	// operator sets it; it wins over <DataPath>/prompt-cache.
+	PromptCachePath string
+	// PromptCacheAutoQuota returns the automatic per-user quota of the disk
+	// tier in bytes (0 = none), so a backend enforces it on each write and
+	// not only at the next janitor sweep. Set when the tier starts.
+	PromptCacheAutoQuota func() int64
+
+	// UpgradeRunKeep is the most finished upgrade runs kept. Zero means 200
+	// (upgraderun.DefaultRetention), a negative value keeps any number.
+	UpgradeRunKeep int
+	// UpgradeRunRetentionDays is how long finished upgrade runs are kept.
+	// Zero means 30 days, a negative value keeps them forever.
+	UpgradeRunRetentionDays int
 
 	// RequireBackendIntegrity promotes a missing SHA256 (tarball/HTTP URIs)
 	// or missing verification policy (OCI URIs) from a warning to a hard
@@ -303,6 +362,15 @@ type ApplicationConfig struct {
 	SizeAwareEviction        bool          // Evict largest models first rather than least-recently-used (default: false)
 	LRUEvictionMaxRetries    int           // Maximum number of retries when waiting for busy models to become idle (default: 30)
 	LRUEvictionRetryInterval time.Duration // Interval between retries when waiting for busy models (default: 1s)
+	// DisableModelSwap stops a load from unloading another model to make
+	// room. The load waits for the LRU retry window, then fails with a
+	// retryable 503. Stored negated so the zero value keeps swap on.
+	DisableModelSwap bool
+	// DistributedMemoryEviction lets the distributed scheduler unload idle
+	// models on a node to make room for a model whose size estimate is read
+	// from its local weight file. Such an estimate can be too high, so it
+	// never refuses a load; without this setting it does not evict either.
+	DistributedMemoryEviction bool
 
 	// ModelLoadFailureCooldown is the base cooldown applied after a model load
 	// fails: new load attempts for that model are refused (HTTP 503 + Retry-After)
@@ -344,6 +412,23 @@ type ApplicationConfig struct {
 	// Distributed / Horizontal Scaling
 	Distributed DistributedConfig
 
+	// AcceptWorkers turns on the worker pool of a single-machine instance
+	// (--accept-workers): workers join with a join token and take model
+	// loads, with a SQLite registry and no PostgreSQL or NATS. The
+	// application stays single-machine for everything else. Off by default;
+	// read it with WorkerPoolEnabled.
+	AcceptWorkers bool
+
+	// AcceptWorkersAuto is --accept-workers=auto, the default of the command
+	// line: the pool is not built at start, and is built at the first call
+	// that needs it (a join token, a worker that connects, the workers list).
+	// AcceptWorkers wins when both are set.
+	AcceptWorkersAuto bool
+
+	// LocalInference is the local_inference setting: disabled or auto. Empty
+	// means not chosen; read it with EffectiveLocalInference.
+	LocalInference string
+
 	// ExposeNodeHeader, when true, activates middleware.ExposeNodeHeader on
 	// the inference routes (OpenAI chat/completions/embeddings, Anthropic
 	// /v1/messages, Ollama /api/chat,/api/generate,/api/embed). The
@@ -381,6 +466,10 @@ type ApplicationConfig struct {
 	// ChatsAutoResume makes the server go on by itself with a chat turn that
 	// a restart interrupted (LOCALAI_CHATS_AUTO_RESUME). Read at startup.
 	ChatsAutoResume bool
+	// ChatsModelLoadWait is how long a chat turn waits, in total, for a model
+	// that is still loading (LOCALAI_CHATS_MODEL_LOAD_WAIT). Zero is the
+	// default of the chats. Read at startup.
+	ChatsModelLoadWait time.Duration
 	// ChatsToolProviders pins, for a built-in chat tool or skill that several
 	// add-ons replace, the add-on that serves it (tool or skill name -> add-on
 	// ID). Tool and skill names never overlap.
@@ -402,6 +491,16 @@ type ApplicationConfig struct {
 	// SkipBindingCapsMigration keeps the one-time grant of the usual
 	// permissions to old connector bindings from running.
 	SkipBindingCapsMigration bool
+	// AutomationsSkipApprovals turns off the approvals of the automations
+	// (they are opt-in per step): a step whose approval is on runs at once, and the skip is written to the events of its run. Off by
+	// default. Runtime-toggleable via /api/settings
+	// (automations_skip_approvals) and read before each step, so a change
+	// applies to the next step.
+	AutomationsSkipApprovals bool
+	// AutomationsPollInterval is the operator's shortest time between two
+	// polls of one source of a watched add-on event; the host never polls more
+	// often than once a minute.
+	AutomationsPollInterval time.Duration
 	// AgentJobRetentionDays is how long finished agent jobs are kept. Zero
 	// means DefaultAgentJobRetentionDays.
 	AgentJobRetentionDays int
@@ -448,6 +547,11 @@ type ApplicationConfig struct {
 	// and reports only. It is read when a job runs.
 	ClientJobsAllowAllTools bool
 
+	// ChatTraceCapture keeps what each chat turn sent to the model, tool
+	// schemas and messages, with the chat. Off by default. It is read at each
+	// model request. An incognito chat is never recorded.
+	ChatTraceCapture bool
+
 	// The network of the commands that chats run in the Sandbox, through the
 	// host proxy. Each is runtime-toggleable via /api/settings and read at
 	// each check, so no restart. ChatsEgressCeiling is the widest preset
@@ -467,6 +571,14 @@ type ApplicationConfig struct {
 	ChatsEgressExtraRegistries string
 	ChatsEgressAllowedHosts    string
 	ChatsEgressAuditDays       int
+
+	// WorkerHistoryRetentionDays is how long the 5-minute rows of the worker
+	// history are kept (0: DefaultWorkerHistoryDays), and
+	// WorkerHistoryDailyRetentionDays how long the daily rows are
+	// (0: DefaultWorkerHistoryDailyDays). Runtime-settable via /api/settings
+	// and read at each cleanup. Guarded by chatsLimitsMu.
+	WorkerHistoryRetentionDays      int
+	WorkerHistoryDailyRetentionDays int
 
 	// chatsLimitsMu guards ChatsEgressAuditDays and the chats_loop_* limits.
 	// Background goroutines (the audit prune, the loop runner) read them
@@ -513,6 +625,38 @@ type ApplicationConfig struct {
 	ChatsTriggerMaxPerUser  int
 	ChatsTriggerMaxDailyCap int
 
+	// The limits of the agent runs that one delegation to an add-on may
+	// start (agent.run). Zero means the default. Runtime-settable via
+	// /api/settings (chats_addon_runs_per_hour, chats_addon_runs_at_once);
+	// read at each start.
+	ChatsAddonRunsPerHour int
+	ChatsAddonRunsAtOnce  int
+
+	// The most runs of saved agents that may go at the same time on this
+	// server, from chats, triggers and add-ons, for all people. Zero means
+	// the default. Runtime-settable via /api/settings (chats_agent_runs_at_once);
+	// read at each start. An agent's own "runs at once" is capped by it.
+	ChatsAgentRunsAtOnce int
+
+	// The limits of the direct tool calls of one delegation to an add-on
+	// (tool.call). Zero means the default. Runtime-settable via /api/settings
+	// (chats_addon_tool_calls_per_hour, chats_addon_tool_calls_at_once);
+	// read at each call.
+	ChatsAddonToolCallsPerHour int
+	ChatsAddonToolCallsAtOnce  int
+
+	// The limits of the files kept from one result of a connector tool: how
+	// many, and the MiB of all of them together. Zero means the default.
+	// Runtime-settable via /api/settings (chats_mcp_result_max_files,
+	// chats_mcp_result_max_mb); read at each call.
+	ChatsMCPResultMaxFiles int
+	ChatsMCPResultMaxMB    int
+	// ChatsMCPResultTotalMB bounds the files of connector tools that one chat
+	// holds together. Zero takes the default (see
+	// EffectiveChatsMCPResultTotalMB). Runtime-settable via /api/settings
+	// (chats_mcp_result_total_mb); read at each call.
+	ChatsMCPResultTotalMB int
+
 	// DisableChatsSavedAgents switches off, for every chat, the saved agents
 	// as sub-agents (list_agents and the agent argument of spawn_agent).
 	// Stored as the negation (chats_saved_agents), so it is on by default;
@@ -533,11 +677,28 @@ type ApplicationConfig struct {
 	// at startup or in a later runtime settings change, does not override it.
 	AdminOffByDeprecatedOption bool
 
+	// ExplicitSettings are the runtime settings (by JSON name) that the
+	// environment or a flag set, even to the default value. In distributed
+	// mode a security setting set there is a floor the cluster settings
+	// cannot lower on this frontend (see EnvClusterSettings); a value equal
+	// to the default cannot be told apart from an unset one otherwise.
+	ExplicitSettings []string
+
+	// Incognito is the setting incognito: allow (empty) or forbid. It decides
+	// whether web UI sessions may start incognito conversations. Read at each
+	// request, see IncognitoPolicy.
+	Incognito string
+	// IncognitoMaxLevelName is the setting incognito_max_level: memory-off or
+	// zero-retention (empty). An administrator who needs audit logs allows
+	// memory isolation only. See IncognitoMaxLevel.
+	IncognitoMaxLevelName string
+
 	// ChatsToolSearch is the setting chats_tool_search: whether the large
 	// LocalAI tool groups and the deferred add-on tools are replaced by the
 	// three tool-search tools. One of
 	// the ToolSearch* values; empty means auto. Read at each turn.
-	ChatsToolSearch string
+	ChatsToolSearch        string
+	ChatsToolBudgetPercent *int // nil uses the default, zero disables the tool budget
 
 	// DisableChatsWorkFolder stops the steering of the chats' working files:
 	// the prompt no longer names the chat's work folder (Chats/<chat>/work)
@@ -554,6 +715,12 @@ type ApplicationConfig struct {
 	// pass of the indexer, so no restart.
 	DisableChatsIndexFiles bool
 	ChatsIndexMaxTextBytes int
+
+	// BlobCacheSizeMiB limits the local cache of the contents of files on a
+	// network disk (blob_cache_size_mib): 0 is automatic, -1 off; read at each use.
+	// BlobCachePath is its folder, "" for the default on the local disk.
+	BlobCacheSizeMiB int
+	BlobCachePath    string
 
 	// ChatsExtractMaxBytes and ChatsExtractMaxEntries are the limits of
 	// "Extract here" on the Files page (chats_extract_max_bytes and
@@ -577,6 +744,11 @@ type ApplicationConfig struct {
 	// /api/branding/asset/:kind (binary uploads). All values optional; empty
 	// strings fall back to bundled LocalAI defaults.
 	Branding BrandingConfig
+
+	// BrandingLayer is what an add-on set under Branding; nil where add-ons
+	// cannot brand. Set once, before the HTTP server starts. See
+	// EffectiveBranding.
+	BrandingLayer BrandingLayerSource `json:"-" yaml:"-"`
 }
 
 const DefaultMaxConcurrentBackendRequests = 1024
@@ -585,13 +757,15 @@ const DefaultMaxConcurrentBackendRequests = 1024
 // Text fields are exposed via the public GET /api/branding endpoint so the
 // login page can read them before authentication. Binary asset filenames
 // (logo, horizontal logo, favicon) are stored as basenames; the actual files
-// live under {DynamicConfigsDir}/branding/.
+// live under {DynamicConfigsDir}/branding/. These are the administrator's
+// values; an add-on layer under them is merged by EffectiveBranding.
 type BrandingConfig struct {
 	InstanceName       string
 	InstanceTagline    string
 	LogoFile           string
 	LogoHorizontalFile string
 	FaviconFile        string
+	DefaultLanguage    string
 }
 
 // AuthConfig holds configuration for user authentication and authorization.
@@ -600,14 +774,31 @@ type AuthConfig struct {
 	DatabaseURL         string // "postgres://..." or file path for SQLite
 	GitHubClientID      string
 	GitHubClientSecret  string
-	OIDCIssuer          string // OIDC issuer URL for auto-discovery (e.g. https://accounts.google.com)
+	GitHubAllowedOrgs   []string // GitHub sign-in needs an active membership of one of these orgs; empty: no limit
+	OIDCIssuer          string   // OIDC issuer URL for auto-discovery (e.g. https://accounts.google.com)
 	OIDCClientID        string
 	OIDCClientSecret    string
-	AdminEmail          string // auto-promote to admin on login
-	RegistrationMode    string // "open", "approval" (default when empty), "invite"
+	AdminEmail          string // auto-promote a verified OAuth/OIDC email on login
+	LegacyOwnerEmail    string // account that keeps the root storage area created while auth was off
+	RegistrationMode    string // "open" (CLI default), "approval" (fallback when empty), "invite"
 	DisableLocalAuth    bool   // disable local email/password registration and login
+	LinkVerifiedEmail   bool   // a first OAuth/OIDC sign-in with a verified email may sign in to the local account of that email (off: refused)
 	APIKeyHMACSecret    string // HMAC secret for API key hashing; auto-generated if empty
 	DefaultAPIKeyExpiry string // default expiry duration for API keys (e.g. "90d"); empty = no expiry
+	SMTP                SMTPConfig
+}
+
+type SMTPConfig struct {
+	Host     string
+	Port     int
+	User     string
+	Password string
+	From     string
+	TLS      string
+}
+
+func (c SMTPConfig) Enabled() bool {
+	return strings.TrimSpace(c.Host) != "" && strings.TrimSpace(c.From) != ""
 }
 
 // CollectionsConfig holds the configuration of the collections service.
@@ -620,6 +811,7 @@ type CollectionsConfig struct {
 	CollectionDBPath string
 	VectorEngine     string // default: "chromem"
 	EmbeddingModel   string // default: "granite-embedding-107m-multilingual"
+	RerankerModel    string // default: "" (searches are not reranked)
 	MaxChunkingSize  int    // default: 400
 	ChunkOverlap     int    // default: 0
 	DatabaseURL      string
@@ -637,6 +829,7 @@ func NewApplicationConfig(o ...AppOption) *ApplicationConfig {
 		Debug:                     true,
 		ModelArtifactMaterializer: modelartifacts.NewDefaultManager(),
 		OfficialLibraries:         true,
+		KeepPreviousVersions:      true,
 		ModelPreloadRenderMode:    "dark",
 		// Capture backend process stdout/stderr into the per-model
 		// BackendLogStore by default so the UI "Backend Logs" page works out
@@ -646,7 +839,12 @@ func NewApplicationConfig(o ...AppOption) *ApplicationConfig {
 		// loadRuntimeSettingsFromFile).
 		EnableBackendLogging:        true,
 		VRAMPersistentCache:         true,
+		PromptCache:                 DefaultPromptCacheConfig(),
 		ArtifactDownloadConcurrency: modelartifacts.DefaultDownloadConcurrency,
+		// Negative: the voice profile store keeps its own defaults, so a
+		// config built without the CLI flags does not lose the limits.
+		VoiceProfilesPerUser:     -1,
+		VoiceProfileBytesPerUser: -1,
 
 		MaxConcurrentBackendOperations: 2,
 		MaxConcurrentModelOperations:   DefaultMaxConcurrentModelOperations,
@@ -727,6 +925,14 @@ func WithMachineTag(tag string) AppOption {
 func WithCors(b bool) AppOption {
 	return func(o *ApplicationConfig) {
 		o.CORS = b
+	}
+}
+
+// WithExplicitSettings records runtime settings (by JSON name) that the
+// environment or a flag set explicitly.
+func WithExplicitSettings(keys ...string) AppOption {
+	return func(o *ApplicationConfig) {
+		o.ExplicitSettings = append(o.ExplicitSettings, keys...)
 	}
 }
 
@@ -909,6 +1115,21 @@ func WithSizeAwareEviction(enabled bool) AppOption {
 	}
 }
 
+// WithDistributedMemoryEviction sets ApplicationConfig.DistributedMemoryEviction.
+func WithDistributedMemoryEviction(enabled bool) AppOption {
+	return func(o *ApplicationConfig) {
+		o.DistributedMemoryEviction = enabled
+	}
+}
+
+// DisableModelSwap turns model swap off (see ApplicationConfig.DisableModelSwap).
+var DisableModelSwap = func(o *ApplicationConfig) {
+	o.DisableModelSwap = true
+}
+
+// ModelSwapEnabled reports whether a load may unload another model to make room.
+func (o *ApplicationConfig) ModelSwapEnabled() bool { return !o.DisableModelSwap }
+
 // WithLRUEvictionMaxRetries sets the maximum number of retries when waiting for busy models to become idle
 func WithLRUEvictionMaxRetries(maxRetries int) AppOption {
 	return func(o *ApplicationConfig) {
@@ -952,6 +1173,48 @@ func WithOfficialLibraries(v bool) AppOption {
 
 func WithAutoUpgradeBackends(v bool) AppOption {
 	return func(o *ApplicationConfig) { o.AutoUpgradeBackends = v }
+}
+
+func WithAddonPreinstall(p AddonPreinstall) AppOption {
+	return func(o *ApplicationConfig) { o.AddonPreinstall = p }
+}
+
+// WithAutomationsPollInterval sets AutomationsPollInterval
+// (LOCALAI_AUTOMATIONS_POLL_INTERVAL).
+func WithAutomationsPollInterval(d time.Duration) AppOption {
+	return func(o *ApplicationConfig) { o.AutomationsPollInterval = d }
+}
+
+// WithAutomationsSkipApprovals sets AutomationsSkipApprovals
+// (LOCALAI_AUTOMATIONS_SKIP_APPROVALS).
+func WithAutomationsSkipApprovals(v bool) AppOption {
+	return func(o *ApplicationConfig) { o.AutomationsSkipApprovals = v }
+}
+
+// BackendLogsConfig says how the logs of the backends are stored. The zero value
+// stores them with the default limits.
+type BackendLogsConfig struct {
+	PersistDisabled bool
+	MaxSizeMB       int
+	RetentionDays   int
+}
+
+// Bounds of backend_logs_max_size_mb and backend_logs_retention_days.
+const (
+	MaxBackendLogsSizeMB        = 100_000
+	MaxBackendLogsRetentionDays = 365
+)
+
+// WithBackendLogs sets how the logs of the backends are stored. A limit of 0
+// keeps its default.
+func WithBackendLogs(persist bool, maxSizeMB, retentionDays int) AppOption {
+	return func(o *ApplicationConfig) {
+		o.BackendLogs = BackendLogsConfig{PersistDisabled: !persist, MaxSizeMB: maxSizeMB, RetentionDays: retentionDays}
+	}
+}
+
+func WithKeepPreviousVersions(v bool) AppOption {
+	return func(o *ApplicationConfig) { o.KeepPreviousVersions = v }
 }
 
 func WithAutoUpgradeAddons(v bool) AppOption {
@@ -1418,6 +1681,12 @@ func WithCollectionsEmbeddingModel(model string) AppOption {
 	}
 }
 
+func WithCollectionsRerankerModel(model string) AppOption {
+	return func(o *ApplicationConfig) {
+		o.Collections.RerankerModel = model
+	}
+}
+
 func WithCollectionsDatabaseURL(url string) AppOption {
 	return func(o *ApplicationConfig) {
 		o.Collections.DatabaseURL = url
@@ -1480,9 +1749,31 @@ func WithAuthAdminEmail(email string) AppOption {
 	}
 }
 
+func WithAuthLegacyOwnerEmail(email string) AppOption {
+	return func(o *ApplicationConfig) {
+		o.Auth.LegacyOwnerEmail = email
+	}
+}
+
 func WithAuthRegistrationMode(mode string) AppOption {
 	return func(o *ApplicationConfig) {
 		o.Auth.RegistrationMode = mode
+	}
+}
+
+// WithAuthLinkVerifiedEmail lets a first OAuth/OIDC sign-in with a verified
+// email sign in to the local account with that email.
+func WithAuthLinkVerifiedEmail(link bool) AppOption {
+	return func(o *ApplicationConfig) {
+		o.Auth.LinkVerifiedEmail = link
+	}
+}
+
+// WithAuthGitHubAllowedOrgs limits GitHub sign-in to active members of at
+// least one of the given orgs. Names are case-insensitive.
+func WithAuthGitHubAllowedOrgs(orgs []string) AppOption {
+	return func(o *ApplicationConfig) {
+		o.Auth.GitHubAllowedOrgs = orgs
 	}
 }
 
@@ -1566,11 +1857,23 @@ func WithTriggerRunRetention(keep, days int) AppOption {
 	return func(o *ApplicationConfig) { o.TriggerRunKeep, o.TriggerRunRetentionDays = keep, days }
 }
 
+// WithUpgradeRunRetention sets how many finished upgrade runs are kept, and
+// for how many days.
+func WithUpgradeRunRetention(keep, days int) AppOption {
+	return func(o *ApplicationConfig) { o.UpgradeRunKeep, o.UpgradeRunRetentionDays = keep, days }
+}
+
 // Defaults of the agent jobs.
 const (
 	DefaultAgentJobRetentionDays = 30
 	DefaultMCPCIJobTimeout       = 10 * time.Minute
 )
+
+// WithChatsModelLoadWait sets how long a chat turn waits for a model that is
+// still loading.
+func WithChatsModelLoadWait(d time.Duration) AppOption {
+	return func(o *ApplicationConfig) { o.ChatsModelLoadWait = d }
+}
 
 // WithChatsAutoResume sets whether the server resumes interrupted chat turns
 // by itself.
@@ -1842,6 +2145,97 @@ func (o *ApplicationConfig) EffectiveChatsTriggerMaxDailyCap() int {
 	return inRange(o.ChatsTriggerMaxDailyCap, MaxChatsTriggerMaxDailyCap, DefaultChatsTriggerMaxDailyCap)
 }
 
+// Bounds and defaults of the limits of the agent runs of add-ons.
+const (
+	DefaultChatsAddonRunsPerHour = 120
+	MaxChatsAddonRunsPerHour     = 1000
+	DefaultChatsAddonRunsAtOnce  = 4
+	MaxChatsAddonRunsAtOnce      = 32
+
+	// The server-wide limit of runs of saved agents at once, whatever starts
+	// them.
+	DefaultChatsAgentRunsAtOnce = 32
+	MaxChatsAgentRunsAtOnce     = 1000
+
+	DefaultChatsAddonToolCallsPerHour = 600
+	MaxChatsAddonToolCallsPerHour     = 10000
+	DefaultChatsAddonToolCallsAtOnce  = 4
+	MaxChatsAddonToolCallsAtOnce      = 32
+
+	DefaultChatsMCPResultMaxFiles = 10
+	MaxChatsMCPResultMaxFiles     = 100
+	// A result is held in memory while its files are saved.
+	DefaultChatsMCPResultMaxMB = 64
+	MaxChatsMCPResultMaxMB     = 1024
+
+	DefaultChatsMCPResultTotalMB = 1024
+	MaxChatsMCPResultTotalMB     = 102400
+)
+
+// EffectiveChatsMCPResultMaxFiles is chats_mcp_result_max_files as it applies
+// now: the most files kept from one result of a connector tool.
+func (o *ApplicationConfig) EffectiveChatsMCPResultMaxFiles() int {
+	o.chatsLimitsMu.RLock()
+	defer o.chatsLimitsMu.RUnlock()
+	return inRange(o.ChatsMCPResultMaxFiles, MaxChatsMCPResultMaxFiles, DefaultChatsMCPResultMaxFiles)
+}
+
+// EffectiveChatsMCPResultMaxMB is chats_mcp_result_max_mb as it applies now:
+// the most MiB of files kept from one result of a connector tool.
+func (o *ApplicationConfig) EffectiveChatsMCPResultMaxMB() int {
+	o.chatsLimitsMu.RLock()
+	defer o.chatsLimitsMu.RUnlock()
+	return inRange(o.ChatsMCPResultMaxMB, MaxChatsMCPResultMaxMB, DefaultChatsMCPResultMaxMB)
+}
+
+// EffectiveChatsMCPResultTotalMB is chats_mcp_result_total_mb as it applies
+// now: the most MiB of files of connector tools that one chat holds.
+func (o *ApplicationConfig) EffectiveChatsMCPResultTotalMB() int {
+	o.chatsLimitsMu.RLock()
+	defer o.chatsLimitsMu.RUnlock()
+	return inRange(o.ChatsMCPResultTotalMB, MaxChatsMCPResultTotalMB, DefaultChatsMCPResultTotalMB)
+}
+
+// EffectiveChatsAddonToolCallsPerHour is chats_addon_tool_calls_per_hour as it
+// applies now: the most tool calls one delegation to an add-on may make in an
+// hour.
+func (o *ApplicationConfig) EffectiveChatsAddonToolCallsPerHour() int {
+	o.chatsLimitsMu.RLock()
+	defer o.chatsLimitsMu.RUnlock()
+	return inRange(o.ChatsAddonToolCallsPerHour, MaxChatsAddonToolCallsPerHour, DefaultChatsAddonToolCallsPerHour)
+}
+
+// EffectiveChatsAddonToolCallsAtOnce is chats_addon_tool_calls_at_once as it
+// applies now.
+func (o *ApplicationConfig) EffectiveChatsAddonToolCallsAtOnce() int {
+	o.chatsLimitsMu.RLock()
+	defer o.chatsLimitsMu.RUnlock()
+	return inRange(o.ChatsAddonToolCallsAtOnce, MaxChatsAddonToolCallsAtOnce, DefaultChatsAddonToolCallsAtOnce)
+}
+
+// EffectiveChatsAddonRunsPerHour is chats_addon_runs_per_hour as it applies
+// now: the most agent runs one delegation to an add-on may start in an hour.
+func (o *ApplicationConfig) EffectiveChatsAddonRunsPerHour() int {
+	o.chatsLimitsMu.RLock()
+	defer o.chatsLimitsMu.RUnlock()
+	return inRange(o.ChatsAddonRunsPerHour, MaxChatsAddonRunsPerHour, DefaultChatsAddonRunsPerHour)
+}
+
+// EffectiveChatsAddonRunsAtOnce is chats_addon_runs_at_once as it applies now.
+func (o *ApplicationConfig) EffectiveChatsAddonRunsAtOnce() int {
+	o.chatsLimitsMu.RLock()
+	defer o.chatsLimitsMu.RUnlock()
+	return inRange(o.ChatsAddonRunsAtOnce, MaxChatsAddonRunsAtOnce, DefaultChatsAddonRunsAtOnce)
+}
+
+// EffectiveChatsAgentRunsAtOnce is chats_agent_runs_at_once as it applies now:
+// the most runs of saved agents that may go at once on this server.
+func (o *ApplicationConfig) EffectiveChatsAgentRunsAtOnce() int {
+	o.chatsLimitsMu.RLock()
+	defer o.chatsLimitsMu.RUnlock()
+	return inRange(o.ChatsAgentRunsAtOnce, MaxChatsAgentRunsAtOnce, DefaultChatsAgentRunsAtOnce)
+}
+
 // Bounds of chats_index_max_text_bytes.
 const (
 	MinChatsIndexMaxTextBytes     = 64 << 10
@@ -1936,6 +2330,49 @@ func (o *ApplicationConfig) EffectiveChatsEgressAuditDays() int {
 	return o.ChatsEgressAuditDays
 }
 
+// Defaults and bounds of worker_history_retention_days and
+// worker_history_daily_retention_days.
+const (
+	DefaultWorkerHistoryDays      = 7
+	DefaultWorkerHistoryDailyDays = 90
+	MaxWorkerHistoryDays          = 90
+)
+
+func (o *ApplicationConfig) setWorkerHistoryRetentionDays(v int) {
+	o.chatsLimitsMu.Lock()
+	o.WorkerHistoryRetentionDays = v
+	o.chatsLimitsMu.Unlock()
+}
+
+func (o *ApplicationConfig) setWorkerHistoryDailyRetentionDays(v int) {
+	o.chatsLimitsMu.Lock()
+	o.WorkerHistoryDailyRetentionDays = v
+	o.chatsLimitsMu.Unlock()
+}
+
+// EffectiveWorkerHistoryRetention is the days that the 5-minute and the daily
+// rows of the worker history are kept now.
+func (o *ApplicationConfig) EffectiveWorkerHistoryRetention() (intervalDays, dailyDays int) {
+	o.chatsLimitsMu.RLock()
+	defer o.chatsLimitsMu.RUnlock()
+	intervalDays, dailyDays = o.WorkerHistoryRetentionDays, o.WorkerHistoryDailyRetentionDays
+	if intervalDays < 1 || intervalDays > MaxWorkerHistoryDays {
+		intervalDays = DefaultWorkerHistoryDays
+	}
+	if dailyDays < 1 || dailyDays > MaxWorkerHistoryDays {
+		dailyDays = DefaultWorkerHistoryDailyDays
+	}
+	return intervalDays, dailyDays
+}
+
+// WithWorkerHistoryRetention sets the retention of the worker history in days.
+// 0 keeps the default.
+func WithWorkerHistoryRetention(intervalDays, dailyDays int) AppOption {
+	return func(o *ApplicationConfig) {
+		o.WorkerHistoryRetentionDays, o.WorkerHistoryDailyRetentionDays = intervalDays, dailyDays
+	}
+}
+
 // Defaults and bounds of chats_goal_max_turns and chats_goal_max_steps.
 const (
 	DefaultChatsGoalMaxTurns = 20
@@ -1989,3 +2426,28 @@ func (o *ApplicationConfig) BrandingAssetURL(kind, file, defaultURL string) stri
 	}
 	return url + "?v=" + strconv.FormatInt(info.ModTime().UnixNano(), 36)
 }
+
+func WithDefaultLanguage(lang string) AppOption {
+	return func(o *ApplicationConfig) {
+		o.Branding.DefaultLanguage = lang
+	}
+}
+
+// WithVoiceProfileUserLimits sets how many voice profiles, and how many bytes
+// of reference audio, one user who is not an administrator may own. Zero means
+// no limit. CLI: --voice-profiles-per-user, --voice-profile-bytes-per-user.
+func WithVoiceProfileUserLimits(profiles int, bytes int64) AppOption {
+	return func(o *ApplicationConfig) {
+		o.VoiceProfilesPerUser = profiles
+		o.VoiceProfileBytesPerUser = bytes
+	}
+}
+
+func WithSMTPHost(v string) AppOption { return func(o *ApplicationConfig) { o.Auth.SMTP.Host = v } }
+func WithSMTPPort(v int) AppOption    { return func(o *ApplicationConfig) { o.Auth.SMTP.Port = v } }
+func WithSMTPUser(v string) AppOption { return func(o *ApplicationConfig) { o.Auth.SMTP.User = v } }
+func WithSMTPPassword(v string) AppOption {
+	return func(o *ApplicationConfig) { o.Auth.SMTP.Password = v }
+}
+func WithSMTPFrom(v string) AppOption { return func(o *ApplicationConfig) { o.Auth.SMTP.From = v } }
+func WithSMTPTLS(v string) AppOption  { return func(o *ApplicationConfig) { o.Auth.SMTP.TLS = v } }

@@ -1,7 +1,7 @@
 import { useAuth } from '../context/AuthContext'
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
-import { backendsApi, modelsApi, nodesApi } from '../utils/api'
+import { backendsApi, modelsApi, nodesApi, operationsApi } from '../utils/api'
 import { addonsApi } from '../utils/addonsClient'
 import { addonUpgrades } from '../utils/addonUpgrades'
 import { upgradeFailureWords } from '../components/addons/updateReview'
@@ -16,7 +16,7 @@ export function isRetryable(op) {
 }
 
 // What a failed operation offers: install again, or let it go. Shared by the
-// Activity page and the Status page's "Needs you" row, so both do the same
+// Changes page and the Status page's "Needs you" row, so both do the same
 // thing with the same calls.
 export function useOperationActions(addToast) {
   const { captureSessionAuthority } = useAuth()
@@ -34,6 +34,22 @@ export function useOperationActions(addToast) {
       if (!current() || !out) return
       if (!out.ok && out.outcome !== 'cancelled') addToast?.(t('activity.retryFailed', { message: upgradeFailureWords(out.message, ta) }), 'error')
       return
+    }
+    // A model install is replayed by the server from the request stored with
+    // the operation, so a URL or URI import (whose name no gallery has) and a
+    // pinned variant come back exactly as asked. The server retires the failed
+    // entry itself. Only an op with no stored request (404) falls through to
+    // installing by name below.
+    if (!op.isBackend && !op.nodeID && op.taskType !== 'upgrade' && op.jobID) {
+      try {
+        await operationsApi.retry(op.jobID)
+        return
+      } catch (err) {
+        if (err.status !== 404) {
+          addToast?.(t('activity.retryFailed', { message: err.message }), 'error')
+          return
+        }
+      }
     }
     // Dismiss before reinstalling, never after: the reinstall reuses the same
     // opcache key, and overwriting a failed entry in place skips recordTerminal

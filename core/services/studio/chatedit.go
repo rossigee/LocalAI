@@ -37,12 +37,29 @@ func (s *Service) rebuildState(ctx context.Context, rec session.ChatRecord, entr
 			place = x.Place()
 		}
 	}
-	state, err := nibharness.TranscriptStateIn(entries, place)
+	// The next turn sends what the model never got, so the state must not
+	// hold it too.
+	unsent := map[int64]bool{}
+	for _, e := range session.Unsent(entries) {
+		unsent[e.Seq] = true
+	}
+	held := slices.DeleteFunc(slices.Clone(entries), func(e session.Entry) bool { return unsent[e.Seq] })
+	state, err := nibharness.TranscriptStateIn(held, place)
 	if err != nil {
 		s.log.Warn("studio: could not rebuild the model state of a chat", "error", err)
 		return nil
 	}
 	return state
+}
+
+// webOnlyLastTurn reports whether the last turn of entries answered on the web
+// page alone.
+func webOnlyLastTurn(entries []session.Entry) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	last := entries[len(entries)-1].Turn
+	return slices.ContainsFunc(entries, func(e session.Entry) bool { return e.Turn == last && e.WebOnly })
 }
 
 // Regenerate answers the last message of the chat again. The last turn's user
@@ -113,6 +130,9 @@ func (s *Service) Resume(ctx context.Context, user, conv string) (SendResult, er
 	if rec.Kind == session.KindSubAgent {
 		return SendResult{}, ErrSubAgentReadOnly
 	}
+	if err := s.refusePaused(ctx, p, rec.AgentID); err != nil {
+		return SendResult{}, err
+	}
 	unlock := s.lock(key(p, conv))
 	defer unlock()
 	// A turn of this process that the store already counts as dead (its claim
@@ -177,6 +197,10 @@ func (s *Service) rerun(ctx context.Context, p, conv string, pick func([]session
 	if rec.Kind == session.KindSubAgent {
 		return SendResult{}, ErrSubAgentReadOnly
 	}
+	// Before the cut: a refused run must leave the transcript whole.
+	if err := s.refusePaused(ctx, p, rec.AgentID); err != nil {
+		return SendResult{}, err
+	}
 	unlock := s.lock(key(p, conv))
 	defer unlock()
 	prev, err := s.d.Store.Turn(ctx, p, conv)
@@ -198,7 +222,7 @@ func (s *Service) rerun(ctx context.Context, p, conv string, pick func([]session
 		return SendResult{}, err
 	}
 	s.recommand(ctx, p, rec, &msg)
-	if err := s.startTurn(ctx, p, conv, runID, msg); err != nil {
+	if err := s.startTurn(ctx, p, conv, runID, msg, carried{unknown: true, to: msg.To}); err != nil {
 		return SendResult{}, err
 	}
 	return SendResult{Started: true}, nil
@@ -234,8 +258,16 @@ func (s *Service) cut(ctx context.Context, p, conv string, pick func([]session.E
 	if err != nil {
 		return session.Message{}, err
 	}
+	// Before the cut, so that a failure here removes nothing.
+	if err := s.dropSubAgentTraces(ctx, p, conv, spawnedAfter(entries, keep)); err != nil {
+		return session.Message{}, err
+	}
 	if err := s.d.Store.TruncateEntries(ctx, p, conv, keep); err != nil {
 		return session.Message{}, err
+	}
+	// Work that was typed at the web UI is done again for the web UI.
+	if slices.ContainsFunc(entries, func(e session.Entry) bool { return e.Seq > keep && e.WebOnly }) {
+		msg.To = webOnly()
 	}
 	var kept []session.Entry
 	for _, e := range entries {
@@ -254,11 +286,32 @@ func (s *Service) cut(ctx context.Context, p, conv string, pick func([]session.E
 	return msg, nil
 }
 
+// spawnedAfter selects the sub-agents started in the turns that a cut after
+// seq keep removes or cuts into, the turns whose trace the store drops too.
+func spawnedAfter(entries []session.Entry, keep int64) func(session.ChatRecord) bool {
+	left, first := false, 0
+	for _, e := range entries {
+		switch {
+		case e.Seq <= keep:
+			left = true
+		case e.Turn > 0 && (first == 0 || e.Turn < first):
+			first = e.Turn
+		}
+	}
+	return func(k session.ChatRecord) bool {
+		return !left || first > 0 && k.ParentTurn >= first
+	}
+}
+
 // Fork copies the chat up to and including the entry with sequence number
 // upTo into a new chat, which has the same model, settings and switches. With
 // upTo 0 the whole transcript is copied. The new chat has no folder and no
 // pending messages; the next message starts it.
 func (s *Service) Fork(ctx context.Context, user, conv string, upTo int64, title string) (session.ChatRecord, error) {
+	if err := s.refuseIncognito(conv); err != nil {
+		// A fork would be a kept copy of the incognito chat.
+		return session.ChatRecord{}, err
+	}
 	p := principal(user)
 	// The stored record: the fork copies what the chat chose, never the tools
 	// its project attaches (the fork reads those from the project itself).
@@ -279,6 +332,13 @@ func (s *Service) Fork(ctx context.Context, user, conv string, upTo int64, title
 	var kept []session.Entry
 	for _, e := range entries {
 		if (upTo == 0 || e.Seq <= upTo) && e.Role != session.RoleCheckpoint && e.Role != session.RoleGoal && e.Role != session.RoleFailure && !session.DisplayOnly(e.Role) {
+			if e.Addon != nil && len(e.Addon.Actions) > 0 {
+				// The actions belong to the source chat: a copy cannot answer
+				// them.
+				m := *e.Addon
+				m.Actions = nil
+				e.Addon = &m
+			}
 			kept = append(kept, e)
 		}
 	}
@@ -332,7 +392,7 @@ func (s *Service) Fork(ctx context.Context, user, conv string, upTo int64, title
 		off []string
 		fn  func(context.Context, string, string, []string) error
 	}{
-		{src.SkillsOff, s.d.Store.SetSkillsOff}, {src.AddonsOff, s.d.Store.SetAddonsOff}, {src.McpOff, s.d.Store.SetMcpOff},
+		{src.SkillsOff, s.d.Store.SetSkillsOff}, {src.AddonsOff, s.d.Store.SetAddonsOff}, {src.McpOff, s.d.Store.SetMcpOff}, {src.PluginsOff, s.d.Store.SetPluginsOff},
 		{src.BuiltinsOff, s.d.Store.SetBuiltinsOff}, {src.BuiltinsOn, s.d.Store.SetBuiltinsOn},
 	} {
 		if len(set.off) == 0 {

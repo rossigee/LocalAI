@@ -55,7 +55,7 @@ The below instruction describes a task. Write a response that appropriately comp
 ### Response:
 ```
 
-See the [prompt-templates](https://github.com/go-skynet/LocalAI/tree/master/prompt-templates) directory in this repository for templates for some of the most popular models.
+See the [prompt-templates](https://github.com/mudler/LocalAI/tree/master/prompt-templates) directory in this repository for templates for some of the most popular models.
 
 
 For the edit endpoint, an example template for alpaca-based models can be:
@@ -180,7 +180,7 @@ there are additional environment variables available that modify the behavior of
 
 | Environment variable       | Default | Description                                                                                                |
 |----------------------------|---------|------------------------------------------------------------------------------------------------------------|
-| `EXTRA_BACKENDS`          |         | A space separated list of backends to prepare. For example `EXTRA_BACKENDS="backend/python/diffusers backend/python/transformers"` prepares the python environment on start |
+| `EXTRA_BACKENDS`          |         | Only for an image that you build from a source checkout, which has the backend sources and the build tools. A space separated list of backend folders to build on start, for example `EXTRA_BACKENDS="backend/python/diffusers"`. The released images cannot use it: install backends from the gallery instead (see [Extra backends](#extra-backends)) |
 | `LLAMACPP_GRPC_SERVERS`   |         | A list of llama.cpp workers to distribute the workload. For example `LLAMACPP_GRPC_SERVERS="address1:port,address2:port"` |
 
 Here is how to configure these variables:
@@ -236,6 +236,8 @@ You can use 'Extra-Usage' request header key presence ('Extra-Usage: true') to r
     "prompt_tokens": ...,
     "completion_tokens": ...,
     "total_tokens": ...,
+    // Present when the backend reports a prompt-cache hit (e.g. llama.cpp):
+    "prompt_tokens_details": { "cached_tokens": ... },
     // Extra-Usage header key will include these two float fields:
     "timing_prompt_processing: ...,
     "timing_token_generation": ...,
@@ -250,11 +252,16 @@ LocalAI can be extended with extra backends. The backends are implemented as `gR
 
 ### In runtime
 
-When using the `-core` container image it is possible to prepare the python backends you are interested into by using the `EXTRA_BACKENDS` variable, for instance:
+LocalAI installs a backend from the backend gallery the first time a model needs it. To install a backend before that, use the Backends page of the web interface, or `POST /backends/apply`. To install backends from the gallery when the container starts, list them in `LOCALAI_EXTERNAL_BACKENDS`, separated by commas:
 
 ```bash
-docker run --env EXTRA_BACKENDS="backend/python/diffusers" quay.io/go-skynet/local-ai:master
+docker run -d --name local-ai -p 8080:8080 \
+  -e LOCALAI_EXTERNAL_BACKENDS=diffusers \
+  -v localai-backends:/backends \
+  localai/localai:latest
 ```
+
+Mount `/backends` as a volume, so that the installed backends stay when you recreate the container.
 
 ## Concurrent requests
 
@@ -285,3 +292,16 @@ For detailed information on managing VRAM when running multiple models, see the 
 LocalAI will automatically discover the CPU flagset available in your host and will use the most optimized version of the backends.
 
 If you want to disable this behavior, you can set `DISABLE_AUTODETECT` to `true` in the environment variables.
+
+## Testing a gallery entry locally (gallery simulator)
+
+Gallery URLs that point at a loopback or private address are refused, so a gallery served from a local HTTP server cannot be used to test an entry. To check an entry before publishing it, send it to the simulator. It is administrator only, like `/models/apply`, and it fetches no local address: the entry and, if the entry has a `url:`, the content of the shared config travel in the request.
+
+```bash
+curl -s http://localhost:8080/models/simulate \
+  -H 'Content-Type: application/json' \
+  -d "$(jq -n --rawfile entry my-entry.yaml --rawfile base base/virtual.yaml \
+        '{entry: $entry, base_config: $base, probe: true}')"
+```
+
+The simulator runs the steps of an install up to the download, without writing anything: it parses the entry (a single entry or a list), merges it with its base config, validates the resulting model config, checks every file name and `sha256`, and returns the model config that would be written. With `probe: true` it also asks each http(s) file address whether it answers, through the same external URL policy as a download. Each entry in the response has `ok`, a list of `issues` (`error` or `warning`) and the list of `files`.

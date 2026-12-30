@@ -20,7 +20,7 @@ import (
 	"github.com/mudler/LocalAI/core/services/backendupdates"
 )
 
-// KindModel is the kind of every item, so the Updates page can merge the
+// KindModel is the kind of every item, so the Changes page can merge the
 // model rows with the backend rows.
 const KindModel = "model"
 
@@ -42,7 +42,8 @@ const (
 	StateUnknown = "unknown"
 	// StateGone: no configured gallery lists the entry any more.
 	StateGone = "gone"
-	// StateHeld: the owner holds this version; the update is not offered.
+	// StateHeld: the model is held at this version, by a person or a roll back.
+	// Only an upgrade of this one model that ends the hold runs.
 	StateHeld = "held"
 	// StateFailed: the last upgrade did not complete; the old version
 	// serves. Upgrade has the error, and a retry is possible.
@@ -69,7 +70,7 @@ const (
 )
 
 // Snapshot is the answer of GET /api/models/updates. Its shape follows
-// backendupdates.Snapshot so the Updates page reads both the same way.
+// backendupdates.Snapshot so the Changes page reads both the same way.
 type Snapshot struct {
 	// CheckedAt is the end of the last check; zero (omitted) before the
 	// first one.
@@ -97,12 +98,19 @@ type Item struct {
 	// upgrade. Models have no automatic update, so every update needs a
 	// person; this is not the backend rule, where the automatic update
 	// removes items from the digest.
-	NeedsPerson     bool   `json:"needsPerson"`
+	NeedsPerson bool `json:"needsPerson"`
+	// Dismissed is true when a person chose not to track this model (see
+	// Service.SetDismissed). It is set only on a model that waits for an
+	// adoption, and such a model never needs a person.
+	Dismissed       bool   `json:"dismissed,omitempty"`
 	Gallery         string `json:"gallery,omitempty"`
 	EntryName       string `json:"entryName,omitempty"`
 	InstalledDigest string `json:"installedDigest,omitempty"`
 	AvailableDigest string `json:"availableDigest,omitempty"`
 	Held            bool   `json:"held,omitempty"`
+	// HeldByRollback is true when the model is held because it was rolled
+	// back, not because a person held it.
+	HeldByRollback bool `json:"heldByRollback,omitempty"`
 	// ChangedFiles are the files the update adds, replaces or retires.
 	ChangedFiles []FileChange `json:"changedFiles,omitempty"`
 	// EditedKeys are the keys of the model config a person changed since the
@@ -162,4 +170,6 @@ type UpgradeStatus struct {
 	// Note says how the upgrade ran when that differs from what was asked
 	// (a canary strategy runs as stop and start until canary is available).
 	Note string `json:"note,omitempty"`
+	// Rollback is a roll back to the version before, not an upgrade.
+	Rollback bool `json:"rollback,omitempty"`
 }

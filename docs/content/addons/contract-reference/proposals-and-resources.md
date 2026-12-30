@@ -478,11 +478,19 @@ people or conversations, not part of the chat history and not sent to the model.
   deleted, that was edited in the store or that belongs to another person gets the denial of
   an unknown resource: the result of kind `error` with code `resource_unreachable`, from the
   owner and from every frontend. The reference stays and works again if the grant does.
-- With no selection the tool call returns a result of kind `error` and code
-  `select_resource`: no operation runs and the model is told to ask the person to choose.
+- With no selection the host first looks at what the person has. When the add-on declares a
+  resource listing (`capabilities.resources.list`) and the listing, cut to the resources the
+  agent of the chat may use, holds exactly one resource, the call uses it. The choice is not
+  stored as the selection, so the next call looks again, and a listing that fails or is cut
+  short never defaults. Otherwise (several, none, or no listing) the tool call returns a
+  result of kind `error` and code `select_resource`: no operation runs. Its note tells the
+  model to call the listing tool of the add-on and call again with the resource it needs, and
+  to ask the person only when the listing holds several or none. The note is in the language of
+  the request (see `request.language`) and uses the noun of the add-on in that language.
 - A refusal the model can act on is a result of kind `error`, never a raw error string.
   The codes are `invalid_request` (the add-on refused the call; a `message` carries its
-  short reason when it gave one, such as a missing training engine), `not_permitted` (the
+  reason when it gave one, such as a missing training engine: the first line of the add-on's
+  answer, printable ASCII only, at most 200 bytes), `not_permitted` (the
   person lacks a permission), `resource_unreachable` (no such resource, or no access; a read
   and a change are denied the same way, and the result does not tell a missing resource from
   one the person may not use) and
@@ -533,6 +541,22 @@ temporary artifact of the user who asked for it. It is not a shared file: the mo
 media, upload and agent file routes and the frontend code artifacts never see these
 bytes, and the existing file APIs are unchanged.
 
+A read tool that names no resource can return file outputs too, so an
+add-on without resources can give its own page a file. The page reads the artifact ID
+from the result, asks for the status until the state is `complete`, and then downloads
+it. Use the same operation ID for the same file: a repeat returns the same artifact and
+uses no more quota, so a page that is opened again does not fill the person's quota. The
+host does not look at the bytes again: the same operation ID and output handle return the
+old bytes even when the data changed, so a page that reads a changed file again needs a
+new operation ID. After an upgrade of the add-on the same request makes a new artifact. An
+older LocalAI denies such a read as a whole. The host also denies it, with the whole
+result, when:
+
+- the request is zero-retention (an incognito conversation), because the host keeps no
+  copy of its content;
+- the host gave the call a [credential]({{% relref "/addons/contract-reference/manifest-extensions" %}}#credentials-and-a-resource-list).
+  A `uiOnly` tool gets none, so use one for the files of a page.
+
 ### What the host does with an output
 
 1. The owner never returns the addon's output handle to a client. When a read result has
@@ -542,7 +566,8 @@ bytes, and the existing file APIs are unchanged.
    never names a file. The handle must be a valid ID of the contract; a URL or path in its
    place is refused and nothing is read.
 2. The artifact records the requesting principal, the source resources (the request's
-   resource, as the policy recorded it), the addon and its generation, the operation, the
+   resource, as the policy recorded it; for a read that names no resource, the add-on
+   itself, shown as the resource ID `*`), the addon and its generation, the operation, the
    sanitized name, the media type, the declared size and the expiry. The addon handle is
    kept only in memory while the copy runs; only a digest of it, with the principal and
    the operation, is stored so that a repeated request finds the same artifact.
@@ -559,6 +584,11 @@ bytes, and the existing file APIs are unchanged.
    resource, that the addon is installed, enabled and at the same generation, and that the
    artifact is not expired. Only then is it recorded as `complete` (metadata is written
    atomically with fsync, validated on load and never reset).
+
+For the source `*` there is no resource to read. The owner checks instead, at every point
+where it checks a source resource, that the account is current, that the user may use the
+add-on and that the add-on is not held for a backup, an upgrade, a restore or a purge.
+Taking the add-on away from a user cancels their running copies and downloads.
 
 Another user's artifact, an unknown ID, an expired one and a malformed one are the same
 `403`, so identifiers cannot be probed. Read access to the source resource does not give
@@ -614,8 +644,8 @@ refused.
 
 Quotas are enforced under one lock when the artifact is reserved, so concurrent requests
 cannot exceed them; a refusal reserves nothing. A quota refusal is `403`, a busy store is
-`503`. A repeated request (same principal, operation and output) returns the same
-artifact and uses no more quota.
+`503`. A repeated request (same principal, add-on, generation, operation and output)
+returns the same artifact and uses no more quota.
 
 ### Lifecycle
 

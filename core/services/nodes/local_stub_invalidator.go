@@ -19,9 +19,16 @@ import (
 // every node" ghost: /system reads the union and still sees the stub, while
 // /api/nodes/models reads the registry and correctly sees nothing.
 //
+// Only a stub is dropped. An entry that holds a process of this frontend is
+// not one.
+//
 // The stub is dropped only when the LAST replica is gone. While another node
 // still serves the model the frontend is right to consider it loaded, and each
 // request re-routes through SmartRouter to pick a live replica anyway.
+//
+// The hook runs only in the frontend that deleted the registry rows. The other
+// frontends drop their stubs when DistributedModelStore.Range finds that the
+// registry no longer holds the model.
 //
 // This deletes the store entry directly rather than going through
 // ShutdownModel: the replica is already gone from the registry, so there is
@@ -32,8 +39,16 @@ func NewLocalStubInvalidator(registry *NodeRegistry, store model.ModelStore) fun
 		if registry == nil || store == nil || modelID == "" {
 			return
 		}
-		if _, ok := store.Get(modelID); !ok {
+		m, ok := store.Get(modelID)
+		if !ok {
 			return // no local stub for this model, nothing to invalidate
+		}
+		// An entry with a process is the copy that this frontend runs itself
+		// (local_inference: auto), not a stub. It stays loaded whatever the
+		// workers do, and dropping the entry would leave the process running
+		// with nothing that can stop it.
+		if m.Process() != nil {
+			return
 		}
 
 		// Registry rows are the source of truth for "is this model loaded

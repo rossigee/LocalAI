@@ -2,12 +2,15 @@ package ollama
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 
 	"github.com/labstack/echo/v4"
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/schema"
+	"github.com/mudler/LocalAI/pkg/functions"
+	"github.com/mudler/LocalAI/pkg/utils"
 	"github.com/mudler/xlog"
 )
 
@@ -45,14 +48,29 @@ func applyOllamaOptions(opts *schema.OllamaOptions, cfg *config.ModelConfig) {
 	if opts.TopK != nil {
 		cfg.TopK = opts.TopK
 	}
+	if opts.MinP != nil {
+		cfg.MinP = opts.MinP
+	}
+	if opts.TypicalP != nil {
+		cfg.TypicalP = opts.TypicalP
+	}
 	if opts.NumPredict != nil {
 		cfg.Maxtokens = opts.NumPredict
+	}
+	if opts.Seed != nil {
+		cfg.Seed = opts.Seed
 	}
 	if opts.RepeatPenalty != 0 {
 		cfg.RepeatPenalty = opts.RepeatPenalty
 	}
 	if opts.RepeatLastN != 0 {
 		cfg.RepeatLastN = opts.RepeatLastN
+	}
+	if opts.PresencePenalty != 0 {
+		cfg.PresencePenalty = opts.PresencePenalty
+	}
+	if opts.FrequencyPenalty != 0 {
+		cfg.FrequencyPenalty = opts.FrequencyPenalty
 	}
 	if len(opts.Stop) > 0 {
 		cfg.StopWords = append(cfg.StopWords, opts.Stop...)
@@ -80,6 +98,57 @@ func applyOllamaOptions(opts *schema.OllamaOptions, cfg *config.ModelConfig) {
 	}
 }
 
+// applyOllamaFormat constrains the reply as Ollama's `format` asks: "json"
+// for any JSON value, or a JSON schema object the reply must follow. It builds
+// the same grammars as response_format on /v1/chat/completions, and hands the
+// backend the same response_format, so llama.cpp with jinja lets a thinking
+// model reason before the JSON constraint applies. Ollama tools are not passed
+// to the backend, so there is no tool grammar to conflict with it.
+func applyOllamaFormat(format any, cfg *config.ModelConfig) error {
+	switch f := format.(type) {
+	case nil:
+		return nil
+	case string:
+		switch f {
+		case "":
+			return nil
+		case "json":
+			setOllamaResponseFormat(cfg, functions.JSONBNF, map[string]any{"type": "json_object"})
+			return nil
+		}
+	case map[string]any:
+		data, err := json.Marshal(f)
+		if err != nil {
+			return fmt.Errorf("format: %w", err)
+		}
+		var item functions.Item
+		if err := json.Unmarshal(data, &item); err != nil {
+			return fmt.Errorf("format: %w", err)
+		}
+		grammar, err := cfg.SchemaGrammar(functions.JSONFunctionStructure{
+			AnyOf: []functions.Item{item},
+			Defs:  item.Defs,
+		})
+		if err != nil {
+			return fmt.Errorf("format: cannot build a grammar from the JSON schema: %w", err)
+		}
+		setOllamaResponseFormat(cfg, grammar, map[string]any{
+			"type":        "json_schema",
+			"json_schema": map[string]any{"schema": f},
+		})
+		return nil
+	}
+	return errors.New(`format must be "json" or a JSON schema object`)
+}
+
+// setOllamaResponseFormat sets the grammar together with the response_format it
+// was built from.
+func setOllamaResponseFormat(cfg *config.ModelConfig, grammar string, responseFormat map[string]any) {
+	cfg.Grammar = grammar
+	cfg.ResponseFormatMap = responseFormat
+	cfg.ResponseFormatGrammar = true
+}
+
 // ollamaMessagesToOpenAI converts Ollama messages to OpenAI-compatible messages
 func ollamaMessagesToOpenAI(messages []schema.OllamaMessage) []schema.Message {
 	var result []schema.Message
@@ -90,10 +159,15 @@ func ollamaMessagesToOpenAI(messages []schema.OllamaMessage) []schema.Message {
 			Content:       msg.Content,
 		}
 
-		// Convert base64 images to data URIs
+		// Backends take plain base64, as the OpenAI endpoints send it: a
+		// data URI prefix breaks their decoders.
 		for _, img := range msg.Images {
-			dataURI := fmt.Sprintf("data:image/png;base64,%s", img)
-			openAIMsg.StringImages = append(openAIMsg.StringImages, dataURI)
+			b64, err := utils.NormalizeInlineBase64(img)
+			if err != nil {
+				xlog.Warn("Skipping invalid image data", "error", err)
+				continue
+			}
+			openAIMsg.StringImages = append(openAIMsg.StringImages, b64)
 		}
 
 		result = append(result, openAIMsg)

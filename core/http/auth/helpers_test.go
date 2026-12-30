@@ -77,6 +77,8 @@ func newAuthTestApp(db *gorm.DB, appConfig *config.ApplicationConfig) *echo.Echo
 	e.POST("/mcp/chat/completions", ok)
 	e.GET("/api/settings", ok)
 	e.POST("/api/settings", ok)
+	// The hook of an event trigger: public only on its own route pattern.
+	e.POST("/api/chats/triggers/:id/hook", ok)
 
 	// Failover chain reads and the event stream: standard auth, no admin gate.
 	e.GET("/api/failover", ok)
@@ -99,6 +101,8 @@ func newCatchAllAuthTestApp(db *gorm.DB, appConfig *config.ApplicationConfig) *e
 	e.Use(auth.Middleware(db, appConfig))
 	e.Any("/", ok)
 	e.Any("/*", ok)
+	// The hook of an event trigger is public only on its own route pattern.
+	e.POST("/api/chats/triggers/:id/hook", ok)
 	return e
 }
 
@@ -160,6 +164,10 @@ func newAdminTestApp(db *gorm.DB, appConfig *config.ApplicationConfig) *echo.Ech
 	// Trace/log endpoints (admin only)
 	e.GET("/api/traces", ok, adminMw)
 	e.POST("/api/traces/clear", ok, adminMw)
+	e.GET("/api/load-outcomes", ok, adminMw)
+	e.POST("/api/load-outcomes/dismiss", ok, adminMw)
+	e.GET("/api/backend-runs", ok, adminMw)
+	e.POST("/api/backend-runs/dismiss", ok, adminMw)
 	e.GET("/api/backend-logs", ok, adminMw)
 	e.GET("/api/backend-logs/:modelId", ok, adminMw)
 

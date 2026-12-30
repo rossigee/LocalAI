@@ -29,6 +29,7 @@ var (
 	anthropicBaseURL  string
 	ollamaBaseURL     string
 	tmpDir            string
+	backendTempDir    string
 	backendPath       string
 	modelsPath        string
 	configPath        string
@@ -710,6 +711,26 @@ var _ = BeforeSuite(func() {
 				},
 			},
 		}
+		// Targets without parameters.model, each reached under its own name
+		// and under aliases. They share one backend process, so all those
+		// names must present the same model identity to it.
+		for _, target := range []string{"cp-noparam-target-first", "cp-noparam-alias-first"} {
+			cloudProxyConfigs = append(cloudProxyConfigs,
+				map[string]any{
+					"name":    target,
+					"backend": "cloud-proxy",
+					"proxy": map[string]any{
+						"mode":         "translate",
+						"provider":     "openai",
+						"upstream_url": cpOpenAIUpstream.URL() + "/v1/chat/completions",
+						"api_key_env":  "CLOUD_PROXY_E2E_OPENAI_KEY",
+					},
+				},
+				map[string]any{"name": target + "-a", "alias": target},
+				map[string]any{"name": target + "-b", "alias": target,
+					"profile": map[string]any{"system_prompt": "persona"}},
+			)
+		}
 		for _, cfg := range cloudProxyConfigs {
 			// A chat reports the window of its model, and the tool schemas
 			// of a chat do not fit in the 4096 default.
@@ -784,6 +805,13 @@ var _ = BeforeSuite(func() {
 	// Create application instance (GeneratedContentDir so sound-generation/TTS can write files the handler sends)
 	generatedDir := filepath.Join(tmpDir, "generated")
 	Expect(os.MkdirAll(generatedDir, 0750)).To(Succeed())
+	// The mock backend prints what it receives, so that the incognito specs see
+	// whether the output of a backend is kept.
+	Expect(os.Setenv("MOCK_BACKEND_PRINT_REQUESTS", "1")).To(Succeed())
+	// The backends keep their raw output below this directory.
+	backendTempDir = filepath.Join(tmpDir, "backend-tmp")
+	Expect(os.MkdirAll(backendTempDir, 0o750)).To(Succeed())
+	Expect(os.Setenv("LOCALAI_BACKEND_TEMP_DIR", backendTempDir)).To(Succeed())
 	localAIApp, err = localaiapp.New(
 		config.WithContext(appCtx),
 		config.WithSystemState(systemState),

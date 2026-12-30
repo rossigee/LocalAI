@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,7 +35,13 @@ const (
 type Strata struct {
 	base.SingleThread
 
+	// lifeMu serializes Load and the restart of a dead engine. They can run
+	// for minutes (a pack build takes up to two hours), so they must not hold
+	// mu: Status, Free and the request path only ever need mu, briefly.
+	lifeMu sync.Mutex
+
 	mu     sync.RWMutex
+	freed  uint64 // counts Free calls, so a Load that Free overtook can tell
 	eng    *engine
 	tok    Tokenizer
 	vision *imageEncoder
@@ -55,6 +64,9 @@ type Strata struct {
 	// Inkling seams: the tokenizer from the model files, and the engine's --info.
 	prepareInklingTokenizer func(inklingTokenizerJob) error
 	probeInklingInfo        func(enginePath string, args, env []string) (map[string]string, error)
+
+	// Glimmer seam: the tokenizer directory, made by the engine itself.
+	prepareGlimmerTokenizer func(glimmerTokenizerJob) error
 }
 
 func NewStrata() *Strata {
@@ -67,6 +79,7 @@ func NewStrata() *Strata {
 
 		prepareInklingTokenizer: prepareInklingTokenizer,
 		probeInklingInfo:        probeInklingInfo,
+		prepareGlimmerTokenizer: prepareGlimmerTokenizer,
 		newTokenizer: func(python, root, pack, family string, timeout time.Duration) (Tokenizer, error) {
 			return newHelperTokenizer(python, root, pack, family, timeout)
 		},
@@ -82,9 +95,16 @@ func (s *Strata) Load(opts *pb.ModelOptions) error {
 		return errors.New("strata: strata_root option (a Strata source checkout, used for its tokenizer and chat template) is required")
 	}
 
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+
+	// The previous model goes first, so its memory is free for the new one.
+	// From here until the swap below the backend reports no model, and the
+	// slow steps (pack build, tokenizer, engine start) run without mu.
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.freeLocked()
+	freedAt := s.freed
+	s.mu.Unlock()
 
 	if c.build != nil {
 		b := *c.build
@@ -106,20 +126,28 @@ func (s *Strata) Load(opts *pb.ModelOptions) error {
 		}
 	}
 
+	if c.glimmer != nil {
+		if err := s.prepareGlimmer(&c); err != nil {
+			return err
+		}
+	}
+
 	tok, err := s.newTokenizer(c.python, c.strataRoot, c.pack, c.family, c.readyTimeout)
 	if err != nil {
 		return fmt.Errorf("strata: %w", err)
 	}
-	eng, err := s.startEngine(engineConfig{
-		Path:         c.enginePath,
-		Args:         c.engineArgs(),
-		Env:          c.env,
-		ReadyTimeout: c.readyTimeout,
-		StopTimeout:  c.stopTimeout,
-	})
+	eng, err := s.startEngine(c.engineConfig())
 	if err != nil {
 		_ = tok.Close()
 		return fmt.Errorf("strata: %w", err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.freed != freedAt {
+		eng.close()
+		_ = tok.Close()
+		return errors.New("strata: the model was freed while it was loading")
 	}
 	s.eng, s.tok, s.ctxLen, s.cfg = eng, tok, eng.ctxLen, c
 	s.eos = map[int]bool{}
@@ -133,8 +161,8 @@ func (s *Strata) Load(opts *pb.ModelOptions) error {
 		s.eos[id] = true
 	}
 	s.padID, s.startID, s.padLiteral = -1, -1, nil
-	// Hy4 and Inkling: the engine reads pictures itself, so there is no encoder to start.
-	if c.hy4 == nil && c.inkling == nil && c.vision != nil {
+	// Hy4, Inkling and Glimmer: the engine reads pictures itself, so there is no encoder to start.
+	if c.hy4 == nil && c.inkling == nil && c.glimmer == nil && c.vision != nil {
 		s.vision = newImageEncoder(*c.vision)
 		if ids, err := tok.Encode(imagePadText, true); err == nil && len(ids) == 1 {
 			s.padID = ids[0]
@@ -144,8 +172,74 @@ func (s *Strata) Load(opts *pb.ModelOptions) error {
 		}
 		s.padLiteral, _ = tok.Encode(imagePadText, false)
 	}
-	xlog.Info("strata: engine ready", "context", eng.ctxLen, "stop_supported", eng.canStop, "vision", c.vision != nil || (c.hy4 != nil && c.hy4.useVision) || (c.inkling != nil && c.inkling.useVision))
+	xlog.Info("strata: engine ready", "context", eng.ctxLen, "stop_supported", eng.canStop, "vision", c.vision != nil || (c.hy4 != nil && c.hy4.useVision) || (c.inkling != nil && c.inkling.useVision) || c.glimmer.useVision())
 	return nil
+}
+
+func (c loadConfig) engineConfig() engineConfig {
+	return engineConfig{
+		Path:         c.enginePath,
+		Args:         c.engineArgs(),
+		Env:          c.env,
+		ReadyTimeout: c.readyTimeout,
+		StopTimeout:  c.stopTimeout,
+	}
+}
+
+// restartAttempts bounds how often one request tries to start the engine again.
+const restartAttempts = 2
+
+// restartEngine replaces an engine that has died with a new one started from
+// the saved load configuration. The model stays loaded in every other way (the
+// tokenizer, the image encoder, the end tokens), so only the process is new;
+// its conversation cache starts empty.
+//
+// It is single-flight: restarts and Load share lifeMu, so a second request
+// that finds the same dead engine waits for the first and then uses its result.
+// A failed restart leaves the dead engine in place; the next request tries
+// again.
+func (s *Strata) restartEngine(ctx context.Context, dead *engine) (*engine, error) {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+
+	s.mu.RLock()
+	cur, cfg := s.eng, s.cfg
+	s.mu.RUnlock()
+	if cur == nil {
+		return nil, grpcerrors.ModelNotLoaded(backendName)
+	}
+	if cur != dead && cur.alive() {
+		return cur, nil // another request, or a Load, already replaced it
+	}
+	xlog.Warn("strata: the engine is not running, starting it again", "pid", cur.pid())
+	cur.close() // reaps it if it is still being waited for
+
+	var (
+		eng *engine
+		err error
+	)
+	for attempt := 1; attempt <= restartAttempts; attempt++ {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
+		}
+		if eng, err = s.startEngine(cfg.engineConfig()); err == nil {
+			break
+		}
+		xlog.Warn("strata: the engine did not restart", "attempt", attempt, "error", err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("strata: the engine exited and could not be started again: %w", err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.eng != cur { // Free ran meanwhile
+		eng.close()
+		return nil, grpcerrors.ModelNotLoaded(backendName)
+	}
+	s.eng = eng
+	xlog.Info("strata: engine restarted", "context", eng.ctxLen)
+	return eng, nil
 }
 
 // defaultEOS finds the end-of-turn tokens of the model family by name, and
@@ -157,6 +251,8 @@ func defaultEOS(tok Tokenizer, family string) []int {
 		names, fallback = hy4EOSTexts, defaultHy4EOSIDs
 	case familyInkling:
 		names, fallback = inklingEOSTexts, defaultInklingEOSIDs
+	case familyGlimmer:
+		names, fallback = glimmerEOSTexts, defaultGlimmerEOSIDs
 	}
 	var out []int
 	for _, t := range names {
@@ -192,6 +288,22 @@ func (s *Strata) prepareHy4(c *loadConfig) error {
 	for _, n := range h.applyInfo(info) {
 		xlog.Info("strata: " + n)
 	}
+	return nil
+}
+
+// prepareGlimmer makes the tokenizer directory with the engine's own
+// --export-tokenizer. It sets the pack the tokenizer helper reads.
+func (s *Strata) prepareGlimmer(c *loadConfig) error {
+	g := c.glimmer
+	if c.strataRoot == "" {
+		return errors.New("strata: strata_root option (a Strata source checkout, used for its tokenizer and chat template) is required")
+	}
+	pack := glimmerPackDir(g.native)
+	job := glimmerTokenizerJob{native: g.native, pack: pack, engine: c.enginePath, env: c.env}
+	if err := s.prepareGlimmerTokenizer(job); err != nil {
+		return fmt.Errorf("strata: cannot make the tokenizer for %s: %w", filepath.Base(g.native), err)
+	}
+	c.pack = pack
 	return nil
 }
 
@@ -239,6 +351,7 @@ func (s *Strata) freeLocked() {
 func (s *Strata) Free() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.freed++
 	s.freeLocked()
 	return nil
 }
@@ -374,6 +487,8 @@ func (s *Strata) preparePrompt(tok Tokenizer, opts *pb.PredictOptions) (prepared
 			text = strings.ReplaceAll(text, marker, hy4ImageStartText+hy4ImagePadText+hy4ImageEndText)
 		case s.cfg.inkling != nil:
 			text = strings.ReplaceAll(text, marker, inklingImageText)
+		case s.cfg.glimmer != nil:
+			text = strings.ReplaceAll(text, marker, glimmerImageText)
 		default:
 			text = strings.ReplaceAll(text, marker, visionStartText+imagePadText+visionEndText)
 		}
@@ -483,12 +598,70 @@ func samplingKeys(opts *pb.PredictOptions) []string {
 	return k
 }
 
+// logitBiasKey turns the request's logit_bias (a JSON object of token id to
+// bias, as LocalAI sends it) into the engine's key, "logit_bias=id:bias,id:bias"
+// with the ids in ascending order. It returns "" when there is no bias. The
+// engine takes biases from -100 to 100, where -100 bans the token, and refuses
+// a repeated id.
+func logitBiasKey(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", nil
+	}
+	var m map[string]float64
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return "", fmt.Errorf("strata: logit_bias is not a JSON object of token id to bias: %w", err)
+	}
+	biases := make(map[int]float64, len(m))
+	for k, v := range m {
+		id, err := strconv.Atoi(k)
+		if err != nil || id < 0 {
+			return "", fmt.Errorf("strata: logit_bias: %q is not a token id", k)
+		}
+		if math.IsNaN(v) || v < -100 || v > 100 {
+			return "", fmt.Errorf("strata: logit_bias: the bias of token %d must be between -100 and 100", id)
+		}
+		if _, dup := biases[id]; dup {
+			return "", fmt.Errorf("strata: logit_bias: token %d is given twice", id)
+		}
+		biases[id] = v
+	}
+	if len(biases) == 0 {
+		return "", nil
+	}
+	ids := make([]int, 0, len(biases))
+	for id := range biases {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.Itoa(id) + ":" + strconv.FormatFloat(biases[id], 'g', -1, 64)
+	}
+	return "logit_bias=" + strings.Join(parts, ","), nil
+}
+
 // logprobsK is the number of alternatives to ask the engine for, or -1.
 func logprobsK(opts *pb.PredictOptions) int {
 	if opts.GetLogprobs() <= 0 && opts.GetTopLogprobs() <= 0 {
 		return -1
 	}
 	return min(int(opts.GetTopLogprobs()), maxLogprobs)
+}
+
+// noBiasEngine names the engine of this model when it has no logit_bias key
+// (the engine reads the key only on the pack path), or returns "".
+func (s *Strata) noBiasEngine() string {
+	switch {
+	case s.cfg.hy4 != nil:
+		return "the Hy4-Flash engine"
+	case s.cfg.inkling != nil:
+		return "the Inkling engine"
+	case s.cfg.glimmer != nil:
+		return "the Muse-Glimmer engine"
+	case s.cfg.noPackFlag:
+		return "the Qwen engine of a model that runs without a pack"
+	}
+	return ""
 }
 
 type runResult struct {
@@ -509,6 +682,11 @@ func (s *Strata) run(ctx context.Context, opts *pb.PredictOptions, emit func(raw
 	if err != nil {
 		return res, err
 	}
+	if !eng.alive() {
+		if eng, err = s.restartEngine(ctx, eng); err != nil {
+			return res, err
+		}
+	}
 	s.mu.RLock()
 	eos, ctxLen := s.eos, s.ctxLen
 	s.mu.RUnlock()
@@ -517,6 +695,21 @@ func (s *Strata) run(ctx context.Context, opts *pb.PredictOptions, emit func(raw
 	}
 	if len(opts.GetVideos()) > 0 || len(opts.GetAudios()) > 0 {
 		return res, errors.New("strata: video and audio input are not supported")
+	}
+
+	// Refuse what the engine would ignore: a request that is accepted and then
+	// answered without its logprobs or its bias is worse than an error.
+	biasKey, err := logitBiasKey(opts.GetLogitBias())
+	if err != nil {
+		return res, err
+	}
+	if biasKey != "" {
+		if name := s.noBiasEngine(); name != "" {
+			return res, fmt.Errorf("strata: logit_bias is not supported by %s", name)
+		}
+	}
+	if s.cfg.noPackFlag && logprobsK(opts) >= 0 {
+		return res, errors.New("strata: logprobs are not supported by the Qwen engine of a model that runs without a pack")
 	}
 
 	p, err := s.preparePrompt(tok, opts)
@@ -552,6 +745,18 @@ func (s *Strata) run(ctx context.Context, opts *pb.PredictOptions, emit func(raw
 				return res, errors.New("strata: this model cannot read images: the vision file is missing or the engine does not support it")
 			}
 			if imageKeys, release, err = directImageKeys("strata-inkling-images-", p.Images); err != nil {
+				return res, fmt.Errorf("strata: %w", err)
+			}
+		}
+	} else if s.cfg.glimmer != nil {
+		if logprobsK(opts) >= 0 {
+			return res, errors.New("strata: logprobs are not supported by the Muse-Glimmer engine")
+		}
+		if len(p.Images) > 0 {
+			if !s.cfg.glimmer.useVision() {
+				return res, errors.New("strata: this model cannot read images: the mmproj file is missing (or vision is off)")
+			}
+			if imageKeys, release, err = glimmerImageKeys(p.Images); err != nil {
 				return res, fmt.Errorf("strata: %w", err)
 			}
 		}
@@ -625,7 +830,11 @@ func (s *Strata) run(ctx context.Context, opts *pb.PredictOptions, emit func(raw
 		return nil
 	}
 
-	greq := genRequest{MaxNew: maxNew, Keys: append(samplingKeys(opts), imageKeys...), IDs: ids, Embeddings: embFile}
+	keys := append(samplingKeys(opts), imageKeys...)
+	if biasKey != "" {
+		keys = append(keys, biasKey)
+	}
+	greq := genRequest{MaxNew: maxNew, Keys: keys, IDs: ids, Embeddings: embFile}
 	if k >= 0 {
 		greq.Logprobs = &k
 	}

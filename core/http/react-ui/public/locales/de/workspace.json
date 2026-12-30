@@ -45,7 +45,8 @@
     },
     "ui": {
       "title": "Darstellung",
-      "lede": "So sieht LocalAI für dich aus. Änderungen werden sofort angezeigt; Speichern behält sie."
+      "lede": "So sieht LocalAI für dich aus. Änderungen werden sofort angezeigt; Speichern behält sie.",
+      "browserLede": "So sieht LocalAI in diesem Browser aus. Änderungen gelten sofort und werden hier gespeichert."
     },
     "shortcuts": {
       "title": "Kurzbefehle",
@@ -75,7 +76,8 @@
         "list": "Liste",
         "metric": "Kennzahl",
         "chats": "Letzte Chats",
-        "page": "Seite"
+        "page": "Seite",
+        "addon": "Add-on"
       },
       "left": "{{count}} übrig",
       "fromChats": "aus Chats",
@@ -197,6 +199,20 @@
         "nothingToRevert": "Es gibt keine frühere Version, zu der man zurückkehren könnte.",
         "revertFailed": "Das Zurücksetzen hat nicht funktioniert.",
         "removeFailed": "Die Seite konnte nicht von der Startseite entfernt werden."
+      },
+      "addon": {
+        "from": "Aus Add-ons",
+        "add": "Hinzufügen",
+        "addNamed": "{{name}} hinzufügen",
+        "loading": "Widget wird geladen",
+        "failed": "Dieses Widget wurde nicht geladen",
+        "retry": "Erneut versuchen",
+        "off": "{{name}} ist ausgeschaltet.",
+        "stopped": "{{name}} läuft nicht.",
+        "removed": "{{name}} ist nicht installiert, oder du darfst es nicht verwenden.",
+        "denied": "Du darfst keine Add-ons verwenden.",
+        "gone": "{{name}} bietet dieses Widget nicht mehr an.",
+        "remove": "Widget entfernen"
       }
     },
     "fields": {
@@ -241,8 +257,25 @@
         }
       },
       "ui": {
-        "theme": {
+        "palette": {
           "label": "Design",
+          "help": "Die Farben der Oberfläche. Jedes Design hat einen dunklen und einen hellen Modus.",
+          "options": {
+            "localai": "LocalAI",
+            "graphite": "Graphit",
+            "paper": "Papier",
+            "black": "Schwarz",
+            "high-contrast": "Hoher Kontrast",
+            "terminal": "Terminal",
+            "dusk": "Dämmerung",
+            "neon": "Neon",
+            "nord": "Nord",
+            "dracula": "Dracula",
+            "solarized": "Solarized"
+          }
+        },
+        "theme": {
+          "label": "Modus",
           "help": "System folgt der Einstellung deines Geräts.",
           "options": {
             "dark": "Dunkel",
@@ -274,6 +307,10 @@
           "label": "Hintergrund der Chats",
           "help": "Eine Farbe, ein Verlauf oder ein Bild aus deinen Dateien hinter deinen Chats. Andere Seiten bleiben unverändert."
         },
+        "pageBackground": {
+          "label": "Andere Seiten",
+          "help": "Gilt überall außer auf der Startseite und im Chat."
+        },
         "look": {
           "label": "Aussehen",
           "help": "Schrift, Ecken, Nachrichten und Code aus festen Listen."
@@ -296,7 +333,12 @@
     "details": "Details",
     "bg": {
       "kind": "Hintergrundtyp",
+      "shape": "Form",
+      "linear": "Linear",
+      "radial": "Radial",
+      "grain": "Körnung {{n}}%",
       "kinds": {
+        "theme": "Design",
         "none": "Keiner",
         "color": "Farbe",
         "gradient": "Verlauf",
@@ -327,7 +369,84 @@
       "pickFailed": "Der Ordner konnte nicht gelesen werden.",
       "pickEmpty": "Hier sind keine Bilder oder Ordner.",
       "pickEmptyVideo": "Keine Videos oder Ordner hier.",
-      "pickClose": "Schließen"
+      "pickClose": "Schließen",
+      "sheet": {
+        "title": "Hintergrund wählen",
+        "previewLabel": "Vorschau des Hintergrunds",
+        "hello": "Guten Morgen",
+        "intensity": "Stärke",
+        "blur": "Unschärfe",
+        "veil": "Schleier für den Text",
+        "grain": "Körnung",
+        "fitCover": "Füllen",
+        "fitContain": "Ganz zeigen",
+        "search": "Nach Namen suchen",
+        "filters": "Filter",
+        "filter": {
+          "all": "Alle",
+          "image": "Bilder",
+          "video": "Videos",
+          "mine": "Meine"
+        },
+        "sort": "Sortieren",
+        "sorts": {
+          "recent": "Neueste",
+          "name": "Name"
+        },
+        "shown": "{{shown}} von {{total}} angezeigt",
+        "loading": "Dateien werden geladen…",
+        "drop": "Zum Hochladen loslassen",
+        "loadMore": "Mehr laden",
+        "emptyTitle": "Keine Bilder oder Videos in deinen Dateien",
+        "emptyHint": "Zieh eine Datei hierher oder nutze Hochladen. Bilder (png, jpg, webp, gif, avif) und Videos (mp4, webm, mov) funktionieren; der Typ wird an der Datei erkannt.",
+        "uploadOne": "Datei hochladen",
+        "noMatch": "Keine Treffer für „{{q}}“",
+        "noneHere": "Noch nichts dieser Art.",
+        "listFailed": "Deine Dateien konnten nicht gelesen werden.",
+        "retry": "Erneut versuchen",
+        "gridLabel": "Verfügbare Hintergründe",
+        "keyMove": "bewegen",
+        "keyEnter": "Enter",
+        "keyChoose": "wählt",
+        "keySearch": "suchen",
+        "apply": "Übernehmen",
+        "cancel": "Abbrechen",
+        "notApplied": "Vorschau, noch nicht übernommen",
+        "uploading": "{{done}} von {{total}} wird hochgeladen…",
+        "videoBadge": "Video",
+        "kind": {
+          "image": "Bild",
+          "video": "Video"
+        },
+        "change": "Ändern",
+        "remove": "Entfernen",
+        "special": {
+          "upload": {
+            "name": "Hochladen",
+            "sub": "oder hierher ziehen"
+          },
+          "theme": {
+            "name": "Standard",
+            "sub": "Folgt dem Design"
+          },
+          "none": {
+            "name": "Keiner",
+            "sub": "Einfache Seite"
+          },
+          "color": {
+            "name": "Farbe",
+            "sub": "Einfarbig"
+          },
+          "gradient": {
+            "name": "Verlauf",
+            "sub": "Zwei Farben"
+          }
+        },
+        "uploadFailed_one": "{{count}} Datei konnte nicht hochgeladen werden.",
+        "uploadFailed_other": "{{count}} Dateien konnten nicht hochgeladen werden.",
+        "ignored_one": "{{count}} Datei übersprungen: nimm ein Bild oder ein Video.",
+        "ignored_other": "{{count}} Dateien übersprungen: nimm Bilder oder Videos."
+      }
     },
     "nav": {
       "title": "Navigation",
@@ -358,7 +477,8 @@
         "group": "Gruppe",
         "page": "Seite",
         "chat": "Chat",
-        "url": "Link"
+        "url": "Link",
+        "addon": "Add-on"
       },
       "add": {
         "page": "Seite",
@@ -562,7 +682,7 @@
   },
   "discovery": {
     "ex": {
-      "title": "Mach LocalAI zu deinem",
+      "title": "Mach {{appName}} zu deinem",
       "lede": "Sag es im Chat. Der Assistent speichert es, und du kannst es ändern oder rückgängig machen.",
       "hide": "Ausblenden",
       "hiddenToast": "Beispiele ausgeblendet.",
@@ -664,8 +784,8 @@
       "new": "Hinweise auf Neues",
       "newHint": "Ein kurzes „Neu“-Label in der Seitenleiste, wenn etwas zum ersten Mal erscheint.",
       "examples": "Beispiele auf Home",
-      "examplesShown": "Die Karten „Mach LocalAI zu deinem“ erscheinen auf Home, solange du noch etwas ausprobieren kannst.",
-      "examplesHidden": "Du hast die Karten „Mach LocalAI zu deinem“ ausgeblendet.",
+      "examplesShown": "Die Karten „Mach {{appName}} zu deinem“ erscheinen auf Home, solange du noch etwas ausprobieren kannst.",
+      "examplesHidden": "Du hast die Karten „Mach {{appName}} zu deinem“ ausgeblendet.",
       "showExamples": "Beispiele wieder anzeigen",
       "examplesBack": "Die Beispiele sind wieder auf Home.",
       "dismissed": "Was der Assistent gelernt hat",
@@ -680,10 +800,17 @@
   "tabs": {
     "shared": "Geteilt",
     "trashCount_one": "{{count}} Element im Papierkorb",
-    "trashCount_other": "{{count}} Elemente im Papierkorb"
+    "trashCount_other": "{{count}} Elemente im Papierkorb",
+    "label": "Ansichten",
+    "files": "Dateien",
+    "trash": "Papierkorb",
+    "history": "Verlauf"
   },
   "trash": {
-    "empty": "Der Papierkorb ist leer.",
+    "loadMore": "Mehr laden",
+    "previewFailed": "Die Löschvorschau konnte nicht geladen werden.",
+    "empty": "Keine Elemente zum Wiederherstellen.",
+    "nothingToPurge": "Keine Elemente zum endgültigen Löschen.",
     "restore": "Wiederherstellen",
     "emptyAll": "Papierkorb leeren",
     "purge": "Endgültig löschen",
@@ -702,7 +829,8 @@
     "confirmOne": {
       "title": "Endgültig löschen?",
       "message": "{{path}}: Dadurch werden {{what}} samt früherer Versionen endgültig gelöscht. Das lässt sich nicht rückgängig machen."
-    }
+    },
+    "restoring": "Wird wiederhergestellt …"
   },
   "shared": {
     "adminTitle": "Geteilte Ordner",
@@ -783,8 +911,6 @@
     "noText": "Diese Datei enthält keinen Text.",
     "slide": "Folie {{n}}",
     "notes": "Sprechernotizen",
-    "pdfTitle": "PDF {{name}}",
-    "pdfFallback": "Wenn das PDF hier nicht erscheint, lade es herunter.",
     "htmlTitle": "Vorschau von {{name}}",
     "imageFailed": "Das Bild konnte nicht angezeigt werden.",
     "zoomIn": "In voller Größe zeigen",
@@ -797,7 +923,8 @@
     "officeTooLarge": "Diese Datei ist größer als {{size}} und zu groß zum Zeichnen, stattdessen wird der Text angezeigt.",
     "slideOf": "Folie {{n}} von {{total}}",
     "prevSlide": "Vorherige Folie",
-    "nextSlide": "Nächste Folie"
+    "nextSlide": "Nächste Folie",
+    "expand": "Vollbild"
   },
   "managed": {
     "group": "Von LocalAI verwaltet",
@@ -944,7 +1071,9 @@
     "everywhere": "Alle Dateien nach „{{query}}“ durchsuchen",
     "everywhereShort": "Alle Dateien durchsuchen",
     "noMatch": "Nichts in diesem Ordner passt zu „{{query}}“.",
-    "clear": "Filter löschen"
+    "clear": "Filter löschen",
+    "label": "Durchsuchen Sie Ihre Dateien",
+    "none": "Nichts gefunden."
   },
   "emptyHome": {
     "title": "Hier liegen deine Dateien"
@@ -1280,5 +1409,21 @@
   },
   "projectMark": {
     "open": "Projekt {{name}} öffnen"
+  },
+  "extracting": "Wird entpackt …",
+  "title": "Dateien",
+  "home": "Startseite",
+  "breadcrumb": "Ordnernpfad",
+  "upload": "Hochladen",
+  "newFolder": "Neuer Ordner",
+  "folderName": "Ordnername",
+  "download": "Herunterladen",
+  "rename": "Umbenennen",
+  "delete": "In den Papierkorb",
+  "dismiss": "Ausblenden",
+  "history": {
+    "empty": "Noch keine Änderungen.",
+    "undo": "Rückgängig",
+    "agent": "Chat"
   }
 }

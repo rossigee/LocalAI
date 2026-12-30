@@ -1,5 +1,6 @@
 import { test, expect } from './coverage-fixtures.js'
 import { holdHomeFiles, unlockHomeFiles } from './home-files-lock.js'
+import { mockHome, noWellKnown } from './home-fixtures.js'
 
 // The background of the Home page, kept in homeBackground of ui.json: written
 // by the assistant (a plain file write) or by the Appearance editor, shown on
@@ -91,21 +92,26 @@ test('home background: the Appearance editor picks a gradient and a picture, kee
   const field = card.getByTestId('wk-field-ui-homeBackground')
   await expect(field).toBeVisible()
 
-  await field.getByTestId('wk-bg-kind-gradient').click()
-  await field.getByTestId('wk-bg-angle').fill('90')
+  // The picker sheet: a gradient tile, then a picture from the Pictures folder.
+  await field.getByTestId('wk-bg-change').click()
+  const sheet = page.getByTestId('wk-bg-sheet')
+  await sheet.getByTestId('wk-bg-tile-gradient').click()
+  await sheet.getByTestId('wk-bg-angle').fill('90')
+  await sheet.getByTestId('wk-bg-apply').click()
   await card.getByTestId('wk-save-ui').click()
   await expect.poll(async () => (await read(request, 'ui')).data.homeBackground?.gradient?.angle).toBe(90)
   let saved = (await read(request, 'ui')).data
   expect(saved.x_mood).toBe('calm')
   expect(saved.theme).toBe('dark')
 
-  await field.getByTestId('wk-bg-kind-image').click()
-  await expect(field.getByTestId('wk-bg-picker')).toBeVisible()
-  await field.getByTestId('wk-bg-picker').getByRole('button', { name: /Pictures/ }).click()
-  await field.getByTestId('wk-bg-pick-sky.png').click()
-  await expect(field.getByTestId('wk-bg-image')).toHaveValue('Pictures/sky.png')
-  await field.getByTestId('wk-bg-fit').selectOption('contain')
-  // The preview draws the same layers as Home, so it must be laid out on this page too.
+  await field.getByTestId('wk-bg-change').click()
+  await sheet.getByTestId('wk-bg-pick-sky.png').click()
+  await sheet.getByTestId('wk-bg-fit-contain').click()
+  await sheet.getByTestId('wk-bg-apply').click()
+  await expect(field.getByTestId('wk-bg-name')).toHaveText('sky.png')
+  // The card preview draws the same layers as Home, so it must be laid out on this page too.
+  // The new picture fades in over the old one, which is then removed.
+  await expect(field.getByTestId('wk-bg-preview').locator('.bg-layer__art')).toHaveCount(1)
   await expect(field.getByTestId('wk-bg-preview').locator('.bg-layer__art')).toHaveCSS('position', 'absolute')
   await card.getByTestId('wk-save-ui').click()
   await expect.poll(async () => (await read(request, 'ui')).data.homeBackground?.image).toBe('Pictures/sky.png')
@@ -114,12 +120,11 @@ test('home background: the Appearance editor picks a gradient and a picture, kee
   expect(saved.homeBackground.gradient).toBeUndefined()
   expect(saved.x_mood).toBe('calm')
 
-  // A typed path that is not allowed says so and is not saved.
-  await field.getByTestId('wk-bg-image').fill('../secret.png')
-  await expect(field.getByTestId('wk-bg-image-error')).toBeVisible()
-  await card.getByTestId('wk-save-ui').click()
-  await expect(card.getByTestId('wk-problem-ui')).toBeVisible()
-  expect((await read(request, 'ui')).data.homeBackground.image).toBe('Pictures/sky.png')
+  // Cancel leaves the background as it was.
+  await field.getByTestId('wk-bg-change').click()
+  await sheet.getByTestId('wk-bg-tile-none').click()
+  await sheet.getByTestId('wk-bg-cancel').click()
+  await expect(field.getByTestId('wk-bg-name')).toHaveText('sky.png')
 
   await field.getByTestId('wk-bg-clear').click()
   await card.getByTestId('wk-save-ui').click()
@@ -131,9 +136,66 @@ test('home background: the editor shows what the assistant wrote and keeps unkno
   await upload(request, '/LocalAI/ui.json', { homeBackground: { color: '#445566', x_future: 1 } })
   await page.goto('/app/account?tab=appearance')
   const card = page.getByTestId('wk-card-ui')
-  await expect(card.getByTestId('wk-bg-color')).toHaveValue('#445566')
-  await card.getByTestId('wk-bg-opacity').fill('0.5')
+  await expect(card.getByTestId('wk-bg-name')).toHaveText('#445566')
+  await card.getByTestId('wk-bg-change').click()
+  await page.getByTestId('wk-bg-opacity').fill('0.5')
+  await page.getByTestId('wk-bg-apply').click()
   await card.getByTestId('wk-save-ui').click()
   await expect.poll(async () => (await read(request, 'ui')).data.homeBackground?.opacity).toBe(0.5)
   expect((await read(request, 'ui')).data.homeBackground).toEqual({ color: '#445566', x_future: 1, opacity: 0.5 })
+})
+
+test('home background: opening the memory strip of a cluster does not resize the background, and it stays in view on scroll', async ({ page }) => {
+  const GB = 1024 ** 3
+  const nodes = Array.from({ length: 6 }, (_, i) => ({
+    id: `n${i}`, name: `worker-${i}`, node_type: 'backend', status: 'healthy', total_vram: 24 * GB, available_vram: 12 * GB,
+  }))
+  const loaded = Array.from({ length: 6 }, (_, i) => ({ id: `model-${i}`, backend: 'llama-cpp' }))
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await mockHome(page, { features: { distributed: true, localai_assistant: true, agents: true, mcp: true }, nodes, loaded })
+  await noWellKnown(page, 'home', 'commands')
+  await page.route('**/api/chats/wellknown/ui', route => route.fulfill({
+    json: { name: 'ui', path: '/LocalAI/ui.json', exists: true, version: 1, rev: 1, valid: true, data: { homeBackground: { gradient: { from: '#0f172a', to: '#3b82f6', angle: 135 } } } },
+  }))
+  await page.goto('/app')
+  await expect(page.getByTestId('home-stat-nodes')).toHaveText('6/6', { timeout: 15_000 })
+  const art = homeBg(page)
+  const before = await art.boundingBox()
+  expect(Math.round(before.height)).toBe(800)
+
+  await expect(page.locator('.home-nodes li')).toHaveCount(6)
+  expect(await art.boundingBox()).toEqual(before)
+
+  // The page is now taller than the window: the art keeps to the window.
+  await page.evaluate(() => window.scrollTo(0, 300))
+  await expect.poll(async () => Math.round((await art.boundingBox()).y)).toBe(0)
+})
+
+test('other pages share a radial background and grain independently of Home', async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/app/account?tab=appearance')
+  const card = page.getByTestId('wk-card-ui')
+  const field = card.getByTestId('wk-field-ui-pageBackground')
+  const tabs = page.locator('.ac-page > [role="tablist"]')
+  expect(await tabs.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+
+  await field.getByTestId('wk-pageBackground-change').click()
+  const sheet = page.getByTestId('wk-pageBackground-sheet')
+  await expect(sheet.getByTestId('wk-pageBackground-grain')).toHaveValue('0.12')
+  await sheet.getByTestId('wk-pageBackground-tile-gradient').click()
+  await sheet.getByTestId('wk-pageBackground-shape').selectOption('radial')
+  await expect(sheet.getByTestId('wk-pageBackground-angle')).toHaveCount(0)
+  await sheet.getByTestId('wk-pageBackground-grain').fill('0.3')
+  await sheet.getByTestId('wk-pageBackground-apply').click()
+  const art = field.getByTestId('wk-pageBackground-preview').locator('.bg-layer__art')
+  await expect(art).toHaveCount(1)
+  await expect(art).toHaveCSS('background-image', /radial-gradient/)
+  await card.getByTestId('wk-save-ui').click()
+  await expect.poll(async () => (await read(request, 'ui')).data.pageBackground?.grain).toBe(0.3)
+  await page.goto('/app/models')
+  await expect(page.getByTestId('page-bg-art')).toHaveCSS('background-image', /radial-gradient/)
+  await expect(page.getByTestId('page-bg').locator('.bg-layer__grain')).toBeVisible()
+  await page.goto('/app')
+  await expect(page.locator('.home-page .bg-layer--theme')).toBeVisible()
+  await expect(page.getByTestId('page-bg')).toHaveCount(0)
 })

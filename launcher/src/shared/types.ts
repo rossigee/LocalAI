@@ -38,6 +38,21 @@ export interface LauncherInfo {
   sandboxed: boolean
   /** Set when launcher.json could not be used at start and defaults were loaded. Never holds file content. */
   configNotice?: { status: 'recovered'; reason: string }
+  /** The application ID of an app that has one (the Android app). The desktop sends none. */
+  applicationId?: string
+  /** What this app can do. Missing (an older main process) means the desktop set. */
+  capabilities?: Capabilities
+}
+
+export interface Capabilities {
+  /** The app runs and manages a LocalAI server on this device. */
+  localServer: boolean
+  /** Servers can be added with an invite link. */
+  p2p: boolean
+  /** How the app updates itself. */
+  selfUpdate: 'electron' | 'apk' | 'none'
+  /** The platform can scan a QR code. */
+  qrScan: boolean
 }
 
 // ---- server install -------------------------------------------------------
@@ -271,9 +286,46 @@ export interface EnvVarsView {
   storage: SecretStorageView
 }
 
-export type EnvVarFailReason = 'name-format' | 'name-length' | 'name-controlled' | 'value-length' | 'too-many'
+export type EnvVarFailReason = 'name-format' | 'name-length' | 'name-controlled' | 'name-has-setting' | 'value-length' | 'too-many'
 
 export type EnvVarResult = { ok: true; view: EnvVarsView } | { ok: false; reason: EnvVarFailReason }
+
+// ---- server settings --------------------------------------------------------
+
+/** Changes by flag: a form value, or null to go back to the server default. */
+export type ServerSettingsChanges = Record<string, string | null>
+
+export interface ServerSettingsView {
+  /** The saved values by flag, startup and runtime. Credentials are not here. */
+  values: Record<string, string>
+  /** The credentials that have a saved value. */
+  secretsSet: string[]
+  /** Options the screen cannot change: the system environment or a user variable sets them. No credential values. */
+  locked: Record<string, { by: 'system' | 'variable'; value?: string }>
+  running: boolean
+  restartRequired: boolean
+  runtimeUnreadable: boolean
+  /** The user turned runtime_settings.json off. */
+  runtimeDisabled: boolean
+  storage: SecretStorageView
+}
+
+export type SaveServerSettingsResult =
+  | { ok: true; view: ServerSettingsView; nextStart: boolean }
+  | { ok: false; reason: 'invalid' | 'locked' | 'needs' | 'server'; flag?: string }
+
+export interface CommandPreview {
+  /** What the launcher runs, credentials masked. */
+  launcher: string
+  /** The same with the runtime settings as flags, for a terminal. */
+  terminal: string
+  /** The runtime settings the server reads from its file, credentials masked. */
+  runtime: Record<string, unknown>
+  /** Names of the user's extra variables. */
+  variables: string[]
+  /** Variables of the system environment that set an option. */
+  system: string[]
+}
 
 // ---- sandbox --------------------------------------------------------------
 
@@ -403,7 +455,7 @@ export type LayoutMode = 'shell-only' | 'webui'
 export type DotTone = 'ok' | 'busy' | 'failed' | 'stopped'
 
 /** Shell screens that cover the WebUI view (which stays alive underneath). */
-export type ShellScreen = 'logs' | 'settings' | 'connect'
+export type ShellScreen = 'logs' | 'settings' | 'connect' | 'install'
 
 /**
  * Where the WebUI is shown. `browser`: the user chose the system browser
@@ -474,7 +526,7 @@ export interface WebuiViewState {
   remote: RemoteStatusView | null
 }
 
-/** The remote server of the window does not answer (see main/remoteMonitor.ts). */
+/** The remote server of the window does not answer (see core/remoteMonitor.ts). */
 export interface RemoteStatusView {
   kind: 'unreachable'
   /** A short plain reason: "timed out", "refused", "name not found", "network", "not LocalAI", "certificate". */
@@ -522,6 +574,8 @@ export interface ServerRowView {
   checkedAt?: number
   /** Set for a server over P2P: the state of its forwarder. */
   p2p?: TunnelStatusView
+  /** Set for a server over P2P: its peer ID, so an invite of a saved server is recognised. */
+  peer?: string
 }
 
 /** The switch to another server is under way (the calm "Opening X" card). */
@@ -580,9 +634,15 @@ export type InviteFailReason =
   | 'open-relay'
   | 'no-binary'
   | 'pair-failed'
+  | 'needs-relay'
 
 export type AddServerByInviteResult =
-  | { ok: true; view: ServersView; id: string; phrase: string; opened: boolean }
+  /**
+   * `routesUpdated`: the invite names a server that is already saved. The
+   * code was not used (`phrase` is empty); the routes of the link replaced
+   * the saved ones. The invite stays pending until its owner cancels it.
+   */
+  | { ok: true; view: ServersView; id: string; phrase: string; opened: boolean; routesUpdated?: boolean }
   | { ok: false; reason: InviteFailReason | ServerFailReason; detail?: string }
 
 /** The forwarder of a server over P2P. */
@@ -591,6 +651,8 @@ export interface TunnelStatusView {
   /** direct, hole_punched or relayed. */
   path?: string
   error?: string
+  /** A stable error code: `needs_relay` when only a relay can reach the server. */
+  code?: string
 }
 
 export interface UpdateServerInput {
@@ -734,6 +796,9 @@ export interface LauncherApi {
   copyApiKey(format?: CopyKeyFormat): Promise<CopyKeyResult>
   /** Names only; values never leave the main process. */
   getEnvVars(): Promise<EnvVarsView>
+  getServerSettings(): Promise<ServerSettingsView>
+  saveServerSettings(changes: ServerSettingsChanges): Promise<SaveServerSettingsResult>
+  previewServerCommand(changes: ServerSettingsChanges): Promise<CommandPreview>
   setEnvVar(name: string, value: string): Promise<EnvVarResult>
   deleteEnvVar(name: string): Promise<EnvVarsView>
   getSecretStorageState(): Promise<SecretStorageView>

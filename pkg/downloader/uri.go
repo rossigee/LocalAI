@@ -204,6 +204,27 @@ func (uri URI) ReadWithCallback(basePath string, f func(url string, i []byte) er
 }
 
 func (uri URI) ReadWithAuthorizationAndCallback(ctx context.Context, basePath string, authorization string, f func(url string, i []byte) error) error {
+	return uri.read(ctx, basePath, authorization, downloadHTTPClient(), f)
+}
+
+// ReadExternalWithCallback reads uri like ReadWithAuthorizationAndCallback,
+// but an HTTP(S) request goes through a client limited to the external URL
+// policy of httpclient.WithExternalOnly: every redirect hop is checked again,
+// and the connection goes to an address that was checked, so neither a
+// redirect nor a second DNS answer can reach a loopback, private, link-local
+// or metadata address. A caller that validated the URL before the read needs
+// this, because net/http follows redirects without asking the caller.
+//
+// When HTTP_PROXY, HTTPS_PROXY and NO_PROXY send a request to a proxy, the
+// request goes through the proxy (httpclient.WithEnvironmentProxy). Its URL
+// and every redirect hop are still checked, but the proxy makes the
+// connection, so the address is not pinned. Local file reads behave as in
+// ReadWithAuthorizationAndCallback.
+func (uri URI) ReadExternalWithCallback(ctx context.Context, basePath string, f func(url string, i []byte) error) error {
+	return uri.read(ctx, basePath, "", externalReadHTTPClient(), f)
+}
+
+func (uri URI) read(ctx context.Context, basePath string, authorization string, client *http.Client, f func(url string, i []byte) error) error {
 	url := uri.ResolveURL()
 
 	if strings.HasPrefix(string(uri), LocalPrefix) {
@@ -246,7 +267,7 @@ func (uri URI) ReadWithAuthorizationAndCallback(ctx context.Context, basePath st
 		req.Header.Add("Authorization", authorization)
 	}
 
-	response, err := downloadHTTPClient().Do(req)
+	response, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -536,6 +557,43 @@ func downloadHTTPClient() *http.Client {
 	return downloadClientCached
 }
 
+// externalReadClient is the shared client of ReadExternalWithCallback. It is
+// cached for the same reason as downloadClient: connection pooling.
+var (
+	externalReadClientMu      sync.Mutex
+	externalReadClientCached  *http.Client
+	externalReadClientTimeout time.Duration
+)
+
+// externalReadTransport returns the base transport of externalReadHTTPClient.
+// The transport httpclient builds for WithExternalOnly dials only addresses
+// that pass the external URL policy. With WithEnvironmentProxy, a request that
+// HTTP_PROXY, HTTPS_PROXY and NO_PROXY send to a proxy goes there instead,
+// after its URL is checked. Tests replace it to reach an in-process server.
+var externalReadTransport = func(headerTimeout time.Duration) http.RoundTripper {
+	return httpclient.New(httpclient.WithExternalOnly(), httpclient.WithEnvironmentProxy(), httpclient.WithResponseHeaderTimeout(headerTimeout)).Transport
+}
+
+func externalReadHTTPClient() *http.Client {
+	externalReadClientMu.Lock()
+	defer externalReadClientMu.Unlock()
+	if externalReadClientCached == nil || externalReadClientTimeout != DownloadResponseHeaderTimeout {
+		externalReadClientTimeout = DownloadResponseHeaderTimeout
+		base := externalReadTransport(externalReadClientTimeout)
+		// The credentials wrapper keeps stored credentials working for these
+		// reads. It only adds headers and hands the request to base, so the
+		// validated dial of base stays in place. httpclient leaves a custom
+		// transport alone, which is why the dial check lives in base.
+		externalReadClientCached = httpclient.New(
+			httpclient.WithFollowRedirects(),
+			httpclient.WithExternalOnly(),
+			httpclient.WithEnvironmentProxy(),
+			httpclient.WithTransport(credentials.Transport(base)),
+		)
+	}
+	return externalReadClientCached
+}
+
 func newDownloadRequest(
 	ctx context.Context,
 	method string,
@@ -614,6 +672,14 @@ func (u URI) ContentLength(ctx context.Context) (int64, error) {
 	if resp2.StatusCode != http.StatusPartialContent && resp2.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("Range request %s: status %d", urlStr, resp2.StatusCode)
 	}
+	if resp2.StatusCode == http.StatusOK {
+		// The server ignored the Range header and is sending the whole body,
+		// so its Content-Length is the size of the resource.
+		if resp2.ContentLength >= 0 {
+			return resp2.ContentLength, nil
+		}
+		return 0, fmt.Errorf("Range request %s: server ignored Range and sent no Content-Length", urlStr)
+	}
 	cr := resp2.Header.Get("Content-Range")
 	// Content-Range: bytes 0-0/12345
 	if cr == "" {
@@ -636,6 +702,8 @@ func (uri URI) DownloadFile(filePath, sha string, fileN, total int, downloadStat
 
 func (uri URI) DownloadFileWithContext(ctx context.Context, filePath, sha string, fileN, total int, downloadStatus func(string, string, string, float64), opts ...DownloadOption) error {
 	dopts := applyDownloadOptions(opts)
+	// Hex digests are case-insensitive; the computed ones below are lower case.
+	sha = strings.ToLower(sha)
 	url := uri.ResolveURL()
 	if uri.LooksLikeOCI() {
 
@@ -700,7 +768,7 @@ func (uri URI) DownloadFileWithContext(ctx context.Context, filePath, sha string
 			}
 			pinned := pinnedImageRef(url, digest.String())
 			if verr := dopts.verifier.VerifyImage(ctx, pinned); verr != nil {
-				return fmt.Errorf("image verification failed for %q: %w", url, verr)
+				return asIntegrity(fmt.Errorf("image verification failed for %q: %w", url, verr))
 			}
 			xlog.Info("Image signature verified", "ref", pinned)
 		}
@@ -997,7 +1065,7 @@ func (uri URI) DownloadFileWithContext(ctx context.Context, filePath, sha string
 		if calculatedSHA != sha {
 			xlog.Debug("SHA mismatch for file", "file", filePath, "calculated", calculatedSHA, "metadata", sha)
 			_ = removePartialFile(tmpFilePath)
-			return asTransient(fmt.Errorf("SHA mismatch for file %q ( calculated: %s != metadata: %s )", filePath, calculatedSHA, sha))
+			return asTransient(asIntegrity(fmt.Errorf("SHA mismatch for file %q ( calculated: %s != metadata: %s )", filePath, calculatedSHA, sha)))
 		}
 	} else {
 		// Visible at the default log level so missing-digest configs are

@@ -7,28 +7,29 @@
   "resourceGpu": "GPU",
   "resourceRam": "RAM",
   "greeting": {
-    "morning": "Good morning",
-    "afternoon": "Good afternoon",
-    "evening": "Good evening",
-    "night": "Working late"
+    "morning": "Guten Morgen",
+    "afternoon": "Guten Nachmittag",
+    "evening": "Guten Abend",
+    "night": "Spätschicht"
   },
   "statusLine": {
-    "modelsLoaded_one": "{{count}} model loaded",
-    "modelsLoaded_other": "{{count}} models loaded",
-    "noModelsLoaded": "No models loaded",
-    "nodes_one": "{{count}} node",
-    "nodes_other": "{{count}} nodes",
+    "modelsLoaded_one": "{{count}} Modell geladen",
+    "modelsLoaded_other": "{{count}} Modelle geladen",
+    "noModelsLoaded": "Keine Modelle geladen",
+    "nodes_one": "{{count}} Knoten",
+    "nodes_other": "{{count}} Knoten",
     "loadedLabel": "Loaded",
     "nodesLabel": "Nodes"
   },
   "assistant": {
-    "title": "LocalAI per Chat verwalten",
-    "description": "Modelle installieren, Backends wechseln, Konfigurationen bearbeiten und Status prüfen — durch Gespräche mit LocalAI.",
+    "title": "{{appName}} per Chat verwalten",
+    "description": "Modelle installieren, Backends wechseln, Konfigurationen bearbeiten und Status prüfen — durch Gespräche mit {{appName}}.",
     "open": "Assistent öffnen",
-    "tooltip": "LocalAI per Chat verwalten",
+    "tooltip": "{{appName}} per Chat verwalten",
     "noModel": "Wähle zuerst ein Chat-Modell.",
     "startFailed": "Der Assistenten-Chat konnte nicht gestartet werden: {{message}}",
-    "chatTitle": "LocalAI-Assistent"
+    "chatTitle": "{{appName}}-Assistent",
+    "dismiss": "Ausblenden"
   },
   "input": {
     "placeholder": "Nachricht...",
@@ -45,7 +46,21 @@
     "dictateEmpty": "Keine Sprache erkannt.",
     "dictateFailed": "Umwandlung fehlgeschlagen: {{error}}",
     "dictateNoMic": "Mikrofon nicht verfügbar: {{error}}",
-    "pdfScannedAsImages": "{{name}} hat keine Textebene (Scan). {{count}} von {{total}} Seiten als Bilder für ein Bildmodell angehängt."
+    "pdfScannedAsImages": "{{name}} hat keine Textebene (Scan). {{count}} von {{total}} Seiten als Bilder für ein Bildmodell angehängt.",
+    "pdfReadFailed": "Text konnte aus {{name}} nicht gelesen werden. Möglicherweise ist er gescannt, verschlüsselt oder beschädigt.",
+    "placeholderFirstRun": "Installieren Sie ein Modell, um mit dem Chatten zu beginnen",
+    "label": "Nachricht",
+    "slashHint": "Geben Sie <kbd>/</kbd> für Aktionen ein",
+    "enterHint": "Enter zum Senden, Shift+Enter für eine neue Zeile",
+    "send": "Senden",
+    "removeFile": "{{name}} entfernen",
+    "stop": "Stopp",
+    "examples": {
+      "summary": "Fasse dieses Dokument in fünf Punkten zusammen",
+      "email": "Schreibe eine E-Mail, um das Meeting zu verschieben",
+      "explain": "Erkläre mir diesen Fehler Schritt für Schritt",
+      "outline": "Entwirf eine Gliederung für die Präsentation"
+    }
   },
   "quickLinks": {
     "manageByChat": "Per Chat verwalten",
@@ -60,7 +75,11 @@
     "count_other": "{{count}} Modelle geladen",
     "stop": "Modell stoppen",
     "stopAll": "Alle stoppen",
-    "serving": "Serving"
+    "serving": "Serving",
+    "menu": "Aktionen für {{name}}",
+    "edit": "Konfiguration bearbeiten",
+    "logs": "Protokolle",
+    "openLogs": "Protokolle für {{name}} öffnen"
   },
   "stopDialog": {
     "title": "Modell stoppen",
@@ -85,8 +104,8 @@
       "step3Body": "Chatten Sie mit Ihrem Modell direkt im Browser oder nutzen Sie die API.",
       "step4Title": "Agents einrichten",
       "step4Body": "Erstelle einen API-Schlüssel und verbinde dann einen Coding-Agent: {{agents}}. Die Anleitung trägt Adresse und Schlüssel für dich ein.",
-      "step5Title": "LocalAI mit einem Add-on erweitern",
-      "step5Body": "Add-ons bringen neue Fähigkeiten. Installiere sie aus der Bibliothek."
+      "step5Title": "{{appName}} mit einem Add-on erweitern",
+      "step5Body": "Add-ons verleihen {{appName}} neue Fähigkeiten. Installieren Sie sie aus der Bibliothek."
     },
     "browseGallery": "Modellgalerie durchsuchen",
     "importModel": "Modell importieren",
@@ -94,30 +113,54 @@
     "noModelsTitle": "Keine Modelle verfügbar",
     "noModelsBody": "Es sind noch keine Modelle installiert. Bitten Sie Ihren Administrator, Modelle einzurichten, damit Sie mit dem Chatten beginnen können.",
     "connectAgents": "Coding-Agent verbinden",
-    "browseAddons": "Add-ons durchsuchen"
+    "browseAddons": "Add-ons durchsuchen",
+    "guideLabel": "Erste Schritte"
   },
   "connect": {
     "title": "Ein Endpunkt, jede API",
-    "subtitle": "LocalAI bietet eine eigene, vollständige API — Bild- und Videoerzeugung, Tiefe, Objekterkennung, Reranking, Audio, Gesichts- und Spracherkennung sowie Echtzeit-Sprache über WebRTC und WebSocket. Darüber hinaus sorgt eine Drop-in-Kompatibilitätsschicht dafür, dass jede für OpenAI, Anthropic, Ollama oder OpenAI Responses gebaute App unverändert funktioniert.",
+    "subtitle": "{{appName}} bietet eine eigene, vollständige API — Bild- und Videoerzeugung, Tiefe, Objekterkennung, Reranking, Audio, Gesichts- und Spracherkennung sowie Echtzeit-Sprache über WebRTC und WebSocket. Darüber hinaus sorgt eine Drop-in-Kompatibilitätsschicht dafür, dass jede für OpenAI, Anthropic, Ollama oder OpenAI Responses gebaute App unverändert funktioniert.",
     "nativeTitle": "Native API",
     "compatTitle": "Drop-in-Kompatibilität",
     "apiReference": "Vollständige API-Referenz",
     "copy": "Kopieren",
     "copied": "Kopiert",
-    "browse": "Browse the API",
-    "hide": "Hide endpoints",
+    "browse": "Die API durchsuchen",
+    "hide": "Endpunkte ausblenden",
     "dismiss": "Dismiss",
-    "agentsLink": "Coding-Agent verbinden: API-Schlüssel erstellen und Konfiguration kopieren"
+    "agentsLink": "Coding-Agent verbinden: API-Schlüssel erstellen und Konfiguration kopieren",
+    "hideSection": "Diesen Abschnitt ausblenden"
   },
   "jump": {
-    "heading": "Jump back in",
+    "heading": "Hier weitermachen",
     "models": "Models",
     "modelsSummary": "Explore, install, and manage models",
     "create": "Create",
     "createSummary": "Open a chat, image or voice session",
     "operate": "Verwaltung",
     "operateSummary": "{{models}} models configured · nodes, activity and traces",
-    "allChats": "Alle Chats"
+    "allChats": "Alle Chats",
+    "move": "bewegen",
+    "resume": "Fortsetzen",
+    "group": {
+      "today": "Heute",
+      "yesterday": "Gestern",
+      "week": "Anfang dieser Woche",
+      "older": "Älter"
+    },
+    "messages_one": "{{count}} Nachricht",
+    "messages_other": "{{count}} Nachrichten",
+    "delete": "Konversation löschen",
+    "deleteNamed": "Konversation löschen: {{title}}",
+    "deleted": "\"{{title}}\" gelöscht",
+    "undo": "Rückgängig",
+    "dismissToast": "Ausblenden",
+    "showMore_one": "{{count}} ältere Konversation anzeigen",
+    "showMore_other": "{{count}} ältere Konversationen anzeigen",
+    "emptyTitle": "Ihre Konversationen warten hier.",
+    "emptyBody": "Sie sind nach Tag gruppiert, mit dem Modell, das geantwortet hat. Navigation mit j und k, Fortsetzen mit Enter.",
+    "hasImage": "Enthält ein Bild",
+    "noModel": "Kein Modell",
+    "examples": "Slash-Aktionen"
   },
   "slash": {
     "commandDiagnostics": "Diagnose der App-Befehle",
@@ -126,7 +169,10 @@
       "desc": "Installierte Apps durchsuchen"
     },
     "group": {
-      "addons": "Apps"
+      "addons": "Apps",
+      "chat": "Chat",
+      "models": "Modelle",
+      "go": "Zur Seite"
     },
     "agents": {
       "label": "Agenten",
@@ -140,13 +186,78 @@
       "label": "Wissen",
       "desc": "Wissen, das deine Chats durchsuchen können"
     },
-    "complete": "ergänzen"
+    "complete": "ergänzen",
+    "label": "Aktionen",
+    "move": "bewegen",
+    "close": "Schließen",
+    "model": {
+      "label": "Modell wechseln",
+      "desc": "Wählen Sie ein anderes Chat-Modell"
+    },
+    "new": {
+      "label": "Neuer Chat",
+      "desc": "Eine leere Konversation starten"
+    },
+    "chat": {
+      "label": "Alle Chats",
+      "desc": "Chats suchen, umbenennen und löschen"
+    },
+    "assistant": {
+      "label": "Per Chat verwalten",
+      "desc": "Modelle im Gespräch installieren und konfigurieren"
+    },
+    "gallery": {
+      "label": "Galerie durchsuchen",
+      "desc": "Modelle finden und installieren"
+    },
+    "installed": {
+      "label": "Installierte Modelle",
+      "desc": "Sehen und verwalten, was installiert ist"
+    },
+    "import": {
+      "label": "Modell importieren",
+      "desc": "Eigene Modelldateien hinzufügen"
+    },
+    "stop": {
+      "label": "Ein Modell stoppen",
+      "desc": "Speicher durch Entladen eines Modells freigeben"
+    },
+    "settings": {
+      "label": "Einstellungen",
+      "desc": "Ändern, wie {{appName}} läuft"
+    },
+    "docs": {
+      "label": "Dokumentation",
+      "desc": "localai.io in einem neuen Tab öffnen"
+    }
   },
   "notice": {
     "appUnavailable": "Die App ist nicht mehr verfügbar.",
     "addonsDownTitle": "Add-ons antworten gerade nicht",
     "addonsDownBody": "{{name}} ist ein Add-on. Versuche es gleich noch einmal.",
-    "addonsRetry": "Erneut versuchen"
+    "addonsRetry": "Erneut versuchen",
+    "setupDownTitle": "Die Einrichtung ist gerade nicht verfügbar",
+    "setupDownBody": "{{appName}} konnte die Einrichtungsseite des Add-ons {{name}} nicht öffnen. Sie können {{appName}} weiter nutzen. Die Einrichtung bleibt unvollständig, bis das Add-on läuft.",
+    "setupOpenTitle": "Die Einrichtung ist nicht abgeschlossen",
+    "setupOpenBody": "Das Add-on {{name}} hat die Einrichtung dieses {{appName}}-Servers noch nicht abgeschlossen.",
+    "setupRetry": "Erneut versuchen",
+    "setupAddons": "Add-ons öffnen",
+    "setupContinue": "Einrichtung fortsetzen",
+    "setupSkip": "Vorerst überspringen",
+    "loadFailedTitle": "{{appName}} konnte Ihre Modelle nicht laden",
+    "loadFailedBody": "Der Server hat nicht geantwortet. Prüfen Sie, ob er läuft, und versuchen Sie es erneut.",
+    "retry": "Erneut versuchen",
+    "stagingFailedTitle": "{{name}} konnte nicht vorbereitet werden",
+    "stagingFailedBody": "Das Modell konnte nicht an einen Knoten gesendet werden. Nichts anderes wurde geändert.",
+    "stagingFailedBodyNode": "Das Modell konnte nicht an {{node}} gesendet werden. Nichts anderes wurde geändert.",
+    "openActivity": "Änderungen öffnen",
+    "details": "Details",
+    "addonsOffTitle": "Add-ons sind auf diesem Server deaktiviert",
+    "addonsOffAdmin": "{{name}} ist ein Add-on. Starten Sie {{appName}} mit aktivierten Add-ons und installieren Sie es dann unter Add-ons.",
+    "addonsOffReader": "{{name}} ist ein Add-on. Bitten Sie einen Administrator, die Add-ons zu aktivieren.",
+    "thisPage": "Diese Seite",
+    "addonsDocs": "So aktivieren Sie die Add-ons",
+    "dismiss": "Ausblenden"
   },
   "picker": {
     "aliasOf": "Alias von {{target}}",
@@ -158,10 +269,23 @@
     "defaultMissing": "Dein Standardmodell {{model}} ist nicht installiert. Wähle ein Modell.",
     "empty": "Keine Modelle verfügbar",
     "add": "Modell hinzufügen",
-    "remove": "{{name}} entfernen",
-    "clear": "Leeren"
+    "clear": "Leeren",
+    "loading": "Modelle werden geladen",
+    "none": "Kein Chat-Modell",
+    "noneSelected": "Kein Modell ausgewählt",
+    "title": "Wählen Sie das Modell für diese Nachricht",
+    "filter": "Modelle filtern",
+    "label": "Modell",
+    "heading": "Chat-Modelle",
+    "noMatch": "Kein Modell passt.",
+    "warm": "bereits im Speicher",
+    "cold": "Nicht geladen",
+    "loadedNow": "Jetzt geladen",
+    "installed": "Installiert",
+    "vision": "Versteht Bilder"
   },
   "starters": {
+    "checkingFit": "Es wird geprüft, welche Modelle auf deiner Hardware laufen…",
     "title": "Empfohlen für deinen Rechner",
     "tier": {
       "cpu": "Nur CPU",
@@ -208,12 +332,95 @@
       "remoteNote": "Für Remote-Modelle entfallen die Prüfungen zu empfohlenem Modell und Kontextgröße."
     },
     "step1Title": "Gegenstelle verbinden",
-    "step1Body": "Wählen Sie die Art und prüfen Sie, ob LocalAI sie erreicht.",
+    "step1Body": "Wählen Sie die Art und prüfen Sie, ob {{appName}} sie erreicht.",
     "step2Title": "Modelle wählen",
     "step2Body": "Jedes gewählte Modell wird hier zu einem Modell.",
     "done": "{{name}} verbunden. {{count}} Modell hinzugefügt.",
     "done_other": "{{name}} verbunden. {{count}} Modelle hinzugefügt.",
     "skipped": "{{count}} Modell wurde nicht hinzugefügt:",
     "skipped_other": "{{count}} Modelle wurden nicht hinzugefügt:"
+  },
+  "strip": {
+    "allNodes": "Alle Knoten",
+    "nodeDown": "Nicht fehlerfrei",
+    "label": "Speicher",
+    "noneLoaded": "Keine Modelle geladen",
+    "modelsLoaded_one": "Modell geladen",
+    "modelsLoaded_other": "Modelle geladen",
+    "modelsOn_one": "Modell an",
+    "modelsOn_other": "Modelle an",
+    "nodes_one": "Knoten",
+    "nodes_other": "Knoten",
+    "gpus_one": "{{count}} GPU",
+    "gpus_other": "{{count}} GPUs",
+    "memoryLabel": "Speichernutzung",
+    "ramLabel": "System-RAM-Nutzung",
+    "nodesLabel": "Knoten",
+    "progress": "Fortschritt von {{name}}",
+    "staging": "{{name}} wird übertragen",
+    "stagingTo": "auf {{node}}",
+    "failed": "konnte nicht vorbereitet werden",
+    "firstRun": "Keine Modelle laufen. Speichernutzung wird hier angezeigt, sobald ein Modell geladen wird."
+  },
+  "library": {
+    "connect": "Apps verbinden",
+    "label": "Bibliothek"
+  },
+  "customise": {
+    "button": "Anpassen",
+    "title": "Startseite anpassen",
+    "lede": "Wähle, was deine Startseite zeigt. Gilt nur für dich.",
+    "reset": "Zurücksetzen",
+    "sections": "Bereiche",
+    "recent": "Letzte Chats",
+    "layoutLabel": "Anordnung der letzten Chats",
+    "layouts": {
+      "strip": "Leiste",
+      "list": "Liste",
+      "split": "Nebeneinander"
+    },
+    "layoutNote": {
+      "strip": "Eine Reihe mit bis zu vier Karten.",
+      "list": "Ein Chat pro Zeile, nach Tag gruppiert.",
+      "split": "Chats links, Maschinenübersicht rechts."
+    },
+    "machine": "Maschinenübersicht",
+    "machineSub": "Speicher, aktive Modelle, Knoten",
+    "machineSplit": "Neben den Chats",
+    "shortcuts": "Kurzbefehle",
+    "edit": "Bearbeiten",
+    "editShortcuts": "Kurzbefehle bearbeiten",
+    "pageArea": "Seitenbereich",
+    "pageAreaNone": "Keine Seite gewählt. Wähle eine im Layout-Editor.",
+    "examples": "Beispiele",
+    "examplesSub": "„Mach LocalAI zu deinem“",
+    "widgets": "Widgets",
+    "widgetCount": "{{n}} von {{max}}",
+    "noWidgets": "Noch keine Widgets.",
+    "move": "{{name}} verschieben",
+    "moveHint": "Ziehe den Griff oder nutze die Pfeiltasten nach oben und unten.",
+    "moved": "{{name}} steht jetzt an Stelle {{position}} von {{count}}.",
+    "kindAddon": "Add-on · {{name}}",
+    "add": "Widget hinzufügen",
+    "addFull": "Das Limit liegt bei {{max}} Widgets.",
+    "layoutEditor": "Layout-Editor",
+    "assistant": "Mit dem Assistenten anpassen",
+    "assistantSub": "Beschreibe die gewünschte Startseite in einem Chat",
+    "keyTab": "wechselt",
+    "keySpace": "schaltet",
+    "keyEsc": "schließt",
+    "look": "Aussehen",
+    "background": "Hintergrund",
+    "bgNone": "Keiner",
+    "bgImage": "Bild",
+    "bgVideo": "Video",
+    "bgColour": "Farbe oder Verlauf",
+    "change": "Ändern",
+    "theme": "Design",
+    "themeLight": "Hell",
+    "themeDark": "Dunkel",
+    "themeSystem": "System",
+    "style": "Stil",
+    "appearanceLink": "Aussehen in den Einstellungen"
   }
 }

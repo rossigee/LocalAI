@@ -5,14 +5,13 @@ import Dialog from '../Dialog'
 import Icon from '../Icon'
 import { Button, Callout, StatusChip } from '../ui'
 import Segmented from '../ui/Segmented'
-import QrCode from './QrCode'
+import { InviteQr, InviteWarning, LinkBox } from './InviteLink'
+import InviteRelayConsent from './InviteRelayConsent'
 import ShareModelChoice from './ShareModelChoice'
 import { p2pNetApi } from '../../utils/api'
-import { copyToClipboard } from '../../utils/clipboard'
 import {
   QR_KINDS, TTL_CHOICES, clock, mintBlockedReason, mintModelFields, modelGrant, shareKinds, inviteWarnings, phraseWords, secondsLeft, shortPeer,
 } from '../../utils/p2p'
-import { P2P_SETTINGS_PATH } from './P2PTabs'
 import { useDistributedMode } from '../../hooks/useDistributedMode'
 
 const KIND_ICON = { device: 'monitor', remote: 'globe', worker: 'server' }
@@ -33,6 +32,7 @@ export default function ShareInstanceDialog({ status, onChanged, onClose, addToa
   const labelId = useId()
   const [kind, setKind] = useState('device')
   const { enabled: distributed } = useDistributedMode()
+  const [allowOpenRelay, setAllowOpenRelay] = useState(true)
   const [label, setLabel] = useState('')
   const [ttl, setTtl] = useState(TTL_CHOICES[0].id)
   // The models of a remote invite: every model, or the ones picked.
@@ -53,7 +53,7 @@ export default function ShareInstanceDialog({ status, onChanged, onClose, addToa
     try {
       const grant = mintModelFields(kind, modelScope, picked)
       const res = await p2pNetApi.mintInvite({
-        kind, label: label.trim(), ttl_seconds: Number(ttl), relays: 'auto', ...grant,
+        kind, label: label.trim(), ttl_seconds: Number(ttl), relays: 'auto', allow_open_relay: allowOpenRelay, ...grant,
       })
       setMinted({ ...res, label: label.trim(), ttl: Number(ttl), ...grant })
       setUsed(null)
@@ -124,7 +124,7 @@ export default function ShareInstanceDialog({ status, onChanged, onClose, addToa
   }
 
   const blocked = mintBlockedReason(kind, modelScope, picked)
-  const again = () => { setMinted(null); setUsed(null); setError('') }
+  const again = () => { setAllowOpenRelay(true); setMinted(null); setUsed(null); setError('') }
 
   const name = minted?.label || (minted ? t(`kinds.${minted.kind}.title`) : '')
   const close = () => { if (!busy) onClose() }
@@ -191,12 +191,7 @@ export default function ShareInstanceDialog({ status, onChanged, onClose, addToa
       >
         <div className="p2p-dialog">
         <div className={qr ? 'p2p-invite p2p-invite--qr' : 'p2p-invite'}>
-          {qr && (
-            <figure className="p2p-invite__qr">
-              <QrCode text={minted.link} label={t('share.result.qrLabel')} />
-              <figcaption>{t('share.result.qrCaption')}</figcaption>
-            </figure>
-          )}
+          {qr && <InviteQr link={minted.link} />}
           <div className="p2p-invite__main">
             <LinkBox link={minted.link} addToast={addToast} />
             <p className="p2p-hint">{t(`share.result.how.${minted.kind}`)}</p>
@@ -224,6 +219,10 @@ export default function ShareInstanceDialog({ status, onChanged, onClose, addToa
                     ? <StatusChip tone="warn" dot>{t('share.facts.passUnreachable', { relay: relay.label || relay.id })}</StatusChip>
                     : <span>{t('share.facts.passNone')}</span>}
               </dd>
+              <dt>{t('share.facts.hints')}</dt>
+              <dd data-testid="share-hints">
+                {minted.hints > 0 ? t('share.facts.hintsSome', { count: minted.hints }) : t('share.facts.hintsNone')}
+              </dd>
               <dt>{t('share.facts.public')}</dt>
               <dd>{publicAddr ? t('share.facts.publicYes') : t('share.facts.publicNo')}</dd>
             </dl>
@@ -236,7 +235,7 @@ export default function ShareInstanceDialog({ status, onChanged, onClose, addToa
             {t('share.result.expiredBody')}
           </Callout>
         )}
-        {!expired && warnings.map(w => <InviteWarning key={w} warning={w} relay={relay} onAgain={again} t={t} />)}
+        {!expired && warnings.map(w => <InviteWarning key={w} warning={w} relay={relay} punch={warnings.includes('punch_only')} dht={status?.public_dht?.on !== false} onAgain={again} />)}
         {minted.kind === 'device' && (
           <Callout tone="info" title={t('share.admission.title')} testId="share-admission">{t('share.admission.result')}</Callout>
         )}
@@ -285,6 +284,7 @@ export default function ShareInstanceDialog({ status, onChanged, onClose, addToa
           <p className="dk-hint">{t('share.singleUseHint')}</p>
         </div>
       </div>
+      <InviteRelayConsent checked={allowOpenRelay} onChange={setAllowOpenRelay} disabled={busy === 'mint'} />
       {kind === 'remote' && (
         <ShareModelChoice scope={modelScope} onScope={setModelScope} picked={picked} onPicked={setPicked} reason={blocked} reasonId={`${labelId}-models-reason`} />
       )}
@@ -318,74 +318,5 @@ function KindChoice({ kinds, kind, onChange, t }) {
         ))}
       </div>
     </fieldset>
-  )
-}
-
-// The link as text that wraps (it is one token, so it breaks anywhere) and a
-// Copy button. The link is shown once: it is in the mint answer only.
-function LinkBox({ link, addToast }) {
-  const { t } = useTranslation('p2p')
-  const [copied, setCopied] = useState(false)
-  const timer = useRef(null)
-  useEffect(() => () => clearTimeout(timer.current), [])
-  const copy = async () => {
-    if (await copyToClipboard(link)) {
-      setCopied(true)
-      clearTimeout(timer.current)
-      timer.current = setTimeout(() => setCopied(false), 2000)
-    } else {
-      addToast?.(t('share.copyFailed'), 'error')
-    }
-  }
-  return (
-    <div className="dk-field">
-      <span className="dk-label">{t('share.result.link')}</span>
-      <div className="p2p-link">
-        <code className="p2p-link__text dk-mono" tabIndex={0} data-testid="share-link">{link}</code>
-        <span className="p2p-link__copy">
-          <Button size="sm" icon={copied ? 'check' : 'copy'} onClick={copy} data-testid="share-copy">
-            {copied ? t('share.copied') : t('share.copy')}
-          </Button>
-        </span>
-      </div>
-    </div>
-  )
-}
-
-// A warning of the minted invite and what to do about it.
-function InviteWarning({ warning, relay, onAgain, t }) {
-  const relayName = relay?.label || relay?.id || ''
-  if (warning === 'relay_unreachable') {
-    return (
-      <Callout tone="warn" title={t('share.warn.unreachable.title')} testId="share-warn-relay_unreachable"
-        actions={(
-          <>
-            <Button size="sm" variant="primary" onClick={onAgain}>{t('share.warn.unreachable.again')}</Button>
-            <Button size="sm" to={P2P_SETTINGS_PATH}>{t('share.warn.unreachable.check')}</Button>
-          </>
-        )}>
-        {t('share.warn.unreachable.body', { relay: relayName })}
-      </Callout>
-    )
-  }
-  if (warning === 'no_relay') {
-    return (
-      <Callout tone="warn" title={t('share.warn.noRelay.title')} testId="share-warn-no_relay"
-        actions={<Button size="sm" to={P2P_SETTINGS_PATH}>{t('share.warn.noRelay.add')}</Button>}>
-        {t('share.warn.noRelay.body')}
-      </Callout>
-    )
-  }
-  if (warning === 'open_relay') {
-    return (
-      <Callout tone="warn" title={t('share.warn.openRelay.title')} testId="share-warn-open_relay">
-        {t('share.warn.openRelay.body', { relay: relayName })}
-      </Callout>
-    )
-  }
-  return (
-    <Callout tone="info" title={t('share.warn.noPublic.title')} testId="share-warn-no_public_addr">
-      {t('share.warn.noPublic.body')}
-    </Callout>
   )
 }

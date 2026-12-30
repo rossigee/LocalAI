@@ -24,7 +24,10 @@ prompt makes a backend with a prompt cache read the whole conversation again.
   title in lowercase ASCII letters and digits joined by dashes (accents are
   dropped; a character with no ASCII form, such as a middle dot, becomes a
   dash), so it never holds a space or a character that a shell would split or
-  mangle. A title with no ASCII letter or digit gives `new-chat`. When two
+  mangle. The title part is at most 40 characters, cut at a word boundary, so
+  file paths stay short enough for tools that limit a path. A folder that
+  exists keeps its name until the title changes. A title with no ASCII letter
+  or digit gives `new-chat`. When two
   chats get the same name, the second gets `-2`, then `-3`. The model sees the
   same file as `/workspace/home/Chats/2026-10-29-budget/q1.csv`. A chat made
   before this form keeps its folder, such as `/Chats/2026-10-29 Budget/`, and
@@ -148,6 +151,9 @@ chat's attachments. It is a normal, visible folder.
   `bash` and `write_file` and the Sandbox document skills say the same. The built-in
   `localai-apps` and `localai-workspace` skills also give this guidance. Pages
   (`pages/<name>/`) and the `LocalAI/` settings folder are not working files.
+  An image, an office document, a PDF, an audio or a video file is never a
+  working file, even in the work folder: a script that saves a chart with a bare
+  file name makes it there, and it is the result you asked for.
   The folder is named in the note and not in the prompt because its name
   carries the chat's title: the prompt stays the same for every chat, so a
   backend with a prompt cache (llama.cpp) reuses it, with the tool
@@ -194,7 +200,7 @@ In the chat:
   that is not a working file. A working file never opens it by itself.
 - **The chips under the answer** name only what the chat made for you. An
   image the answer does not show itself also appears above the chips as a
-  thumbnail that opens the pane.
+  thumbnail that opens the file viewer.
 - **Images and links in an answer** that name a file of the chat, by its path in
   the sandbox, by its path in your files (a folder name with spaces is fine) or
   by its name, show the file in the message. A link to a file opens it in the

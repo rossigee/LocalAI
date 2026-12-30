@@ -17,6 +17,7 @@ import (
 	"github.com/mudler/LocalAI/pkg/downloader"
 	"github.com/mudler/LocalAI/pkg/model"
 	"github.com/mudler/LocalAI/pkg/modelartifacts"
+	"github.com/mudler/LocalAI/pkg/modelscan"
 	"github.com/mudler/LocalAI/pkg/oci"
 	"github.com/mudler/LocalAI/pkg/system"
 	"github.com/mudler/LocalAI/pkg/utils"
@@ -85,9 +86,14 @@ type ModelConfig struct {
 	ConfigSHA256 string        `yaml:"config_sha256,omitempty"`
 	Managed      []ManagedFile `yaml:"managed,omitempty"`
 	// Hold is the owner's "hold this version" flag: the update check reports
-	// the model as held and offers no update. A reinstall keeps it.
-	Hold    bool     `yaml:"hold,omitempty"`
-	Upgrade *Journal `yaml:"upgrade,omitempty"`
+	// the model as held, and only an upgrade of it by hand that ends the hold
+	// runs. A reinstall keeps it.
+	Hold bool `yaml:"hold,omitempty"`
+	// HeldByRollback is true when a roll back set Hold, not a person.
+	HeldByRollback bool     `yaml:"held_by_rollback,omitempty"`
+	Upgrade        *Journal `yaml:"upgrade,omitempty"`
+	// Kept is the version before the last confirmed upgrade or roll back.
+	Kept *KeptModel `yaml:"kept,omitempty"`
 }
 
 // clearSidecarState drops the version 2 fields, which a gallery base config
@@ -97,8 +103,9 @@ func (c *ModelConfig) clearSidecarState() {
 	c.Origin = nil
 	c.ConfigSHA256 = ""
 	c.Managed = nil
-	c.Hold = false
+	c.Hold, c.HeldByRollback = false, false
 	c.Upgrade = nil
+	c.Kept = nil
 }
 
 type File struct {
@@ -432,7 +439,7 @@ func buildGalleryInstall(ctx context.Context, basePath string, parent, model *Ga
 
 	if len(model.URL) > 0 {
 		var err error
-		config, baseConfigSHA, err = galleryConfigWithHash(ctx, model.URL, basePath)
+		config, baseConfigSHA, err = fetchBaseConfig(ctx, model.URL, basePath)
 		if err != nil {
 			xlog.Error("failed to get gallery config for url", "error", err, "url", model.URL)
 			return nil, err
@@ -528,6 +535,10 @@ func buildGalleryInstall(ctx context.Context, basePath string, parent, model *Ga
 	return &GalleryInstall{Name: installName, Config: config, Overrides: model.Overrides, Origin: origin}, nil
 }
 
+// ErrModelNotFound means no configured gallery has an entry with the requested
+// name. It is permanent for that name: retrying the same request cannot succeed.
+var ErrModelNotFound = errors.New("no model found")
+
 // Installs a model from the gallery
 func InstallModelFromGallery(
 	ctx context.Context,
@@ -562,14 +573,14 @@ func InstallModelFromGallery(
 		return nil
 	}
 
-	models, err := AvailableGalleryModels(modelGalleries, systemState)
+	models, _, err := AvailableGalleryModels(modelGalleries, systemState)
 	if err != nil {
 		return err
 	}
 
 	model := FindGalleryElement(models, name)
 	if model == nil {
-		return fmt.Errorf("no model found with name %q", name)
+		return fmt.Errorf("%w with name %q", ErrModelNotFound, name)
 	}
 
 	// An entry without variants is installed directly. An entry with them is
@@ -709,6 +720,12 @@ func planInstall(ctx context.Context, systemState *system.SystemState, nameOverr
 			if err := mergo.Merge(&configMap, configOverrides, mergo.WithOverride); err != nil {
 				return nil, err
 			}
+		}
+
+		// A config that LocalAI writes holds the backend id, so that an older
+		// release can read it.
+		if backend, ok := configMap["backend"].(string); ok {
+			configMap["backend"] = model.ResolveModelBackend(backend)
 		}
 
 		// Marshal the merged map for typed validation and default application.
@@ -879,8 +896,11 @@ func InstallModel(ctx context.Context, systemState *system.SystemState, nameOver
 			SHA256:        file.SHA256,
 			FileIndex:     i,
 			TotalFiles:    len(config.Files),
-			AfterDownload: checkOCIModelFile(file),
+			AfterDownload: afterDownloadChecks(ctx, file),
 		})
+	}
+	if err := reserveSpace(ctx, installOptions.spaceReserver, installOptions.spaceReserveOn, tasks); err != nil {
+		return nil, err
 	}
 	if err := downloader.DownloadFilesWithContext(ctx, tasks, downloadStatus); err != nil {
 		return nil, err
@@ -933,6 +953,33 @@ func InstallModel(ctx context.Context, systemState *system.SystemState, nameOver
 	return &modelConfig, nil
 }
 
+// reserveSpace asks reserve to make room for the files that tasks still have
+// to download. A file that is already on disk is not counted, and a file whose
+// size no source reports adds nothing: the result is a lower bound, and when
+// it is zero reserve is not called, so the timer of the reclaim catches what
+// the check could not size. When on is set and returns false, nothing is
+// sized and reserve is not called.
+func reserveSpace(ctx context.Context, reserve SpaceReserver, on SpaceReserverGate, tasks []downloader.FileTask) error {
+	if reserve == nil || (on != nil && !on()) {
+		return nil
+	}
+	var missing []downloader.FileTask
+	for _, t := range tasks {
+		if _, err := os.Stat(t.Destination); err == nil {
+			continue
+		}
+		missing = append(missing, t)
+	}
+	total, _ := downloader.TotalSize(ctx, missing)
+	if total <= 0 {
+		return nil
+	}
+	if err := reserve(ctx, total); err != nil {
+		return fmt.Errorf("not enough storage for the model files (%d bytes): %w", total, err)
+	}
+	return nil
+}
+
 func galleryFileName(name string) string {
 	return "._gallery_" + name + ".yaml"
 }
@@ -950,13 +997,22 @@ func GetLocalModelConfiguration(basePath string, name string) (*ModelConfig, err
 }
 
 func listModelFiles(systemState *system.SystemState, name string) ([]string, error) {
+	files, _, err := listModelFilesAndRefs(systemState, name)
+	return files, err
+}
+
+// listModelFilesAndRefs returns the files that deleting the model removes and
+// the files the model needs: the first plus every file its configuration
+// names, such as a draft model or a LoRA adapter. A file in the second list
+// must stay when another model is deleted.
+func listModelFilesAndRefs(systemState *system.SystemState, name string) (files, refs []string, err error) {
 
 	// VerifyPath joins its argument onto the models path itself, so every
 	// check below passes the relative name: an already-joined absolute path
 	// always lands inside the base and the check would pass anything.
 	configFile := filepath.Join(systemState.Model.ModelsPath, fmt.Sprintf("%s.yaml", name))
 	if err := utils.VerifyPath(fmt.Sprintf("%s.yaml", name), systemState.Model.ModelsPath); err != nil {
-		return nil, fmt.Errorf("failed to verify path %s: %w", configFile, err)
+		return nil, nil, fmt.Errorf("failed to verify path %s: %w", configFile, err)
 	}
 
 	// os.PathSeparator is not allowed in model names. Replace them with "__" to avoid conflicts with file paths.
@@ -964,11 +1020,12 @@ func listModelFiles(systemState *system.SystemState, name string) ([]string, err
 
 	galleryFile := filepath.Join(systemState.Model.ModelsPath, galleryFileName(name))
 	if err := utils.VerifyPath(galleryFileName(name), systemState.Model.ModelsPath); err != nil {
-		return nil, fmt.Errorf("failed to verify path %s: %w", galleryFile, err)
+		return nil, nil, fmt.Errorf("failed to verify path %s: %w", galleryFile, err)
 	}
 
 	additionalFiles := []string{}
 	allFiles := []string{}
+	var configured []string
 
 	// Galleryname is the name of the model in this case
 	dat, err := os.ReadFile(configFile)
@@ -981,8 +1038,9 @@ func listModelFiles(systemState *system.SystemState, name string) ([]string, err
 
 		err = yaml.Unmarshal(dat, &modelConfig)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		configured = configFilePaths(modelConfig, systemState.Model.ModelsPath)
 		if modelConfig.Model != "" && len(modelConfig.Artifacts) == 0 {
 			additionalFiles = append(additionalFiles, modelConfig.ModelFileName())
 		}
@@ -1000,7 +1058,7 @@ func listModelFiles(systemState *system.SystemState, name string) ([]string, err
 		if galleryconfig.Upgrade != nil {
 			for _, f := range galleryconfig.Upgrade.RetainedFiles {
 				if err := utils.VerifyPath(f, systemState.Model.ModelsPath); err != nil {
-					return allFiles, fmt.Errorf("failed to verify path %s: %w", f, err)
+					return allFiles, nil, fmt.Errorf("failed to verify path %s: %w", f, err)
 				}
 				allFiles = append(allFiles, filepath.Join(systemState.Model.ModelsPath, f))
 			}
@@ -1008,7 +1066,7 @@ func listModelFiles(systemState *system.SystemState, name string) ([]string, err
 		for _, f := range galleryconfig.Files {
 			fullPath := filepath.Join(systemState.Model.ModelsPath, f.Filename)
 			if err := utils.VerifyPath(f.Filename, systemState.Model.ModelsPath); err != nil {
-				return allFiles, fmt.Errorf("failed to verify path %s: %w", fullPath, err)
+				return allFiles, nil, fmt.Errorf("failed to verify path %s: %w", fullPath, err)
 			}
 			allFiles = append(allFiles, fullPath)
 		}
@@ -1019,7 +1077,7 @@ func listModelFiles(systemState *system.SystemState, name string) ([]string, err
 	for _, f := range additionalFiles {
 		fullPath := filepath.Join(filepath.Join(systemState.Model.ModelsPath, f))
 		if err := utils.VerifyPath(f, systemState.Model.ModelsPath); err != nil {
-			return allFiles, fmt.Errorf("failed to verify path %s: %w", fullPath, err)
+			return allFiles, nil, fmt.Errorf("failed to verify path %s: %w", fullPath, err)
 		}
 		allFiles = append(allFiles, fullPath)
 	}
@@ -1029,7 +1087,7 @@ func listModelFiles(systemState *system.SystemState, name string) ([]string, err
 	// skip duplicates
 	allFiles = utils.Unique(allFiles)
 
-	return allFiles, nil
+	return allFiles, utils.Unique(append(slices.Clone(allFiles), configured...)), nil
 }
 
 // IncompleteDeleteError reports a deletion that removed the model's
@@ -1047,6 +1105,46 @@ func (e *IncompleteDeleteError) Error() string {
 }
 
 func (e *IncompleteDeleteError) Unwrap() []error { return e.Errs }
+
+// otherModelsFiles returns the files and the pack directories that every
+// installed model other than name declares or names in its configuration. A file in this list must stay when
+// name is deleted.
+func otherModelsFiles(systemState *system.SystemState, name string) (files, packDirs []string, err error) {
+	files = []string{}
+	packDirs = []string{}
+	// Get all files of all other models
+	fi, err := os.ReadDir(systemState.Model.ModelsPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, f := range fi {
+		if f.IsDir() {
+			continue
+		}
+		if strings.HasPrefix(f.Name(), "._gallery_") {
+			continue
+		}
+		if !strings.HasSuffix(f.Name(), ".yaml") && !strings.HasSuffix(f.Name(), ".yml") {
+			continue
+		}
+		if f.Name() == fmt.Sprintf("%s.yaml", name) || f.Name() == fmt.Sprintf("%s.yml", name) {
+			continue
+		}
+
+		other := strings.TrimSuffix(f.Name(), ".yaml")
+		other = strings.TrimSuffix(other, ".yml")
+
+		xlog.Debug("Checking file", "file", f.Name())
+		_, list, err := listModelFilesAndRefs(systemState, other)
+		if err != nil {
+			xlog.Debug("failed to list files for model", "error", err, "model", f.Name())
+			continue
+		}
+		files = append(files, list...)
+		packDirs = append(packDirs, strataPackDirs(systemState, other)...)
+	}
+	return files, packDirs, nil
+}
 
 // DeleteModelFromSystem removes an installed model: its configuration, its
 // gallery metadata file and the files it declares that no other model uses.
@@ -1081,36 +1179,11 @@ func DeleteModelFromSystem(systemState *system.SystemState, name string) error {
 		filesToRemove = []string{filepath.Join(systemState.Model.ModelsPath, galleryFileName(galleryName))}
 	}
 
-	allOtherFiles := []string{}
-	// Get all files of all other models
-	fi, err := os.ReadDir(systemState.Model.ModelsPath)
+	packDirs := strataPackDirs(systemState, name)
+
+	allOtherFiles, otherPackDirs, err := otherModelsFiles(systemState, name)
 	if err != nil {
 		return err
-	}
-	for _, f := range fi {
-		if f.IsDir() {
-			continue
-		}
-		if strings.HasPrefix(f.Name(), "._gallery_") {
-			continue
-		}
-		if !strings.HasSuffix(f.Name(), ".yaml") && !strings.HasSuffix(f.Name(), ".yml") {
-			continue
-		}
-		if f.Name() == fmt.Sprintf("%s.yaml", name) || f.Name() == fmt.Sprintf("%s.yml", name) {
-			continue
-		}
-
-		name := strings.TrimSuffix(f.Name(), ".yaml")
-		name = strings.TrimSuffix(name, ".yml")
-
-		xlog.Debug("Checking file", "file", f.Name())
-		files, err := listModelFiles(systemState, name)
-		if err != nil {
-			xlog.Debug("failed to list files for model", "error", err, "model", f.Name())
-			continue
-		}
-		allOtherFiles = append(allOtherFiles, files...)
 	}
 
 	xlog.Debug("Files to remove", "files", filesToRemove)
@@ -1124,12 +1197,27 @@ func DeleteModelFromSystem(systemState *system.SystemState, name string) error {
 	if unreadable != nil {
 		failures = append(failures, fmt.Errorf("configuration could not be read, so its model files were left in place: %w", unreadable))
 	}
+	// The pack directories go before the declared files: the model directory
+	// is one of them, and it can only be removed once the pack is gone. An
+	// unreadable configuration yields no pack directories.
+	if unreadable == nil {
+		for _, d := range packDirs {
+			if slices.Contains(otherPackDirs, d) {
+				xlog.Debug("Skipping pack directory because another model uses it", "dir", d)
+				continue
+			}
+			if e := os.RemoveAll(d); e != nil {
+				xlog.Error("failed to remove pack directory", "error", e, "dir", d)
+				failures = append(failures, e)
+			}
+		}
+	}
 	for _, f := range filesToRemove {
 		if slices.Contains(allOtherFiles, f) {
 			xlog.Debug("Skipping file because it is part of another model", "file", f)
 			continue
 		}
-		if e := utils.RemoveIfPresent(f); e != nil {
+		if e := removeInsideModels(systemState.Model.ModelsPath, f); e != nil {
 			xlog.Error("failed to remove file", "error", e, "file", f)
 			failures = append(failures, e)
 		}
@@ -1140,10 +1228,73 @@ func DeleteModelFromSystem(systemState *system.SystemState, name string) error {
 	return nil
 }
 
+// strataPackDirs returns the directories that the Strata backend builds from
+// the downloaded GGUF files of the named model: "pack" and its staging
+// directory "pack.partial", inside the model's own directory. The backend
+// builds them at load time when the model sets the pack_gguf option, so they
+// are not in the files the gallery declared and a delete would leave them.
+//
+// It returns nothing when the model does not build a pack, and nothing when the
+// model directory is not a directory of its own below the models path: a
+// model that points at the models path itself, or leaves it, must never lead
+// to a delete of a shared or outside directory.
+func strataPackDirs(systemState *system.SystemState, name string) []string {
+	modelsPath := systemState.Model.ModelsPath
+	if utils.VerifyPath(fmt.Sprintf("%s.yaml", name), modelsPath) != nil {
+		return nil
+	}
+	configFile := filepath.Join(modelsPath, fmt.Sprintf("%s.yaml", name))
+	dat, err := os.ReadFile(configFile)
+	if errors.Is(err, os.ErrNotExist) {
+		dat, err = os.ReadFile(strings.TrimSuffix(configFile, ".yaml") + ".yml")
+	}
+	if err != nil {
+		return nil
+	}
+	modelConfig := &lconfig.ModelConfig{}
+	if yaml.Unmarshal(dat, modelConfig) != nil {
+		return nil
+	}
+
+	buildsPack := false
+	for _, o := range modelConfig.Options {
+		k, v, _ := strings.Cut(o, ":")
+		switch strings.TrimSpace(k) {
+		case "pack":
+			return nil // a pack the user points at is not ours to remove
+		case "pack_gguf":
+			buildsPack = strings.TrimSpace(v) != ""
+		}
+	}
+	if !buildsPack || modelConfig.Model == "" {
+		return nil
+	}
+
+	rel := filepath.Clean(modelConfig.ModelFileName())
+	if rel == "." || filepath.IsAbs(rel) || utils.VerifyPath(rel, modelsPath) != nil {
+		return nil
+	}
+	// The backend uses the model directory, so a file name has no pack.
+	modelDir := filepath.Join(modelsPath, rel)
+	if fi, err := os.Stat(modelDir); err != nil || !fi.IsDir() {
+		return nil
+	}
+	// A link inside the model path must not lead the delete out of it.
+	realBase, err := filepath.EvalSymlinks(modelsPath)
+	if err != nil {
+		return nil
+	}
+	realDir, err := filepath.EvalSymlinks(modelDir)
+	if err != nil || realDir == realBase || utils.VerifyResolvedPath(realDir, realBase) != nil {
+		return nil
+	}
+	return []string{filepath.Join(modelDir, "pack"), filepath.Join(modelDir, "pack.partial")}
+}
+
 // This is ***NEVER*** going to be perfect or finished.
 // This is a BEST EFFORT function to surface known-vulnerable models to users.
 func SafetyScanGalleryModels(galleries []lconfig.Gallery, systemState *system.SystemState) error {
-	galleryModels, err := AvailableGalleryModels(galleries, systemState)
+	galleryModels, _, err := AvailableGalleryModels(galleries, systemState)
 	if err != nil {
 		return err
 	}
@@ -1234,6 +1385,22 @@ func ClusterResolveEnv(ctx context.Context, systemState *system.SystemState, ava
 	}
 
 	return env
+}
+
+// afterDownloadChecks returns the post-download hook for a file: the OCI GGUF
+// check, then the native GGUF malware scan. The scan only warns; it never
+// removes the file or fails the install.
+func afterDownloadChecks(ctx context.Context, file File) func(string) error {
+	ociCheck := checkOCIModelFile(file)
+	return func(path string) error {
+		if ociCheck != nil {
+			if err := ociCheck(path); err != nil {
+				return err
+			}
+		}
+		modelscan.CheckDownloadedContext(ctx, path, xlog.Warn)
+		return nil
+	}
 }
 
 // checkOCIModelFile returns the post-download check for a file that comes from

@@ -45,7 +45,8 @@
     },
     "ui": {
       "title": "Apparence",
-      "lede": "L'apparence de LocalAI pour vous. Les changements s'affichent immédiatement ; Enregistrer les conserve."
+      "lede": "L'apparence de LocalAI pour vous. Les changements s'affichent immédiatement ; Enregistrer les conserve.",
+      "browserLede": "L'apparence de LocalAI dans ce navigateur. Un changement s'applique aussitôt et reste ici."
     },
     "shortcuts": {
       "title": "Raccourcis",
@@ -75,7 +76,8 @@
         "list": "Liste",
         "metric": "Indicateur",
         "chats": "Derniers chats",
-        "page": "Page"
+        "page": "Page",
+        "addon": "Module"
       },
       "left": "{{count}} restant(s)",
       "fromChats": "des chats",
@@ -197,6 +199,20 @@
         "nothingToRevert": "Il n'y a pas de version antérieure à rétablir.",
         "revertFailed": "Le rétablissement n'a pas fonctionné.",
         "removeFailed": "La page n'a pas pu être retirée de l'accueil."
+      },
+      "addon": {
+        "from": "Depuis les modules",
+        "add": "Ajouter",
+        "addNamed": "Ajouter {{name}}",
+        "loading": "Chargement du widget",
+        "failed": "Ce widget ne s’est pas chargé",
+        "retry": "Réessayer",
+        "off": "{{name}} est désactivé.",
+        "stopped": "{{name}} n’est pas en cours d’exécution.",
+        "removed": "{{name}} n’est pas installé, ou vous ne pouvez pas l’utiliser.",
+        "denied": "Vous ne pouvez pas utiliser les modules.",
+        "gone": "{{name}} ne propose plus ce widget.",
+        "remove": "Retirer le widget"
       }
     },
     "fields": {
@@ -241,8 +257,25 @@
         }
       },
       "ui": {
-        "theme": {
+        "palette": {
           "label": "Thème",
+          "help": "Les couleurs de l'interface. Chaque thème a un mode sombre et un mode clair.",
+          "options": {
+            "localai": "LocalAI",
+            "graphite": "Graphite",
+            "paper": "Papier",
+            "black": "Noir",
+            "high-contrast": "Contraste élevé",
+            "terminal": "Terminal",
+            "dusk": "Crépuscule",
+            "neon": "Néon",
+            "nord": "Nord",
+            "dracula": "Dracula",
+            "solarized": "Solarized"
+          }
+        },
+        "theme": {
+          "label": "Mode",
           "help": "Système suit le réglage de votre appareil.",
           "options": {
             "dark": "Sombre",
@@ -274,6 +307,10 @@
           "label": "Arrière-plan des conversations",
           "help": "Une couleur, un dégradé ou une image de vos fichiers derrière vos conversations. Les autres pages ne changent pas."
         },
+        "pageBackground": {
+          "label": "Autres pages",
+          "help": "Partout sauf sur l’accueil et dans les discussions."
+        },
         "look": {
           "label": "Style",
           "help": "Police, coins, messages et code, à partir de listes fixes."
@@ -296,7 +333,12 @@
     "details": "Détails",
     "bg": {
       "kind": "Type d'arrière-plan",
+      "shape": "Forme",
+      "linear": "Linéaire",
+      "radial": "Radial",
+      "grain": "Grain {{n}} %",
       "kinds": {
+        "theme": "Thème",
         "none": "Aucun",
         "color": "Couleur",
         "gradient": "Dégradé",
@@ -327,7 +369,84 @@
       "pickFailed": "Le dossier n'a pas pu être lu.",
       "pickEmpty": "Aucune image ni aucun dossier ici.",
       "pickEmptyVideo": "Aucune vidéo ni aucun dossier ici.",
-      "pickClose": "Fermer"
+      "pickClose": "Fermer",
+      "sheet": {
+        "title": "Choisir l'arrière-plan",
+        "previewLabel": "Aperçu de l'arrière-plan",
+        "hello": "Bonjour",
+        "intensity": "Intensité",
+        "blur": "Flou",
+        "veil": "Voile pour le texte",
+        "grain": "Grain",
+        "fitCover": "Remplir",
+        "fitContain": "Tout afficher",
+        "search": "Rechercher par nom",
+        "filters": "Filtre",
+        "filter": {
+          "all": "Tous",
+          "image": "Images",
+          "video": "Vidéos",
+          "mine": "Les miens"
+        },
+        "sort": "Trier",
+        "sorts": {
+          "recent": "Plus récents",
+          "name": "Nom"
+        },
+        "shown": "{{shown}} affichés sur {{total}}",
+        "loading": "Chargement des fichiers…",
+        "drop": "Déposez pour importer",
+        "loadMore": "Charger plus",
+        "emptyTitle": "Aucune image ni vidéo dans vos fichiers",
+        "emptyHint": "Déposez un fichier ici ou utilisez Importer. Les images (png, jpg, webp, gif, avif) et les vidéos (mp4, webm, mov) conviennent ; le type est lu dans le fichier.",
+        "uploadOne": "Importer un fichier",
+        "noMatch": "Aucun résultat pour « {{q}} »",
+        "noneHere": "Rien de ce type pour l'instant.",
+        "listFailed": "Vos fichiers n'ont pas pu être lus.",
+        "retry": "Réessayer",
+        "gridLabel": "Arrière-plans disponibles",
+        "keyMove": "déplacer",
+        "keyEnter": "Entrée",
+        "keyChoose": "choisit",
+        "keySearch": "rechercher",
+        "apply": "Appliquer",
+        "cancel": "Annuler",
+        "notApplied": "aperçu, pas encore appliqué",
+        "uploading": "Import de {{done}} sur {{total}}…",
+        "videoBadge": "Vidéo",
+        "kind": {
+          "image": "Image",
+          "video": "Vidéo"
+        },
+        "change": "Changer",
+        "remove": "Retirer",
+        "special": {
+          "upload": {
+            "name": "Importer",
+            "sub": "ou déposez ici"
+          },
+          "theme": {
+            "name": "Par défaut",
+            "sub": "Suit le thème"
+          },
+          "none": {
+            "name": "Aucun",
+            "sub": "Page simple"
+          },
+          "color": {
+            "name": "Couleur",
+            "sub": "Aplat"
+          },
+          "gradient": {
+            "name": "Dégradé",
+            "sub": "Deux couleurs"
+          }
+        },
+        "uploadFailed_one": "{{count}} fichier n'a pas pu être importé.",
+        "uploadFailed_other": "{{count}} fichiers n'ont pas pu être importés.",
+        "ignored_one": "{{count}} fichier ignoré : utilisez une image ou une vidéo.",
+        "ignored_other": "{{count}} fichiers ignorés : utilisez des images ou des vidéos."
+      }
     },
     "nav": {
       "title": "Navigation",
@@ -358,7 +477,8 @@
         "group": "groupe",
         "page": "page",
         "chat": "chat",
-        "url": "lien"
+        "url": "lien",
+        "addon": "extension"
       },
       "add": {
         "page": "Page",
@@ -562,7 +682,7 @@
   },
   "discovery": {
     "ex": {
-      "title": "Faites de LocalAI le vôtre",
+      "title": "Faites de {{appName}} le vôtre",
       "lede": "Dites-le dans un chat. L’assistant l’enregistre, et vous pouvez le modifier ou l’annuler.",
       "hide": "Masquer",
       "hiddenToast": "Exemples masqués.",
@@ -664,8 +784,8 @@
       "new": "Notes sur les nouveautés",
       "newHint": "Une courte étiquette « Nouveau » dans la barre latérale la première fois que quelque chose apparaît.",
       "examples": "Exemples sur Home",
-      "examplesShown": "Les cartes « Faites de LocalAI le vôtre » s’affichent sur Home tant qu’il vous reste quelque chose à essayer.",
-      "examplesHidden": "Vous avez masqué les cartes « Faites de LocalAI le vôtre ».",
+      "examplesShown": "Les cartes « Faites de {{appName}} le vôtre » s’affichent sur Home tant qu’il vous reste quelque chose à essayer.",
+      "examplesHidden": "Vous avez masqué les cartes « Faites de {{appName}} le vôtre ».",
       "showExamples": "Afficher de nouveau les exemples",
       "examplesBack": "Les exemples sont de retour sur Home.",
       "dismissed": "Ce que l’assistant a appris",
@@ -680,10 +800,17 @@
   "tabs": {
     "shared": "Partagé",
     "trashCount_one": "{{count}} élément dans la Corbeille",
-    "trashCount_other": "{{count}} éléments dans la Corbeille"
+    "trashCount_other": "{{count}} éléments dans la Corbeille",
+    "label": "Vues",
+    "files": "Fichiers",
+    "trash": "Corbeille",
+    "history": "Historique"
   },
   "trash": {
-    "empty": "La corbeille est vide.",
+    "loadMore": "Charger plus",
+    "previewFailed": "Impossible de charger l’aperçu de la suppression.",
+    "empty": "Aucun élément à restaurer.",
+    "nothingToPurge": "Aucun élément à supprimer définitivement.",
     "restore": "Restaurer",
     "emptyAll": "Vider la corbeille",
     "purge": "Supprimer définitivement",
@@ -702,7 +829,8 @@
     "confirmOne": {
       "title": "Supprimer définitivement ?",
       "message": "{{path}} : cela supprime définitivement {{what}}, avec leurs versions précédentes. Cette action est irréversible."
-    }
+    },
+    "restoring": "Restauration en cours…"
   },
   "shared": {
     "adminTitle": "Dossiers partagés",
@@ -783,8 +911,6 @@
     "noText": "Ce fichier ne contient pas de texte à afficher.",
     "slide": "Diapositive {{n}}",
     "notes": "Notes de l’orateur",
-    "pdfTitle": "PDF {{name}}",
-    "pdfFallback": "Si le PDF ne s’affiche pas ici, téléchargez-le.",
     "htmlTitle": "Aperçu de {{name}}",
     "imageFailed": "L’image n’a pas pu être affichée.",
     "zoomIn": "Afficher en taille réelle",
@@ -797,7 +923,8 @@
     "officeTooLarge": "Ce fichier dépasse {{size}} et est trop volumineux pour être dessiné, le texte est affiché à la place.",
     "slideOf": "Diapositive {{n}} sur {{total}}",
     "prevSlide": "Diapositive précédente",
-    "nextSlide": "Diapositive suivante"
+    "nextSlide": "Diapositive suivante",
+    "expand": "Plein écran"
   },
   "managed": {
     "group": "Géré par LocalAI",
@@ -944,7 +1071,9 @@
     "everywhere": "Rechercher « {{query}} » dans tous les fichiers",
     "everywhereShort": "Rechercher dans tous les fichiers",
     "noMatch": "Rien dans ce dossier ne correspond à « {{query}} ».",
-    "clear": "Effacer le filtre"
+    "clear": "Effacer le filtre",
+    "label": "Recherchez dans vos fichiers",
+    "none": "Rien trouvé."
   },
   "emptyHome": {
     "title": "Vos fichiers sont ici"
@@ -1280,5 +1409,21 @@
   },
   "projectMark": {
     "open": "Ouvrir le projet {{name}}"
+  },
+  "extracting": "Extraction en cours…",
+  "title": "Fichiers",
+  "home": "Accueil",
+  "breadcrumb": "Chemin du dossier",
+  "upload": "Téléverser",
+  "newFolder": "Nouveau dossier",
+  "folderName": "Nom du dossier",
+  "download": "Télécharger",
+  "rename": "Renommer",
+  "delete": "Mettre à la corbeille",
+  "dismiss": "Ignorer",
+  "history": {
+    "empty": "Aucun changement pour l'instant.",
+    "undo": "Annuler",
+    "agent": "chat"
   }
 }

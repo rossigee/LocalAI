@@ -2,6 +2,7 @@ package openai
 
 import (
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -45,6 +46,7 @@ func enableParametersWithMask(existing, maskPath string) string {
 // @Param        model   formData  string  true   "Model identifier"
 // @Param        prompt  formData  string  true   "Text prompt guiding the generation"
 // @Param        steps   formData  int     false  "Number of inference steps (default 25)"
+// @Param        size    formData  string  false  "Output size as WIDTHxHEIGHT (default 512x512)"
 // @Param        image   formData  file    true   "Original image file"
 // @Param        mask    formData  file    true   "Mask image file (white = area to inpaint)"
 // @Success      200 {object} schema.OpenAIResponse
@@ -54,21 +56,31 @@ func enableParametersWithMask(existing, maskPath string) string {
 func InpaintingEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfig *config.ApplicationConfig) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		// Parse basic form values
-		modelName := c.FormValue("model")
+		modelName := servedModelName(c)
 		prompt := c.FormValue("prompt")
-		stepsStr := c.FormValue("steps")
 
 		if modelName == "" || prompt == "" {
 			xlog.Error("Inpainting Endpoint - missing model or prompt")
 			return echo.ErrBadRequest
 		}
 
-		// steps default
+		// steps defaults to 25. An explicit value must be a positive integer,
+		// as on the edits route, so a malformed or negative one is an error
+		// instead of being dropped or passed to the backend.
 		steps := 25
-		if stepsStr != "" {
-			if v, err := strconv.Atoi(stepsStr); err == nil {
-				steps = v
+		if stepsStr := strings.TrimSpace(c.FormValue("steps")); stepsStr != "" {
+			v, err := strconv.Atoi(stepsStr)
+			if err != nil || v < 1 || v > math.MaxInt32 {
+				return echo.NewHTTPError(http.StatusBadRequest, "invalid value for 'steps'")
 			}
+			steps = v
+		}
+
+		// An explicit but invalid size is an error, so a caller does not
+		// silently get 512x512.
+		width, height, ok := parseImageSize(c.FormValue("size"))
+		if !ok {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid value for 'size', expected WIDTHxHEIGHT")
 		}
 
 		// Get uploaded files
@@ -111,12 +123,21 @@ func InpaintingEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, app
 			return echo.ErrBadRequest
 		}
 
-		// Use the GeneratedContentDir so the generated PNG is placed where the
-		// HTTP static handler serves `/generated-images`.
+		// The input files stay in the GeneratedContentDir and go away with the
+		// request. The result goes to its images subdirectory: that is the
+		// directory the HTTP static handler serves as `/generated-images`.
 		tmpDir := appConfig.GeneratedContentDir
-		// Ensure the directory exists
-		if err := os.MkdirAll(tmpDir, 0750); err != nil {
-			xlog.Error("Inpainting Endpoint - failed to create generated content dir", "error", err, "dir", tmpDir)
+		if tmpDir == "" {
+			// With no content directory the images path would be the relative
+			// "images": the handler would create it in the process working
+			// directory and answer a URL that serves nothing.
+			xlog.Error("Inpainting Endpoint - no generated content dir configured")
+			return echo.NewHTTPError(http.StatusInternalServerError, "failed to prepare storage")
+		}
+		outDir := filepath.Join(tmpDir, "images")
+		// Ensure the directories exist
+		if err := os.MkdirAll(outDir, 0750); err != nil {
+			xlog.Error("Inpainting Endpoint - failed to create generated images dir", "error", err, "dir", outDir)
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to prepare storage")
 		}
 		id := uuid.New().String()
@@ -175,7 +196,7 @@ func InpaintingEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, app
 		}
 		maskRef = maskTmp.Name()
 		// prepare dst
-		outTmp, err := os.CreateTemp(tmpDir, "out_")
+		outTmp, err := os.CreateTemp(outDir, "out_")
 		if err != nil {
 			return err
 		}
@@ -186,10 +207,6 @@ func InpaintingEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, app
 		if err := os.Rename(outTmp.Name(), dst); err != nil {
 			return err
 		}
-
-		// Determine width/height default
-		width := 512
-		height := 512
 
 		// Call backend image generation via indirection so tests can stub it.
 		// The source is the plain image file: the backends load src as an

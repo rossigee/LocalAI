@@ -11,17 +11,19 @@ import { installStudioAddons } from './studio-addon.js'
 const ROUTES = [
   '/app', '/app/chats/all', '/app/models', '/app/models?view=installed', '/app/addons/studio/studio',
   '/app/addons/talk/talk', '/app/agents', '/app/skills', '/app/collections', '/app/triggers',
-  '/app/backends', '/app/activity', '/app/operate', '/app/mcp-connectors', '/app/settings',
+  '/app/backends', '/app/changes', '/app/operate', '/app/mcp-connectors', '/app/settings',
   '/app/traces', '/app/usage', '/app/nodes', '/app/p2p',
   '/app/account',
 ]
+const THEMES = ['light', 'dark']
 
 test('no element on the main routes carries a left accent rail', async ({ page }) => {
   // Studio and Talk are add-ons; /app/addons/studio/studio and /app/addons/talk/talk open them.
   await installStudioAddons(page)
-  test.setTimeout(ROUTES.length * 8_000)
+  // The budget is per page visit: each route is opened once in each theme.
+  test.setTimeout(THEMES.length * ROUTES.length * 8_000)
   const findings = []
-  for (const theme of ['light', 'dark']) {
+  for (const theme of THEMES) {
     await page.addInitScript((t) => localStorage.setItem('localai-theme', t), theme)
     for (const route of ROUTES) {
       await page.goto(route)

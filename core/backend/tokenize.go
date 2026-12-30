@@ -1,9 +1,11 @@
 package backend
 
 import (
+	"context"
 	"time"
 
 	"github.com/mudler/LocalAI/core/config"
+	"github.com/mudler/LocalAI/core/privacy"
 	"github.com/mudler/LocalAI/core/schema"
 	"github.com/mudler/LocalAI/core/trace"
 	"github.com/mudler/LocalAI/pkg/grpc"
@@ -24,7 +26,9 @@ func tokenizeTokenCount(resp *pb.TokenizationResponse) int {
 	return len(resp.Tokens)
 }
 
-func ModelTokenize(s string, loader *model.ModelLoader, modelConfig config.ModelConfig, appConfig *config.ApplicationConfig) (schema.TokenizeResponse, error) {
+// ModelTokenizeCtx tokenizes s for the request of ctx: a zero-retention request
+// leaves no trace with its text.
+func ModelTokenizeCtx(ctx context.Context, s string, loader *model.ModelLoader, modelConfig config.ModelConfig, appConfig *config.ApplicationConfig) (schema.TokenizeResponse, error) {
 
 	var inferenceModel grpc.Backend
 	var err error
@@ -49,12 +53,12 @@ func ModelTokenize(s string, loader *model.ModelLoader, modelConfig config.Model
 	if appConfig.EnableTracing {
 		trace.InitBackendTracingIfEnabled(appConfig.TracingMaxItems, appConfig.TracingMaxBodyBytes)
 		startTime = time.Now()
-		traceID = trace.BeginBackendTrace(trace.BackendTrace{Timestamp: startTime, Type: trace.BackendTraceTokenize, ModelName: modelConfig.Name, Backend: modelConfig.Backend, Summary: trace.TruncateString(s, 200)})
+		traceID = trace.BeginBackendTraceFor(ctx, trace.BackendTrace{Timestamp: startTime, Type: trace.BackendTraceTokenize, ModelName: modelConfig.Name, Backend: modelConfig.Backend, Summary: trace.TruncateString(s, 200)})
 	}
 	defer trace.CancelBackendTrace(traceID)
 
 	// tokenize the string
-	resp, err := inferenceModel.TokenizeString(appConfig.Context, predictOptions)
+	resp, err := inferenceModel.TokenizeString(privacy.WithLevel(appConfig.Context, privacy.FromContext(ctx)), predictOptions)
 
 	if appConfig.EnableTracing {
 		errStr := ""
@@ -64,7 +68,7 @@ func ModelTokenize(s string, loader *model.ModelLoader, modelConfig config.Model
 
 		tokenCount := tokenizeTokenCount(resp)
 
-		trace.RecordBackendTrace(trace.BackendTrace{
+		trace.RecordBackendTraceFor(ctx, trace.BackendTrace{
 			ID:        traceID,
 			Timestamp: startTime,
 			Duration:  time.Since(startTime),

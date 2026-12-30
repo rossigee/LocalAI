@@ -103,7 +103,9 @@
       "model-split": "মডেল-বিভাজন"
     },
     "reason": "মনোযোগ দরকার যে কারণে",
-    "anyReason": "যেকোনো কারণ"
+    "anyReason": "যেকোনো কারণ",
+    "more": "আরও কাজ",
+    "join": "Join another instance"
   },
   "pill": {
     "frontends_one": "{{count}}টি ফ্রন্টএন্ড",
@@ -116,6 +118,9 @@
     "models": "লোড করা মডেল",
     "onWorkers_one": "{{count}}টি ওয়ার্কারে",
     "onWorkers_other": "{{count}}টি ওয়ার্কারে",
+    "machinesOnline": "অনলাইন মেশিন",
+    "onMachines_one": "{{count}}টি মেশিনে",
+    "onMachines_other": "{{count}}টি মেশিনে",
     "inFlight": "চলমান",
     "requests_one": "অনুরোধ",
     "requests_other": "অনুরোধ",
@@ -126,14 +131,11 @@
   },
   "roster": {
     "worker": "ওয়ার্কার",
-    "state": "অবস্থা",
-    "connections": "সংযোগ",
-    "load": "লোড",
-    "seen": "শেষ দেখা",
     "splitMark": "মডেল-বিভাজন",
     "splitGroup": "মডেল-বিভাজন ওয়ার্কার",
-    "attachedTo": "{{node}}-এর সঙ্গে যুক্ত",
-    "lends": "{{memory}} ধার দেয়"
+    "status": "অবস্থা",
+    "throughput": "থ্রুপুট · ১ ঘণ্টা",
+    "lendsTo": "মেমরি ধার দিচ্ছে"
   },
   "conn": {
     "label": "সংযোগ",
@@ -160,17 +162,15 @@
       "relayedUnknown": "রিলে হয়ে",
       "none": "কোনো পথ নেই"
     },
-    "rtt": "{{ms}} ms",
+    "rtt": "{{ms}} মিলিসেকেন্ড",
     "limited": "সীমিত",
     "limitedHint": "রিলে এই সংযোগের ডেটা বা সময় সীমিত করে। মডেল ফাইল এর মধ্য দিয়ে যায় না।"
   },
   "inspector": {
-    "kicker": "ওয়ার্কার",
-    "splitKicker": "মডেল-বিভাজন ওয়ার্কার",
     "connections": "সংযোগ",
     "noConnections": "এই ওয়ার্কার এখনো কোনো সংযোগ জানায়নি।",
     "weight": "ওয়েট {{weight}}",
-    "heartbeat": "heartbeat {{ago}}",
+    "heartbeat": "হার্টবিট {{ago}}",
     "update": "ব্যাকএন্ড আপডেট করুন",
     "splitNote": "এটি একাধিক মেশিনে চলা একটি বড় মডেলের জন্য নিজের মেমরি ধার দেয়। এর কোনো ব্যাকএন্ড বা প্লেসমেন্ট নিয়ম নেই।"
   },
@@ -318,6 +318,245 @@
       "stuckInvite": "এখনো কিছু নেই? মেশিনটি আমন্ত্রণ লিংক দিয়ে কমান্ডটি চালাচ্ছে কি না এবং লিংকের মেয়াদ শেষ হয়নি কি না দেখুন।",
       "another": "আরেকটি ওয়ার্কার যোগ করুন",
       "done": "হয়েছে"
+    },
+    "pool": {
+      "supporting": "এই ইনস্ট্যান্সের জন্য মডেল চালায় এমন একটি মেশিন যোগ করুন।",
+      "attach": "এই ওয়ার্কার একটিমাত্র WebSocket দিয়ে এই ইনস্ট্যান্সের সাথে যুক্ত হয় এবং কোনো খোলা পোর্টের প্রয়োজন হয় না।",
+      "loopback": "এই কমান্ড {{url}} ঠিকানায় এই ইনস্ট্যান্সে পৌঁছায়, তাই এটি শুধু এই মেশিনে কাজ করে। অন্য মেশিনের জন্য ঠিকানাটি এমন একটি ঠিকানা দিয়ে বদলান যা সেই মেশিন পৌঁছাতে পারে, অথবা এই সার্ভারের বাহ্যিক বেস URL সেট করুন।"
+    },
+    "refused": {
+      "title": "সার্ভার আপনার ব্রাউজার থেকে আসা এই অনুরোধ প্রত্যাখ্যান করেছে।",
+      "onHost": "LocalAI যে মেশিনে চলছে সেখানে এটি চালান:"
     }
+  },
+  "live": {
+    "total": "মোট আউটপুট",
+    "perStream": "প্রতি স্ট্রিমে",
+    "generating": "সক্রিয় স্ট্রিম",
+    "streams": "স্ট্রিম",
+    "prefill": "প্রিফিল",
+    "window": "শেষ ১০ সেকেন্ড",
+    "age": "{{n}} সেকেন্ড আগে",
+    "minute": "শেষ এক মিনিট",
+    "unavailable": "লাইভ হার পাওয়া যাচ্ছে না",
+    "waiting": "আউটপুটের অপেক্ষায়",
+    "completed": "সম্পন্ন অনুরোধ",
+    "history": "তৈরির সময় আউটপুট",
+    "partial": "আংশিক · {{reporting}}/{{total}}",
+    "help": "এই হারগুলো কীভাবে পড়বেন",
+    "explanation": "মোট আউটপুটে নিষ্ক্রিয় সময়ও ধরা হয়। সব স্ট্রিমের তৈরির সময়ের যোগফল দিয়ে আউটপুট ভাগ করলে প্রতি স্ট্রিমের হার পাওয়া যায়। প্রিফিল গত ১০ সেকেন্ডে শেষ হওয়া অনুরোধের প্রম্পট প্রক্রিয়ার গতি দেখায়। ফাঁকা অংশে তথ্য নেই। প্রতি সেকেন্ডের তথ্য দেখতে তীরচিহ্নের কী ব্যবহার করুন।"
+  },
+  "telemetry": {
+    "label": "লাইভ রিডিং",
+    "throughput": "থ্রুপুট",
+    "power": "GPU পাওয়ার",
+    "ownReading": "ওয়ার্কারের নিজস্ব রিডিং",
+    "ownReadingHost": "এই মেশিনের নিজস্ব রিডিং",
+    "wattsPerTps": "প্রতি tok/s-এ {{value}} W",
+    "lastHourTps": "প্রতি সেকেন্ডে তৈরি টোকেন",
+    "generatedWindow": "তৈরি, শেষ ১০ সে.",
+    "perRequest": "প্রতি অনুরোধে {{value}} tok/s",
+    "hot": "গরম",
+    "nearlyFull": "প্রায় পূর্ণ",
+    "lastHourTpsOf": "{{name}}-এর প্রতি সেকেন্ডে তৈরি টোকেন, শেষ এক ঘণ্টা",
+    "fromMachines": "{{total}}টির মধ্যে {{reporting}}টি মেশিন থেকে",
+    "median": "মধ্যক, শেষ ৫ মিনিট",
+    "p95": "p95 {{value}} সে. · শেষ ৫ মিনিট"
+  },
+  "age": {
+    "underMinute": "<১ মিনিট আগে",
+    "minutes": "{{n}} মিনিট আগে",
+    "hours": "{{n}} ঘণ্টা আগে",
+    "now": "এখন"
+  },
+  "reading": {
+    "offline": "অফলাইন",
+    "quiet": "১ ঘণ্টায় কিছু নেই",
+    "unreported": "জানানো হয়নি",
+    "idle": "অলস, শেষ মাপা {{age}}",
+    "idleWord": "অলস",
+    "noneInFive": "৫ মিনিটে কিছু নেই",
+    "noneNow": "কিছু তৈরি হচ্ছে না",
+    "working": "কাজ চলছে",
+    "rateWhenDone": "শেষ হলে হার দেখা যাবে",
+    "used": "ব্যবহৃত {{age}}"
+  },
+  "status": {
+    "seen": "দেখা গেছে {{age}}",
+    "pending": "অপেক্ষমাণ",
+    "needsApproval": "অনুমোদন দরকার",
+    "replicasLeft_one": "{{count}}টি রেপ্লিকা বাকি",
+    "replicasLeft_other": "{{count}}টি রেপ্লিকা বাকি",
+    "degraded": "সীমিত",
+    "retrying": "{{connection}} আবার চেষ্টা করছে",
+    "down": "{{connection}} বন্ধ",
+    "split": {
+      "online": "সুস্থ",
+      "offline": "অফলাইন",
+      "slow": "ধীর",
+      "notUsed": "ব্যবহৃত নয়",
+      "refused": "প্রত্যাখ্যাত",
+      "throughRelay": "রিলের মাধ্যমে",
+      "publicRelay": "পাবলিক রিলে",
+      "nodeOffline": "নোড অফলাইন"
+    }
+  },
+  "hardware": {
+    "vram": "{{vendor}} · {{size}} VRAM",
+    "ram": "{{vendor}} · {{size}} RAM",
+    "cores_one": "{{count}}টি কোর",
+    "cores_other": "{{count}}টি কোর"
+  },
+  "tag": {
+    "keeps": "রাখে",
+    "unloads": "আনলোড করে",
+    "split": "স্প্লিট"
+  },
+  "chart": {
+    "hourAgo": "৬০ মিনিট আগে",
+    "noReading": "কোনো মাপ নেই",
+    "alt": "{{name}}, শেষ এক ঘণ্টা, {{min}} থেকে {{max}}",
+    "altEmpty": "{{name}}, শেষ এক ঘণ্টায় কোনো মাপ নেই",
+    "vram": "VRAM",
+    "ram": "RAM",
+    "ago": {
+      "6h": "6 ঘণ্টা আগে",
+      "24h": "24 ঘণ্টা আগে",
+      "7d": "7 দিন আগে"
+    },
+    "altIn": "{{name}}, {{window}}, {{min}} থেকে {{max}}",
+    "altEmptyIn": "{{name}}, {{window}}, কোনো রিডিং নেই"
+  },
+  "figure": {
+    "firstToken": "প্রথম টোকেন",
+    "prompt": "প্রম্পট",
+    "energy": "প্রতি ১k টোকেনে শক্তি",
+    "of": "{{total}}-এর মধ্যে",
+    "loaded": "লোড করা মডেল"
+  },
+  "window": {
+    "label": "সময়সীমা",
+    "hourOnly": "এই সার্ভার শুধু শেষ এক ঘণ্টা রাখে।",
+    "6h": "শেষ 6 ঘণ্টা",
+    "24h": "শেষ 24 ঘণ্টা",
+    "7d": "শেষ 7 দিন",
+    "short": {
+      "1h": "1ঘ",
+      "6h": "6ঘ",
+      "24h": "24ঘ",
+      "7d": "7দি"
+    }
+  },
+  "stat": {
+    "average": "গড়",
+    "peak": "সর্বোচ্চ",
+    "beaten": "95% অনুরোধ এর উপরে",
+    "tokens": "টোকেন",
+    "firstToken": "প্রথম টোকেন, মধ্যমা",
+    "energy": "শক্তি"
+  },
+  "history": {
+    "tab": "ইতিহাস",
+    "now": "এখন",
+    "tabs": "এই মেশিনের ভিউ",
+    "range": "দেখানো দিন",
+    "days_one": "{{count}} দিন",
+    "days_other": "{{count}} দিন",
+    "week": "শেষ 7 দিন",
+    "tokens": "তৈরি টোকেন",
+    "speed": "তৈরির সময় গড় গতি",
+    "firstToken": "প্রথম টোকেন, মধ্যমা",
+    "energy": "GPU শক্তি",
+    "tokensPerDay": "প্রতিদিনের টোকেন",
+    "clusterTokens": "ক্লাস্টারের প্রতিদিনের টোকেন",
+    "charts": "দৈনিক ইতিহাস",
+    "day": "দিন",
+    "table": "টেবিল হিসেবে দেখান",
+    "perWorker": "প্রতি ওয়ার্কার",
+    "removed": "সরানো হয়েছে",
+    "daysWithData_one": "ডেটা আছে {{count}} দিনের",
+    "daysWithData_other": "ডেটা আছে {{count}} দিনের",
+    "noData": "কোনো ডেটা নেই",
+    "partial": "দিনের অংশ",
+    "noPrevious": "আগের 7 দিনে তুলনা করার কিছু নেই",
+    "change": "আগের 7 দিনের তুলনায় {{change}} ({{before}})",
+    "coverage": "ডেটা আছে: শেষ 7 দিনের {{last}}টি, আগের 7 দিনের {{previous}}টি। দিনগুলো UTC অনুযায়ী।",
+    "empty": "এখনও কিছু রেকর্ড হয়নি। এই সার্ভার ইতিহাসসহ প্রথম চালু হওয়ার পর থেকে গণনা শুরু হয়।",
+    "legend": "হালকা বার মানে দিনের একটি অংশ। যে দিনের ডেটা নেই তার কোনো বার নেই।",
+    "loadFailed": "ইতিহাস লোড করা যায়নি।",
+    "notStored": "এই সার্ভার শেষ এক ঘণ্টার বেশি ইতিহাস রাখে না।",
+    "alt": "{{name}}, প্রতিদিন একটি বার, {{total}} দিনের {{n}}টিতে ডেটা আছে",
+    "altEmpty": "{{name}}, এই সীমায় কোনো ডেটা নেই",
+    "speedShort": "গড় গতি"
+  },
+  "shareLink": {
+    "title": "Share link",
+    "note": "Paste this link on the Join another instance page of the other LocalAI instance. It is good for 10 minutes and one machine.",
+    "address": "Address the other instance uses",
+    "loopback": "This address works only when both instances run on this machine. Give an address that the other machine can reach."
+  },
+  "join": {
+    "title": "Join another instance",
+    "supporting": "This instance lends the compute of its backends to another LocalAI instance. Its chats, agents, files and accounts stay here.",
+    "back": "Back to workers",
+    "loadFailed": "Could not read the join status.",
+    "failed": "The request failed.",
+    "link": {
+      "label": "Share link",
+      "hint": "Make the link on the other instance, on its Add worker page. The link is a secret: it is not saved."
+    },
+    "check": "Check link",
+    "offerTitle": "What this machine will offer",
+    "submit": "Join",
+    "joined": "Joining the other instance",
+    "saved": "Offer saved",
+    "left": "Left the other instance",
+    "host": {
+      "name": "Other instance",
+      "url": "Address",
+      "expires": "Link expires",
+      "loopback": "This link points to an address on the machine of the other instance. It works only when both instances run on the same machine."
+    },
+    "machine": {
+      "gpu": "GPU",
+      "vram": "GPU memory",
+      "ram": "Memory",
+      "unified": "Memory type",
+      "unifiedYes": "Shared by CPU and GPU",
+      "nodeName": "Name of this machine"
+    },
+    "offer": {
+      "enabled": "Offer this machine's backends",
+      "maxLoads": "Models of the other instance loaded at once",
+      "maxLoadsHint": "0 means no limit. Up to {{max}}.",
+      "memory": "Share of GPU memory the other instance may use (%)",
+      "memoryHint": "0 means no limit. Up to {{max}}."
+    },
+    "since": "Since",
+    "save": "Save",
+    "leave": "Leave",
+    "leaveTitle": "Leave the other instance?",
+    "leaveMessage": "This machine stops lending its backends. Models of the other instance that run here are unloaded. To join again, you need a new link.",
+    "state": {
+      "none": "Not joined",
+      "connecting": "Connecting",
+      "waiting_approval": "Waiting for approval",
+      "connected": "Connected",
+      "reconnecting": "Reconnecting",
+      "paused": "Paused",
+      "stopping": "Stopping",
+      "ended": "Ended",
+      "left": "Left"
+    },
+    "stateNote": {
+      "connecting": "Opening the connection.",
+      "waiting_approval": "An admin of the other instance must approve this machine.",
+      "reconnecting": "The connection dropped. Trying again.",
+      "stopping": "Closing the connection."
+    }
+  },
+  "controller": {
+    "link": "এই নিয়ন্ত্রক",
+    "sub": "ওয়ার্কারদের কাজ বণ্টনকারী সার্ভারের মেমরি, ডিস্ক ও CPU"
   }
 }

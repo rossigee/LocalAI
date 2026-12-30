@@ -459,7 +459,8 @@ func (h *Triggers) report(ctx context.Context, t triggers.Trigger, run triggers.
 		}
 	}
 	if t.Route.TargetOrDefault() == triggers.TargetChannel {
-		return h.deliverChannel(ctx, t, t.Name+"\n\n"+reportText(text), func() {
+		actions, hint := h.reminderActions(ctx, t, run)
+		return h.deliverChannelWith(ctx, t, t.Name+"\n\n"+reportText(text), actions, hint, func() {
 			h.tell(context.WithoutCancel(ctx), t, run.ChatID, notify.KindRunEnded, notify.StatusOK, t.Name+" finished", text)
 		})
 	}
@@ -524,12 +525,18 @@ func (h *Triggers) changed(ctx context.Context, t triggers.Trigger, run triggers
 // message to the chat of a trigger that reports there, at most once in
 // failureAlertEvery for each trigger. The Inbox gets every failure already.
 func (h *Triggers) reportFailure(ctx context.Context, t triggers.Trigger, reason string) {
-	if t.Route.TargetOrDefault() != triggers.TargetOrigin {
+	var send func(body string)
+	switch t.Route.TargetOrDefault() {
+	case triggers.TargetOrigin:
+		send = func(body string) { h.deliverOrigin(ctx, t, body, func() {}) }
+	case triggers.TargetChannel:
+		send = func(body string) { h.deliverChannel(ctx, t, body, func() {}) }
+	default:
 		return
 	}
 	if t.OneOff() {
 		// A timer has no second run to wait for: say at once that it failed.
-		h.deliverOrigin(ctx, t, h.voiceOf(ctx, t).T("trigger.failed", "name", t.Name, "reason", reportText(reason)), func() {})
+		send(h.voiceOf(ctx, t).T("trigger.failed", "name", t.Name, "reason", reportText(reason)))
 		return
 	}
 	runs, err := h.o.Store.ListRuns(ctx, t.ID, failureAlertAfter)
@@ -553,5 +560,5 @@ func (h *Triggers) reportFailure(ctx context.Context, t triggers.Trigger, reason
 	h.alerted[t.ID] = now
 	h.mu.Unlock()
 	body := h.voiceOf(ctx, t).T("trigger.failed_n", "name", t.Name, "n", failureAlertAfter, "reason", reportText(reason))
-	h.deliverOrigin(ctx, t, body, func() {})
+	send(body)
 }

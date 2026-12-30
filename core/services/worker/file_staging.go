@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mudler/LocalAI/core/services/nodes"
 	"github.com/mudler/LocalAI/core/services/storage"
 	"github.com/mudler/LocalAI/core/services/workerctl"
 	"github.com/mudler/LocalAI/pkg/safefile"
@@ -47,7 +48,7 @@ const invalidFileRequest = "invalid request"
 
 // registerFileStagingVerbs serves the file staging verbs, backed by the
 // configured object storage.
-func (cfg *Config) registerFileStagingVerbs(srv controlServer, capacity *EphemeralCapacityGuard) error {
+func (cfg *Config) registerFileStagingVerbs(srv controlServer, capacity *EphemeralCapacityGuard, staged nodes.StagedModelTracker) error {
 	// Create FileManager with same S3 config as the frontend
 	// TODO: propagate a caller-provided context once Config carries one
 	s3Store, err := storage.NewS3Store(context.Background(), storage.S3Config{
@@ -71,7 +72,7 @@ func (cfg *Config) registerFileStagingVerbs(srv controlServer, capacity *Ephemer
 		return err
 	}
 
-	v := &fileStagingVerbs{cfg: cfg, fm: fm, cacheDir: cacheDir, capacity: capacity}
+	v := &fileStagingVerbs{cfg: cfg, fm: fm, cacheDir: cacheDir, capacity: capacity, staged: staged}
 	if err := srv.handle(verbFilesEnsure, unary(decodeJSON[workerctl.FileEnsureRequest], func(error) workerctl.FileEnsureReply {
 		return workerctl.FileEnsureReply{Error: invalidFileRequest}
 	}, v.ensure)); err != nil {
@@ -102,6 +103,8 @@ type fileStagingVerbs struct {
 	fm       *storage.FileManager
 	cacheDir string
 	capacity *EphemeralCapacityGuard
+	// staged records the model files this worker receives; nil in specs.
+	staged nodes.StagedModelTracker
 	// ensureGroup lives as long as the verbs so concurrent ensures of one key
 	// share a single download and a single capacity reservation.
 	ensureGroup singleflight.Group
@@ -123,7 +126,7 @@ func (v *fileStagingVerbs) ensure(ctx context.Context, req workerctl.FileEnsureR
 		// for the same result, and a carrier with a request context (HTTP)
 		// cancels that context when its caller leaves. The NATS server passes a
 		// context that never ends.
-		return ensureWorkerFile(context.WithoutCancel(ctx), v.fm, v.capacity, req.Key, req.SHA256)
+		return v.ensureStaged(context.WithoutCancel(ctx), req)
 	})
 	if err != nil {
 		xlog.Error("File ensure failed", "key", req.Key, "error", err)
@@ -136,6 +139,34 @@ func (v *fileStagingVerbs) ensure(ctx context.Context, req workerctl.FileEnsureR
 
 	xlog.Debug("File ensured locally", "key", req.Key, "path", localPath)
 	return workerctl.FileEnsureReply{LocalPath: localPath}
+}
+
+// ensureStaged downloads a key, and records it when it is a file of a model.
+func (v *fileStagingVerbs) ensureStaged(ctx context.Context, req workerctl.FileEnsureRequest) (path string, err error) {
+	if v.staged == nil || req.Model == "" || !strings.HasPrefix(req.Key, storage.ModelKeyPrefix) {
+		return ensureWorkerFile(ctx, v.fm, v.capacity, req.Key, req.SHA256)
+	}
+	cachePath, err := v.fm.CachePath(req.Key)
+	if err != nil {
+		return "", err
+	}
+	// Before the look at the cache: a model that reclaim is deleting now is
+	// downloaded again once the delete is done.
+	v.staged.Touch(req.Model, cachePath)
+	if !v.fm.CacheExists(req.Key) {
+		meta, err := v.fm.Head(ctx, req.Key)
+		if err != nil {
+			return "", fmt.Errorf("reading size for %s: %w", req.Key, err)
+		}
+		done, err := v.staged.Receive(ctx, req.Model, cachePath, meta.Size, req.ModelBytes)
+		if err != nil {
+			return "", err
+		}
+		path, err = ensureWorkerFile(ctx, v.fm, v.capacity, req.Key, req.SHA256)
+		done(err == nil)
+		return path, err
+	}
+	return ensureWorkerFile(ctx, v.fm, v.capacity, req.Key, req.SHA256)
 }
 
 // stage uploads a local file to object storage.
@@ -159,12 +190,12 @@ func (v *fileStagingVerbs) stage(ctx context.Context, req workerctl.FileStageReq
 
 // temp allocates an empty temporary file in the staging cache.
 func (v *fileStagingVerbs) temp(context.Context, workerctl.FileTempRequest) workerctl.FileTempReply {
-	tmpDir := filepath.Join(v.cacheDir, "staging-tmp")
+	tmpDir := outputTempDir(v.cacheDir)
 	if err := os.MkdirAll(tmpDir, 0750); err != nil {
 		return workerctl.FileTempReply{Error: fmt.Sprintf("creating temp dir: %v", err)}
 	}
 
-	f, err := os.CreateTemp(tmpDir, "localai-staging-*.tmp")
+	f, err := os.CreateTemp(tmpDir, nodes.OutputTempStorePrefix+"*"+nodes.OutputTempSuffix)
 	if err != nil {
 		return workerctl.FileTempReply{Error: fmt.Sprintf("creating temp file: %v", err)}
 	}
@@ -175,6 +206,11 @@ func (v *fileStagingVerbs) temp(context.Context, workerctl.FileTempRequest) work
 
 	xlog.Debug("Allocated temp file", "path", localPath)
 	return workerctl.FileTempReply{LocalPath: localPath}
+}
+
+// outputTempDir is the directory the files.temp verb allocates output files in.
+func outputTempDir(cacheDir string) string {
+	return filepath.Join(cacheDir, "staging-tmp")
 }
 
 // listDir lists the files below a key prefix, relative to its directory.
@@ -208,6 +244,12 @@ func (v *fileStagingVerbs) listDir(_ context.Context, req workerctl.FileListDirR
 			return err
 		}
 		if !d.IsDir() {
+			// The sidecar of a staged file is not a file of the model.
+			if base, ok := strings.CutSuffix(path, storage.SHA256SidecarSuffix); ok {
+				if info, err := os.Stat(base); err == nil && info.Mode().IsRegular() {
+					return nil
+				}
+			}
 			rel, err := filepath.Rel(dirPath, path)
 			if err != nil {
 				return err
@@ -231,6 +273,14 @@ func registerFileReleaseVerb(srv controlServer, fm *storage.FileManager, cacheDi
 		return workerctl.FileReleaseReply{Error: invalidFileRequest}
 	}, func(ctx context.Context, req workerctl.FileReleaseRequest) workerctl.FileReleaseReply {
 		var err error
+		if req.RequestID == "" && nodes.IsOutputTempName(req.Key) {
+			// An output file allocated by the files.temp verb, which the
+			// frontend fetched or no longer needs.
+			if err := nodes.RemoveOutputTemp(outputTempDir(cacheDir), req.Key); err != nil {
+				return workerctl.FileReleaseReply{Error: err.Error()}
+			}
+			return workerctl.FileReleaseReply{}
+		}
 		if req.RequestID != "" {
 			// Beginning a request release can wait on the capacity guard; the
 			// bound keeps one stuck request from holding up the verb.
@@ -325,7 +375,11 @@ func releaseEphemeralCacheRequest(ctx context.Context, cacheDir, requestID strin
 		}
 		for _, entry := range entries {
 			if entry.IsDir() {
-				releaseErrors = append(releaseErrors, fmt.Errorf("unexpected directory in ephemeral request %q", filepath.Join(requestDir, entry.Name())))
+				// Staged inputs are flat, so this is a directory a backend
+				// wrote its output into. RemoveAll does not follow links.
+				if err := os.RemoveAll(filepath.Join(requestDir, entry.Name())); err != nil {
+					releaseErrors = append(releaseErrors, fmt.Errorf("releasing directory %q: %w", entry.Name(), err))
+				}
 				continue
 			}
 			key := filepath.ToSlash(filepath.Join("ephemeral", category.Name(), requestID, entry.Name()))
@@ -334,6 +388,8 @@ func releaseEphemeralCacheRequest(ctx context.Context, cacheDir, requestID strin
 				releaseErrors = append(releaseErrors, fmt.Errorf("releasing %q: %w", key, err))
 			}
 		}
+		// Gone already unless a directory was the last entry.
+		_ = os.Remove(requestDir)
 	}
 	return errors.Join(releaseErrors...)
 }
@@ -349,7 +405,15 @@ type ephemeralStagingCapacity interface {
 // the file must have; a cached copy with another one is downloaded again.
 func ensureWorkerFile(ctx context.Context, fm *storage.FileManager, capacity *EphemeralCapacityGuard, key, sha string) (string, error) {
 	if !strings.HasPrefix(key, "ephemeral/") {
-		return fm.DownloadVerified(ctx, key, sha)
+		localPath, err := fm.DownloadVerified(ctx, key, sha)
+		if err == nil && strings.HasPrefix(key, storage.ModelKeyPrefix) && !strings.HasSuffix(key, storage.SHA256SidecarSuffix) {
+			// Without it the file still loads, but prompt cache entries of
+			// other workers do not match.
+			if err := fm.SyncSHA256Sidecar(key); err != nil {
+				xlog.Warn("Could not write the sha256 file of a staged model file", "key", key, "error", err)
+			}
+		}
+		return localPath, err
 	}
 	if capacity == nil {
 		return fm.Download(ctx, key)

@@ -21,18 +21,31 @@ const (
 	VerbBackendStop    = "backend.stop"
 	VerbBackendDelete  = "backend.delete"
 	VerbBackendList    = "backend.list"
-	VerbModelsRunning  = "models.running"
-	VerbModelUnload    = "model.unload"
-	VerbModelStop      = "model.stop"
-	VerbModelDelete    = "model.delete"
-	VerbModelPrefetch  = "model.prefetch"
-	VerbModelOp        = "model.op"
-	VerbNodeStop       = "node.stop"
-	VerbFilesEnsure    = "files.ensure"
-	VerbFilesStage     = "files.stage"
-	VerbFilesTemp      = "files.temp"
-	VerbFilesListDir   = "files.listdir"
-	VerbFilesRelease   = "files.release"
+	// VerbBackendPrevious acts on the previous build a worker keeps.
+	VerbBackendPrevious = "backend.previous"
+	VerbModelsRunning   = "models.running"
+	VerbModelUnload     = "model.unload"
+	VerbModelStop       = "model.stop"
+	VerbModelDelete     = "model.delete"
+	VerbModelPrefetch   = "model.prefetch"
+	VerbModelOp         = "model.op"
+	VerbNodeStop        = "node.stop"
+	VerbFilesEnsure     = "files.ensure"
+	VerbFilesStage      = "files.stage"
+	VerbFilesTemp       = "files.temp"
+	VerbFilesListDir    = "files.listdir"
+	VerbFilesRelease    = "files.release"
+	// VerbPromptCacheSync and VerbPromptCacheUsage carry the disk tier of the
+	// prompt cache (see promptcache.go).
+	VerbPromptCacheSync  = "promptcache.sync"
+	VerbPromptCacheUsage = "promptcache.usage"
+	// VerbPromptCachePull asks a worker to fetch cluster copies of entries
+	// (see promptcache_cluster.go).
+	VerbPromptCachePull = "promptcache.pull"
+	// VerbReclaimStatus and VerbReclaimRun show and run the storage reclaim
+	// of a worker (see reclaim.go).
+	VerbReclaimStatus = "reclaim.status"
+	VerbReclaimRun    = "reclaim.run"
 )
 
 // AllVerbs returns every control verb once. A spec that asserts a property of
@@ -41,9 +54,11 @@ const (
 func AllVerbs() []string {
 	return []string{
 		VerbBackendInstall, VerbBackendUpgrade, VerbBackendStop, VerbBackendDelete,
-		VerbBackendList, VerbModelsRunning, VerbModelUnload, VerbModelStop,
+		VerbBackendList, VerbBackendPrevious, VerbModelsRunning, VerbModelUnload, VerbModelStop,
 		VerbModelDelete, VerbModelPrefetch, VerbModelOp, VerbNodeStop,
 		VerbFilesEnsure, VerbFilesStage, VerbFilesTemp, VerbFilesListDir, VerbFilesRelease,
+		VerbPromptCacheSync, VerbPromptCacheUsage, VerbPromptCachePull,
+		VerbReclaimStatus, VerbReclaimRun,
 	}
 }
 

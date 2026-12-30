@@ -5,9 +5,9 @@ aliases = ["/operations/traffic/"]
 +++
 
 The **Traffic** tab of the Administration console answers three questions: how much is
-the server used, what failed, and how are the machine and the models doing. It
+the server used, what failed, and how are the models doing. It
 opens on an overview and has a second row of links: Overview, Usage, Models,
-GPU and host, Traces, Middleware and Prometheus. One time window (24 hours, 7
+Traces, Middleware and Prometheus. One time window (24 hours, 7
 days, 30 days or all time) is shared by the Overview, Usage and Models pages.
 
 Every figure comes from a record LocalAI really keeps, and each page says which.
@@ -19,7 +19,9 @@ a zero.
 | Usage ledger | Requests and tokens, by model, user and API key, in hourly, daily or monthly buckets | Overview, Usage, Models |
 | Trace buffer | The most recent API requests, with status, error and duration. Off until tracing is on | Overview (failed requests, p95), Traces |
 | Backend-operation buffer | Loads and runs of each model, with their errors | Models, a trace |
-| Resources reading | Memory per GPU, system memory, CPU share, models disk | GPU and host |
+
+The readings of the machines (GPU and system memory, CPU, models disk) are on
+the [Workers or This machine page]({{% relref "/administration/overview#this-machine" %}}).
 
 ## Overview
 
@@ -59,15 +61,6 @@ process holds now. That is the resident host memory of the process, when the
 server reports it. GPU memory per model is not reported, and neither is a
 per-model latency percentile or a memory history.
 
-## GPU and host
-
-The current reading, refreshed every 5 seconds: memory per GPU, system memory,
-the CPU share and the models disk. LocalAI does not report GPU utilisation or
-temperature. Two charts show readings the page took itself, **since you opened
-this page**: the memory pool and the CPU share. They are kept in the browser, at
-most 240 readings, and leaving the page empties them. On a cluster the page also
-lists every node with its memory and CPU share.
-
 ## Traces
 
 The recent API requests and backend operations, with the tracing settings above
@@ -82,6 +75,69 @@ requests push it out; its page then says it is no longer there.
 
 With tracing off, the page explains what is lost and offers **Turn on tracing**.
 You can also start LocalAI with `LOCALAI_ENABLE_TRACING=true`.
+
+## OpenTelemetry export
+
+The trace buffer above is local to the process. To ship traces to an
+OpenTelemetry collector, set `OTEL_TRACES_EXPORTER=otlp`:
+
+```bash
+export OTEL_TRACES_EXPORTER=otlp
+export OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.com:4318
+export OTEL_EXPORTER_OTLP_CERTIFICATE=/etc/ssl/certs/example-ca.pem
+export OTEL_SERVICE_NAME=localai
+```
+
+Export is off unless the variable asks for `otlp`, so a stock install makes no
+outbound connection. `OTEL_SDK_DISABLED=true` turns it off again. The usual
+OTLP variables apply: `OTEL_EXPORTER_OTLP_PROTOCOL` (`http/protobuf` by
+default, or `grpc`), `OTEL_EXPORTER_OTLP_HEADERS`,
+`OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER` and
+`OTEL_TRACES_SAMPLER_ARG`.
+
+The protocol and the port must agree. The default is HTTP on port `4318`; a
+gRPC collector on `4317` needs `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`.
+
+For HTTP, a generic `OTEL_EXPORTER_OTLP_ENDPOINT` is a base URL and `/v1/traces`
+is appended to its path (`https://host/otel` posts to `/otel/v1/traces`). An
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is the complete URL and is used as given.
+
+Header and resource attribute values are percent-encoded, as the OTLP
+specification requires: write `Authorization=Bearer%20<token>` for a header
+value that contains a space.
+
+TLS is the default. An endpoint without a scheme is treated as `https`.
+Plaintext (`http://`) is accepted for a loopback collector. For a collector on
+another host, such as a sidecar or a service on a private network, also set
+`OTEL_EXPORTER_OTLP_INSECURE=true`. Without that flag LocalAI refuses to send
+traces in cleartext to another host and logs an error at startup.
+
+Two kinds of span are produced:
+
+- a server span for each API request, named `METHOD /route`, with the HTTP
+  method, route, URL path, client address, user agent and response status;
+- a `gen_ai.chat <model>` client span for each backend call, with
+  `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, the
+  sampling parameters, `gen_ai.usage.input_tokens` and
+  `gen_ai.usage.output_tokens`, the duration and, when streaming, the time to
+  first token. A prompt-only call made in the background — moderation, prompt
+  compression, title generation — is named `gen_ai.text_completion <model>`
+  instead, so it is not mistaken for a chat turn.
+
+An inbound W3C `traceparent` is continued, so LocalAI's spans join the trace a
+gateway already started. LocalAI does not inject `traceparent` into its own
+outbound calls. The `gen_ai` span is measured by the LocalAI instance that
+received the request, so it covers the whole backend call, including the gRPC
+hop to a backend process or to a worker node in distributed mode. Backends and
+worker nodes do not export spans of their own.
+
+Prompts, completions, tool arguments and reasoning tokens are never exported,
+and neither are error messages: a failed span carries an error status and the
+error type, not the text, because a backend error can echo request content.
+The spans carry metadata only: the bodies stay in the local trace buffer, which
+is enabled separately by `LOCALAI_ENABLE_TRACING`. When it is on, the server
+and backend spans carry `localai.exchange_id`, the id that finds the matching
+entry under **Traces**; when it is off, the attribute is simply absent.
 
 ## Middleware
 

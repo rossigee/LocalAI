@@ -6,188 +6,74 @@
 // diff invalidate?" should need. Everything here is dependency-free and
 // side-effect-free.
 
-// Infer backend path
-export function inferBackendPath(item) {
-  if (item.dockerfile.endsWith("python")) {
-    return `backend/python/${item.backend}/`;
+import fs from "node:fs";
+
+// The backend index (.github/backend-index.json) lists every backend the CI
+// builds, with the source tree that retriggers it and the OS matrices it is
+// built for. It replaces the per-backend path branches that used to live here:
+// adding a backend is one index entry, not a code change.
+export const BACKEND_INDEX_FILE = ".github/backend-index.json";
+const DEFAULT_BACKEND_INDEX_URL = new URL("../../" + BACKEND_INDEX_FILE, import.meta.url);
+
+// Parse and validate an index document. Throws on a malformed entry so a typo
+// fails the matrix job loudly instead of silently dropping a backend.
+export function parseBackendIndex(text) {
+  const doc = JSON.parse(text);
+  const backends = doc && doc.backends;
+  if (!backends || typeof backends !== "object" || Array.isArray(backends)) {
+    throw new Error(`${BACKEND_INDEX_FILE}: missing "backends" object`);
   }
-  // parakeet-cpp is a Go backend (Dockerfile.golang) wrapping the parakeet.cpp
-  // ggml port via purego. It lives in backend/go/parakeet-cpp/; this explicit
-  // branch (placed before the generic golang one, which would also resolve it
-  // correctly) documents the mapping and guards against a future
-  // dockerfile-suffix change.
-  if (item.backend === "parakeet-cpp") {
-    return `backend/go/parakeet-cpp/`;
+  for (const [name, entry] of Object.entries(backends)) {
+    if (!entry || typeof entry.path !== "string" || !entry.path.endsWith("/")) {
+      throw new Error(`${BACKEND_INDEX_FILE}: backend "${name}" needs a "path" ending in "/"`);
+    }
+    if (!Array.isArray(entry.os) || entry.os.length === 0 ||
+        entry.os.some(os => !["linux", "darwin", "windows"].includes(os))) {
+      throw new Error(`${BACKEND_INDEX_FILE}: backend "${name}" needs "os" from linux, darwin, windows`);
+    }
   }
-  // timestral-cpp is a Go backend (Dockerfile.golang) wrapping the timestral.cpp
-  // ggml port via purego, living in backend/go/timestral-cpp/. Same
-  // explicit-branch rationale as parakeet-cpp: the generic golang fallthrough
-  // would also resolve it, but this documents the mapping.
-  if (item.backend === "timestral-cpp") {
-    return `backend/go/timestral-cpp/`;
-  }
-  // ced is a Go backend (Dockerfile.golang) wrapping the ced.cpp ggml port via
-  // purego, living in backend/go/ced/. Same explicit-branch rationale as
-  // parakeet-cpp above: the generic golang fallthrough would also resolve it,
-  // but this documents the mapping and guards a future dockerfile-suffix change.
-  if (item.backend === "ced") {
-    return `backend/go/ced/`;
-  }
-  // moss-transcribe-cpp is a Go backend (Dockerfile.golang) wrapping the
-  // moss-transcribe.cpp ggml port via purego, living in
-  // backend/go/moss-transcribe-cpp/. Same explicit-branch rationale as
-  // parakeet-cpp / ced: the generic golang fallthrough would also resolve it,
-  // but this documents the mapping and guards a future dockerfile-suffix change.
-  if (item.backend === "moss-transcribe-cpp") {
-    return `backend/go/moss-transcribe-cpp/`;
-  }
-  // moss-tts-cpp is a Go backend (Dockerfile.golang) wrapping the moss-tts.cpp
-  // ggml port via purego, living in backend/go/moss-tts-cpp/. Same
-  // explicit-branch rationale as parakeet-cpp / ced / moss-transcribe-cpp: the
-  // generic golang fallthrough would also resolve it, but this documents the
-  // mapping and guards a future dockerfile-suffix change.
-  if (item.backend === "moss-tts-cpp") {
-    return `backend/go/moss-tts-cpp/`;
-  }
-  // magpie-tts-cpp is a Go backend (Dockerfile.golang) wrapping the
-  // magpie-tts.cpp ggml port via purego, living in backend/go/magpie-tts-cpp/.
-  // Same explicit-branch rationale as its siblings above: the generic golang
-  // fallthrough would also resolve it, but this documents the mapping and
-  // guards a future dockerfile-suffix change.
-  if (item.backend === "magpie-tts-cpp") {
-    return `backend/go/magpie-tts-cpp/`;
-  }
-  // nemo-speech-cpp is a Go backend (Dockerfile.golang) wrapping NVIDIA's
-  // NeMo-Speech.cpp ggml runtime via purego, living in
-  // backend/go/nemo-speech-cpp/. Same explicit-branch rationale as its siblings
-  // above: the generic golang fallthrough would also resolve it, but this
-  // documents the mapping and guards a future dockerfile-suffix change.
-  if (item.backend === "nemo-speech-cpp") {
-    return `backend/go/nemo-speech-cpp/`;
-  }
-  // trellis2cpp is a Go backend (Dockerfile.golang) wrapping the trellis2.cpp
-  // ggml port via purego, living in backend/go/trellis2cpp/. Keep the mapping
-  // explicit so a future dockerfile-suffix change cannot break path filtering.
-  if (item.backend === "trellis2cpp") {
-    return `backend/go/trellis2cpp/`;
-  }
-  if (item.dockerfile.endsWith("golang")) {
-    return `backend/go/${item.backend}/`;
-  }
-  if (item.dockerfile.endsWith("rust")) {
-    return `backend/rust/${item.backend}/`;
-  }
-  if (item.dockerfile.endsWith("ik-llama-cpp")) {
-    return `backend/cpp/ik-llama-cpp/`;
-  }
-  if (item.dockerfile.endsWith("turboquant")) {
-    // turboquant is a llama.cpp fork that reuses backend/cpp/llama-cpp sources
-    // via a thin wrapper Makefile. Changes to either dir should retrigger it.
-    return `backend/cpp/turboquant/`;
-  }
-  if (item.dockerfile.endsWith("bonsai")) {
-    // bonsai is a llama.cpp fork that reuses backend/cpp/llama-cpp sources
-    // via a thin wrapper Makefile. Changes to either dir should retrigger it.
-    return `backend/cpp/bonsai/`;
-  }
-  if (item.dockerfile.endsWith("olala")) {
-    // olala is a llama.cpp fork that reuses backend/cpp/llama-cpp sources
-    // via a thin wrapper Makefile. Changes to either dir should retrigger it.
-    return `backend/cpp/olala/`;
-  }
-  if (item.dockerfile.endsWith("privacy-filter")) {
-    return `backend/cpp/privacy-filter/`;
-  }
-  if (item.dockerfile.endsWith("ds4")) {
-    return `backend/cpp/ds4/`;
-  }
-  if (item.dockerfile.endsWith("audio-cpp")) {
-    return `backend/cpp/audio-cpp/`;
-  }
-  if (item.dockerfile.endsWith("llama-cpp")) {
-    return `backend/cpp/llama-cpp/`;
-  }
-  return null;
+  return backends;
 }
 
-export function inferBackendPathDarwin(item) {
-  // llama-cpp on Darwin builds from the C++ sources, not a backend/go/llama-cpp
-  // tree (which doesn't exist). The Darwin job is matrix-driven with lang=go
-  // for runner/toolchain selection, but the source path is C++.
-  if (item.backend === "llama-cpp") {
-    return `backend/cpp/llama-cpp/`;
-  }
-  // ds4 is C++ too (built via `make backends/ds4-darwin`); the matrix entry
-  // carries lang=go for runner/toolchain selection, but the source is C++.
-  if (item.backend === "ds4") {
-    return `backend/cpp/ds4/`;
-  }
-  // privacy-filter is C++ too (built via `make backends/privacy-filter-darwin`);
-  // same lang=go-for-runner convention, source under backend/cpp.
-  if (item.backend === "privacy-filter") {
-    return `backend/cpp/privacy-filter/`;
-  }
-  // audio-cpp is C++ too (built via `make backends/audio-cpp-darwin`); same
-  // lang=go-for-runner convention, source under backend/cpp. Without this the
-  // generic path below would look for backend/go/audio-cpp/, which does not
-  // exist, and no change to the real sources would ever trigger a Darwin build.
-  if (item.backend === "audio-cpp") {
-    return `backend/cpp/audio-cpp/`;
-  }
-  if (!item.lang) {
-    return `backend/python/${item.backend}/`;
-  }
-
-  return `backend/${item.lang}/${item.backend}/`;
+export function loadBackendIndex(file = DEFAULT_BACKEND_INDEX_URL) {
+  return parseBackendIndex(fs.readFileSync(file, "utf8"));
 }
 
-export function inferBackendPathWindows(item) {
-  // llama-cpp on Windows builds from the C++ sources (via the MSYS2 build
-  // script, scripts/build/llama-cpp-windows.sh), not a backend/go/llama-cpp
-  // tree (which doesn't exist). The Windows job is matrix-driven with lang=go
-  // for runner/toolchain selection, but the source path is C++ — exactly the
-  // Darwin convention.
-  if (item.backend === "llama-cpp") {
-    return `backend/cpp/llama-cpp/`;
-  }
-  if (!item.lang) {
-    return `backend/python/${item.backend}/`;
-  }
-
-  return `backend/${item.lang}/${item.backend}/`;
+let defaultIndex = null;
+function resolveIndex(index) {
+  if (index) return index;
+  if (!defaultIndex) defaultIndex = loadBackendIndex();
+  return defaultIndex;
 }
 
-// Build a deduplicated map of backend name -> path prefix from all matrix entries
-export function getAllBackendPaths(includes, includesDarwin, includesWindows = []) {
+function pathFromIndex(item, os, index) {
+  const entry = resolveIndex(index)[item.backend];
+  if (!entry || !entry.os.includes(os)) {
+    throw new Error(
+      `backend "${item.backend}" is built for ${os} in .github/backend-matrix.yml but ` +
+      `${BACKEND_INDEX_FILE} does not list it for ${os}; add it there`
+    );
+  }
+  return entry.path;
+}
+
+// Source path prefix of a matrix entry's backend, per matrix.
+export const inferBackendPath = (item, index) => pathFromIndex(item, "linux", index);
+export const inferBackendPathDarwin = (item, index) => pathFromIndex(item, "darwin", index);
+export const inferBackendPathWindows = (item, index) => pathFromIndex(item, "windows", index);
+
+// Map of backend name -> path prefix for every backend in the index.
+export function getAllBackendPaths(index) {
   const paths = new Map();
-  for (const item of includes) {
-    const p = inferBackendPath(item);
-    if (p && !paths.has(item.backend)) {
-      paths.set(item.backend, p);
-    }
-  }
-  for (const item of includesDarwin) {
-    const p = inferBackendPathDarwin(item);
-    if (p && !paths.has(item.backend)) {
-      paths.set(item.backend, p);
-    }
-  }
-  for (const item of includesWindows) {
-    const p = inferBackendPathWindows(item);
-    if (p && !paths.has(item.backend)) {
-      paths.set(item.backend, p);
-    }
+  for (const [name, entry] of Object.entries(resolveIndex(index))) {
+    paths.set(name, entry.path);
   }
   return paths;
 }
 
-export function backendChanged(backend, pathPrefix, changedFiles) {
-  if (changedFiles.some(file => file.startsWith(pathPrefix))) return true;
 
-  // Fork backends reuse backend/cpp/llama-cpp sources via thin wrappers;
-  // changes to either directory must retrigger their pipelines.
-  return (backend === "turboquant" || backend === "bonsai" || backend === "olala") &&
-    changedFiles.some(file => file.startsWith("backend/cpp/llama-cpp/"));
+export function backendChanged(pathPrefix, changedFiles) {
+  return changedFiles.some(file => file.startsWith(pathPrefix));
 }
 
 // Darwin entries carry `lang` only for runner/toolchain selection; an entry
@@ -207,10 +93,18 @@ const DARWIN_BESPOKE_BUILDERS = new Set([
 const isDarwinGenericGo = item =>
   !!item.lang && !DARWIN_BESPOKE_BUILDERS.has(item.backend);
 
-// backend_build_windows.yml builds every Windows entry through
-// `make backends/llama-cpp-windows` -> scripts/build/llama-cpp-windows.sh; there
-// is no generic Go builder for Windows yet. Keep this set in sync with that
-// workflow.
+// Of the bespoke Darwin builders, those whose script builds a Go backend:
+// scripts/build/ds4-darwin.sh builds backend/go/ds4 next to upstream's
+// programs.
+const DARWIN_BESPOKE_GO = new Set(["ds4"]);
+const isDarwinGo = item =>
+  isDarwinGenericGo(item) || DARWIN_BESPOKE_GO.has(item.backend);
+
+// backend_build_windows.yml builds llama-cpp through
+// `make backends/llama-cpp-windows` -> scripts/build/llama-cpp-windows.sh; every
+// other Windows entry is a pure-Go backend built by
+// scripts/build/golang-windows.sh (the backend's own run.ps1 is its launcher).
+// Keep this set, and the backends that workflow accepts, in sync.
 const WINDOWS_BESPOKE_BUILDERS = new Set(["llama-cpp"]);
 const isWindowsGenericGo = item =>
   !!item.lang && !WINDOWS_BESPOKE_BUILDERS.has(item.backend);
@@ -230,14 +124,15 @@ const always = () => true;
 //   go list -deps ./backend/go/... | grep LocalAI/pkg
 //
 // returns exactly pkg/audio, pkg/grpc (+ base, grpcerrors, proto), pkg/httpclient,
-// pkg/sound, pkg/store and pkg/utils — identical for GOOS/GOARCH in
-// {linux,darwin} x {amd64,arm64}, so one list covers both matrices. Notably
+// pkg/openaicompat, pkg/sidecar, pkg/sound, pkg/store and pkg/utils — identical
+// for GOOS/GOARCH in {linux,darwin} x {amd64,arm64}, so one list covers both
+// matrices. Notably
 // absent: pkg/model, pkg/downloader, pkg/functions and the other ~21 pkg
 // subtrees, which are core-server-only.
 //
 // Enumerating rather than taking all of pkg/ is the whole point. All of pkg/
 // changes in ~8.6% of commits and would fire a 199-entry Go matrix that often;
-// these six subtrees change in 2.0%, which is the same order as the already
+// these subtrees change in about 2%, which is the same order as the already
 // accepted scripts/build/ rule (1.9%). If the enumeration ever drifts from the
 // `go list` output the tests pin both directions — a listed subtree must
 // trigger, an unlisted one must not.
@@ -245,6 +140,8 @@ const GO_BACKEND_PKG_PREFIXES = [
   "pkg/audio/",
   "pkg/grpc/", // covers base/, grpcerrors/ and the generated proto/
   "pkg/httpclient/",
+  "pkg/openaicompat/",
+  "pkg/sidecar/",
   "pkg/sound/",
   "pkg/store/",
   "pkg/utils/",
@@ -423,22 +320,19 @@ export const SHARED_BUILD_INPUTS = [
     // `_test.go` files never reach a binary, same carve-out as the
     // `*_test.sh` one on the scripts/build/ catch-all below.
     //
-    // Darwin's bespoke builders (llama-cpp, ds4, privacy-filter) carry
+    // Darwin's bespoke builders (llama-cpp, privacy-filter, audio-cpp) carry
     // lang=go for runner selection only — their sources are C++ and link no
-    // Go, so isDarwinGenericGo is the correct predicate here, exactly as it
-    // is for scripts/build/golang-darwin.sh.
+    // Go. ds4's bespoke script builds the Go backend, so isDarwinGo counts it.
     //
     // Windows: llama-cpp's launcher is the run.ps1 script (no Go, no compile)
-    // and local-ai.exe is rebuilt from the current checkout in the workflow
-    // itself, so a pkg/ change never invalidates a published Windows backend
-    // image. A future generic Go Windows builder would switch this to
-    // isWindowsGenericGo.
+    // so a pkg/ change never invalidates its image. The pure-Go entries
+    // (localai-proxy, cloud-proxy) compile pkg/ into their .exe, hence isWindowsGenericGo.
     matches: file =>
       GO_BACKEND_PKG_PREFIXES.some(prefix => file.startsWith(prefix)) &&
       !file.endsWith("_test.go"),
     linux: isLinuxGo,
-    darwin: isDarwinGenericGo,
-    windows: never,
+    darwin: isDarwinGo,
+    windows: isWindowsGenericGo,
   },
   {
     // The reusable build workflows own build-args, packaging and push for
@@ -484,6 +378,18 @@ export const SHARED_BUILD_INPUTS = [
     darwin: never,
   },
   {
+    // NCCL for llama.cpp's tensor split. backend/Dockerfile.llama-cpp
+    // bind-mounts the installer and backend/cpp/llama-cpp/package.sh runs the
+    // check; no other image uses either. Without this rule the check script
+    // would fall to the scripts/build/ catch-all and rebuild every backend.
+    matches: file =>
+      file === ".docker/install-nccl.sh" ||
+      file === "scripts/build/check-nccl-bundle.sh",
+    linux: item => dockerfilePath(item) === "backend/Dockerfile.llama-cpp",
+    darwin: never,
+    windows: never,
+  },
+  {
     matches: file => file === "scripts/build/python-darwin.sh",
     linux: never,
     darwin: isDarwinPython,
@@ -522,6 +428,12 @@ export const SHARED_BUILD_INPUTS = [
     linux: never,
     darwin: never,
     windows: item => item.backend === "llama-cpp",
+  },
+  {
+    matches: file => file === "scripts/build/golang-windows.sh",
+    linux: never,
+    darwin: never,
+    windows: isWindowsGenericGo,
   },
   {
     // Catch-all, deliberately last and deliberately broad: anything else under
@@ -570,7 +482,7 @@ export const BACKEND_MATRIX_FILE = ".github/backend-matrix.yml";
 
 // Identity of a matrix entry across revisions. tag-suffix names the image;
 // per-arch legs of the same image are distinguished by platform-tag. Verified
-// unique across all 432 Linux, 57 Darwin and 1 Windows entries.
+// unique across all 432 Linux, 57 Darwin and 3 Windows entries.
 export function matrixEntryKey(item) {
   return JSON.stringify([item["tag-suffix"] || "", item["platform-tag"] || ""]);
 }
@@ -618,6 +530,7 @@ export function filterMatrix({
   changedFiles,
   previousMatrix,
   protoRevisions,
+  index,
 }) {
   // An additive-only backend.proto edit invalidates no existing image, so drop
   // its always/always rule. Every other matched rule still applies: a PR that
@@ -653,9 +566,8 @@ export function filterMatrix({
       : null;
 
   const filtered = includes.filter(item => {
-    const backendPath = inferBackendPath(item);
-    if (!backendPath) return false;
-    if (backendChanged(item.backend, backendPath, changedFiles)) return true;
+    const backendPath = inferBackendPath(item, index);
+    if (backendChanged(backendPath, changedFiles)) return true;
     if (dockerfileChanged(item, changedFiles)) return true;
     if (matrixDiffUnavailable) return true;
     if (changedLinuxKeys && changedLinuxKeys.has(matrixEntryKey(item))) return true;
@@ -663,7 +575,7 @@ export function filterMatrix({
   });
 
   const filteredDarwin = includesDarwin.filter(item => {
-    const backendPath = inferBackendPathDarwin(item);
+    const backendPath = inferBackendPathDarwin(item, index);
     if (changedFiles.some(file => file.startsWith(backendPath))) return true;
     if (matrixDiffUnavailable) return true;
     if (changedDarwinKeys && changedDarwinKeys.has(matrixEntryKey(item))) return true;
@@ -671,7 +583,7 @@ export function filterMatrix({
   });
 
   const filteredWindows = (includesWindows || []).filter(item => {
-    const backendPath = inferBackendPathWindows(item);
+    const backendPath = inferBackendPathWindows(item, index);
     if (changedFiles.some(file => file.startsWith(backendPath))) return true;
     if (matrixDiffUnavailable) return true;
     if (changedWindowsKeys && changedWindowsKeys.has(matrixEntryKey(item))) return true;
@@ -682,9 +594,12 @@ export function filterMatrix({
   for (const item of filtered) changedBackends.add(item.backend);
   for (const item of filteredDarwin) changedBackends.add(item.backend);
   for (const item of filteredWindows) changedBackends.add(item.backend);
-  for (const [backend, pathPrefix] of getAllBackendPaths(includes, includesDarwin, includesWindows)) {
-    if (backendChanged(backend, pathPrefix, changedFiles)) changedBackends.add(backend);
+  for (const [backend, pathPrefix] of getAllBackendPaths(index)) {
+    if (backendChanged(pathPrefix, changedFiles)) changedBackends.add(backend);
   }
 
-  return { filtered, filteredDarwin, filteredWindows, changedBackends };
+  // The CPU gRPC recipes are test inputs, not backend image inputs.
+  const testLlamaCppGrpc = changedBackends.has("llama-cpp") ||
+    changedFiles.includes("tests/e2e-backends/llama-cpp-grpc.mk");
+  return { filtered, filteredDarwin, filteredWindows, changedBackends, testLlamaCppGrpc };
 }

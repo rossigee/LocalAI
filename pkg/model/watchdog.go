@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mudler/LocalAI/pkg/xsysinfo"
@@ -46,6 +47,9 @@ type WatchDog struct {
 	pm                   ProcessManager
 	stop                 chan bool
 	done                 chan bool // Signals when Run() has completely shut down
+	// started is set when Run begins. A watchdog with only the LRU limit
+	// has no Run loop, so there is nothing for WaitDone to wait for.
+	started atomic.Bool
 
 	busyCheck, idleCheck bool
 	lruLimit             int // Maximum number of active backends (0 = unlimited)
@@ -137,6 +141,28 @@ func (wd *WatchDog) GetLRULimit() int {
 	wd.Lock()
 	defer wd.Unlock()
 	return wd.lruLimit
+}
+
+// NeedsRoom reports whether loading requestedModel now would need another
+// model unloaded: the LRU limit is reached (counting pendingLoads) or a
+// loaded model shares a concurrency group with it. Model swap off uses it to
+// wait without evicting.
+func (wd *WatchDog) NeedsRoom(requestedModel string, pendingLoads int) bool {
+	wd.Lock()
+	defer wd.Unlock()
+	if wd.lruLimit > 0 && len(wd.addressModelMap)+pendingLoads+1 > wd.lruLimit {
+		return true
+	}
+	groups := wd.modelGroups[requestedModel]
+	if len(groups) == 0 {
+		return false
+	}
+	for _, name := range wd.addressModelMap {
+		if name != requestedModel && groupsOverlap(groups, wd.modelGroups[name]) {
+			return true
+		}
+	}
+	return false
 }
 
 // SetMemoryReclaimer updates the memory reclaimer settings dynamically
@@ -241,7 +267,12 @@ func (wd *WatchDog) Shutdown() {
 
 // WaitDone blocks until the watchdog's Run() goroutine has completely shut down.
 // This should be called after Shutdown() to ensure the watchdog is fully stopped.
+// It returns at once when Run never started: a watchdog with only the LRU
+// limit has no loop, and waiting for one would hang a watchdog restart.
 func (wd *WatchDog) WaitDone() {
+	if !wd.started.Load() {
+		return
+	}
 	<-wd.done
 }
 
@@ -478,6 +509,8 @@ type evictionTarget struct {
 	address string
 	model   string
 	wasBusy bool
+	// reason is what the record of the process says.
+	reason StopReason
 
 	// detached is what the eviction removed from the model registry for this
 	// address, kept so a shutdown that fails can register it again. nil only
@@ -624,7 +657,7 @@ func (wd *WatchDog) EnforceLRULimit(pendingLoads int) EnforceLRULimitResult {
 	// Now shutdown models without holding the watchdog lock to prevent
 	// deadlock. Busy targets go through the force path so the loader doesn't
 	// wait on their stuck in-flight call (which would re-deadlock here).
-	stopped := wd.shutdownEvictedStopped(modelsToShutdown, "LRU eviction")
+	stopped := wd.shutdownEvictedStopped(withReason(modelsToShutdown, StopLimit), "LRU eviction")
 	if stopped < len(modelsToShutdown) {
 		// A backend that would not stop is still running and still holds its
 		// memory, so the room asked for does not exist yet.
@@ -664,6 +697,13 @@ func (wd *WatchDog) collectEvictionsLocked(candidates []modelUsageInfo, maxToEvi
 		evicted = append(evicted, evictionTarget{address: m.address, model: m.model, wasBusy: isBusy, detached: wd.detachForEvictionLocked(m.address)})
 	}
 	return evicted, skippedBusy
+}
+
+func withReason(targets []evictionTarget, reason StopReason) []evictionTarget {
+	for i := range targets {
+		targets[i].reason = reason
+	}
+	return targets
 }
 
 // shutdownEvicted shuts down each evicted model, using the force path for any
@@ -720,6 +760,11 @@ func (wd *WatchDog) stillResident(t evictionTarget) bool {
 // loader checks it under its per-model lifecycle lock so a queued eviction
 // cannot stop a backend loaded after the original target exited.
 func (wd *WatchDog) shutdownTarget(t evictionTarget) error {
+	if pm, ok := wd.pm.(interface {
+		ShutdownModelAtAddressFor(string, string, bool, StopReason) error
+	}); ok {
+		return pm.ShutdownModelAtAddressFor(t.model, t.address, t.wasBusy, t.reason)
+	}
 	if pm, ok := wd.pm.(interface {
 		ShutdownModelAtAddress(string, string, bool) error
 	}); ok {
@@ -780,7 +825,7 @@ func (wd *WatchDog) EnforceGroupExclusivity(requestedModel string) EnforceLRULim
 	needMore := len(modelsToShutdown) < len(conflicts)
 	wd.Unlock()
 
-	stopped := wd.shutdownEvictedStopped(modelsToShutdown, "group eviction")
+	stopped := wd.shutdownEvictedStopped(withReason(modelsToShutdown, StopGroup), "group eviction")
 	if stopped < len(modelsToShutdown) {
 		// A conflict that would not stop is still running and still holds its
 		// memory: report it as unresolved so the loader keeps waiting.
@@ -811,6 +856,7 @@ func groupsOverlap(a, b []string) bool {
 }
 
 func (wd *WatchDog) Run() {
+	wd.started.Store(true)
 	xlog.Info("[WatchDog] starting watchdog")
 
 	for {
@@ -865,7 +911,7 @@ func (wd *WatchDog) checkIdle() {
 					continue
 				}
 				xlog.Warn("[WatchDog] Address is idle for too long, killing it", "address", address, "model", model)
-				modelsToShutdown = append(modelsToShutdown, evictionTarget{model: model, address: address, detached: wd.detachForEvictionLocked(address)})
+				modelsToShutdown = append(modelsToShutdown, evictionTarget{model: model, address: address, reason: StopIdle, detached: wd.detachForEvictionLocked(address)})
 			} else {
 				xlog.Warn("[WatchDog] Address unresolvable", "address", address)
 				wd.untrack(address)
@@ -894,7 +940,7 @@ func (wd *WatchDog) checkBusy() {
 			model, ok := wd.addressModelMap[address]
 			if ok {
 				xlog.Warn("[WatchDog] Model is busy for too long, killing it", "model", model)
-				modelsToShutdown = append(modelsToShutdown, evictionTarget{model: model, address: address, wasBusy: true, detached: wd.detachForEvictionLocked(address)})
+				modelsToShutdown = append(modelsToShutdown, evictionTarget{model: model, address: address, wasBusy: true, reason: StopBusy, detached: wd.detachForEvictionLocked(address)})
 			} else {
 				xlog.Warn("[WatchDog] Address unresolvable", "address", address)
 				wd.untrack(address)
@@ -1027,7 +1073,7 @@ func (wd *WatchDog) evictLRUModel() {
 
 	// Shutdown the model. This path never untracks before the stop, so a
 	// failed stop of a backend that still runs keeps it tracked on its own.
-	target := evictionTarget{model: lruModel.model, address: lruModel.address, wasBusy: wasBusy}
+	target := evictionTarget{model: lruModel.model, address: lruModel.address, wasBusy: wasBusy, reason: StopMemory}
 	if err := wd.shutdownTarget(target); err != nil && !errors.Is(err, ErrModelNotFound) {
 		xlog.Error("[WatchDog] error shutting down model during memory reclamation", "error", err, "model", lruModel.model)
 		if !wd.stillResident(target) {

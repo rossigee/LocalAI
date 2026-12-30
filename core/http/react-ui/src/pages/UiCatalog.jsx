@@ -403,6 +403,7 @@ function Loading() {
         <LoadingSpinner size="lg" />
       </div>
       <h3 className="ui-cat__sub">Boot shell</h3>
+      <Button to="/app/ui-catalog/loading" variant="secondary" icon="arrow-right">Preview with sidebar</Button>
       <ShellFallback embedded />
     </Section>
   )
@@ -555,7 +556,7 @@ function Sheet() {
 
 export default function UiCatalog() {
   return (
-    <Page className="ui-cat">
+    <Page width="medium" className="ui-cat">
       <PageHeader title="UI primitives" supporting="Every shared component in every state. The reference for pages that move onto them." />
       <Buttons />
       <Header />

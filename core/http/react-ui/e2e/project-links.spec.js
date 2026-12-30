@@ -21,7 +21,7 @@ test.describe('Project connections', () => {
     const matrix = conn(page, 'Studio room')
     await expect(matrix.getByTestId('project-connection-kind')).toHaveText('matrix')
     await expect(matrix.getByTestId('project-connection-state')).toHaveText('Off')
-    await expect(matrix.getByTestId('project-connection-open')).toHaveAttribute('href', '/app/addons?detail=matrix')
+    await expect(matrix.getByTestId('project-connection-open')).toHaveAttribute('href', '/app/addons/matrix')
     await expect(page.locator('body')).not.toContainText(SECRET)
     expect(await page.content()).not.toContain(SECRET)
     // Tab 5 of 9 is the open one.
@@ -173,10 +173,23 @@ test.describe('Project connections', () => {
 })
 
 test.describe('Project automations', () => {
+  test('lists the automations with steps that belong to the project, each opening its editor', async ({ page }) => {
+    await installProjectLinks(page)
+    await page.goto('/app/projects/p1?tab=automations')
+    const rows = page.getByTestId('project-workflow')
+    await expect(rows).toHaveCount(2)
+    await expect(rows.filter({ hasText: 'Launch checklist' }).getByTestId('project-workflow-open')).toHaveAttribute('href', '/app/automations/t6')
+    await expect(rows.filter({ hasText: 'Copy audit' }).getByTestId('project-workflow-open')).toHaveAttribute('href', '/app/automations/workflows/w8')
+    await expect(rows.filter({ hasText: 'Copy audit' })).toHaveAttribute('data-state', 'off')
+    await page.goto('/app/projects/p3?tab=automations')
+    await expect(page.getByTestId('project-trigger')).toHaveCount(2)
+    await expect(page.getByTestId('project-workflows')).toHaveCount(0)
+  })
+
   test('lists the triggers and the loops', async ({ page }) => {
     await installProjectLinks(page)
     await page.goto('/app/projects/p1?tab=automations')
-    await expect(page.getByTestId('project-trigger')).toHaveCount(3)
+    await expect(page.getByTestId('project-trigger')).toHaveCount(4)
     const morning = trig(page, 'Morning copy review')
     await expect(morning.getByTestId('project-trigger-kind')).toHaveText('Schedule')
     await expect(morning.getByTestId('project-trigger-state')).toHaveText('Active')
@@ -189,6 +202,13 @@ test.describe('Project automations', () => {
     await expect(files.getByTestId('project-trigger-when')).toHaveText('/Projects/launch-site/files/incoming')
     await expect(trig(page, 'Weekly open questions').getByTestId('project-trigger-state')).toHaveText('Off')
     await expect(trig(page, 'Weekly open questions').getByTestId('project-trigger-next')).toHaveText('Next run: none')
+    const hook = trig(page, 'Build failed hook')
+    await expect(hook.getByTestId('project-trigger-kind')).toHaveText('Event')
+    await expect(hook.getByTestId('project-trigger-kind')).not.toHaveText('Schedule')
+    await expect(hook.getByTestId('project-trigger-when')).toHaveText('When an event arrives')
+    await expect(hook.getByTestId('project-trigger-state')).toHaveText('Active')
+    await expect(hook.getByTestId('project-trigger-next')).toHaveCount(0)
+    await expect(hook).not.toContainText('Next run')
     await expect(page.getByTestId('project-loop')).toHaveCount(2)
     await expect(page.getByTestId('project-loops')).toContainText("Loops in chats of this project's agents.")
     const hero = loop(page, 'Homepage hero rewrite')

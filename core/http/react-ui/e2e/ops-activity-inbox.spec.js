@@ -21,12 +21,12 @@ const record = (id, over = {}) => ({
 })
 
 // The state the stubs answer from; a spec changes it and the next poll shows it.
-function makeOps({ operations = [], history = [] } = {}) {
-  return { operations, history, calls: [] }
+function makeOps({ operations = [], paused, history = [] } = {}) {
+  return { operations, paused, history, calls: [] }
 }
 
 async function stubOps(page, ops) {
-  await page.route('**/api/operations', (route) => route.fulfill({ json: { operations: ops.operations } }))
+  await page.route('**/api/operations', (route) => route.fulfill({ json: { operations: ops.operations, paused: ops.paused } }))
   await page.route('**/api/operations/history', (route) => route.fulfill({ json: { operations: ops.history } }))
   await page.route('**/api/operations/*/*', (route) => {
     ops.calls.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`)
@@ -123,7 +123,7 @@ test.describe('Operations in the inbox: the Activity tab', () => {
     await expect(panel).not.toContainText('failed-one')
 
     // The way to the full page.
-    await expect(panel.getByTestId('inbox-see-all')).toHaveAttribute('href', /\/app\/activity$/)
+    await expect(panel.getByTestId('inbox-see-all')).toHaveAttribute('href', /\/app\/changes\?tab=running$/)
   })
 
   test('Recent keeps at most five', async ({ page }) => {
@@ -152,6 +152,25 @@ test.describe('Operations in the inbox: the Activity tab', () => {
     const body = panel.getByTestId('inbox-pane-activity')
     expect(await body.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
     expect(await body.evaluate(el => getComputedStyle(el).overflowY)).toBe('auto')
+  })
+
+  test('a paused install is listed with Resume, and nothing counts it as running', async ({ page }) => {
+    await stubInbox(page, unreadInbox())
+    const ops = makeOps({ paused: [{ id: 'g@qwen3-14b', name: 'qwen3-14b', jobID: 'job-paused', progress: 40 }] })
+    await stubOps(page, ops)
+    await openPanel(page)
+    const panel = panelOf(page)
+    await panel.getByRole('tab', { name: 'Activity' }).click()
+    const row = panel.getByTestId('inbox-op')
+    await expect(row).toHaveCount(1)
+    await expect(row).toContainText('qwen3-14b')
+    await expect(panel.getByRole('heading', { name: /^Paused/ })).toBeVisible()
+    await expect(row.getByRole('button', { name: 'Cancel qwen3-14b' })).toBeVisible()
+    // Both buttons are on one line.
+    const [resume, cancel] = [await row.getByTestId('inbox-op-resume').boundingBox(), await row.getByTestId('inbox-op-cancel').boundingBox()]
+    expect(cancel.y).toBeLessThan(resume.y + resume.height)
+    await row.getByTestId('inbox-op-resume').click()
+    await expect.poll(() => ops.calls).toEqual(['POST /api/operations/job-paused/resume'])
   })
 
   test('the panel opens on Notifications when nothing runs, and the tab can be picked', async ({ page }) => {
@@ -233,12 +252,12 @@ test.describe('Operations in the inbox: the Activity tab', () => {
     await expect(panel.getByRole('progressbar', { name: 'Progress for qwen3-14b' })).toHaveAttribute('aria-valuenow', '55', { timeout: 10_000 })
   })
 
-  test('See all activity goes to the Activity page and closes the panel', async ({ page }) => {
+  test('See all activity goes to the running changes and closes the panel', async ({ page }) => {
     await stubInbox(page, unreadInbox())
     await stubOps(page, busy())
     await openPanel(page)
     await panelOf(page).getByTestId('inbox-see-all').click()
-    await expect(page).toHaveURL(/\/app\/activity$/)
+    await expect(page).toHaveURL(/\/app\/changes\?tab=running$/)
     await expect(panelOf(page)).toBeHidden()
     await expect(page.locator('.operation-card').first()).toBeVisible()
   })
@@ -364,17 +383,47 @@ test.describe('Operations in the inbox: who sees it', () => {
 })
 
 test.describe('Operations in the inbox: Retry, Dismiss and Cancel', () => {
-  test('Retry on a failed model install dismisses the job, then installs it again', async ({ page }) => {
+  const failedInstall = () => makeOps({ operations: [op('qwen3-14b', { fullName: 'localai@qwen3-14b', error: 'checksum mismatch', cancellable: false })] })
+  const recordInstalls = (page, ops) => page.route('**/api/models/install/**', (route) => {
+    ops.calls.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`)
+    return route.fulfill({ json: {} })
+  })
+
+  // The server replays the request it stored with the operation and retires the
+  // failed entry itself, so the page must not dismiss it or install by name: a
+  // URL import has no gallery name, and a pinned variant would be lost.
+  test('Retry on a failed model install has the server replay it', async ({ page }) => {
     await stubInbox(page, unreadInbox())
-    const ops = makeOps({ operations: [op('qwen3-14b', { fullName: 'localai@qwen3-14b', error: 'checksum mismatch', cancellable: false })] })
+    const ops = failedInstall()
     await stubOps(page, ops)
-    await page.route('**/api/models/install/**', (route) => {
+    await recordInstalls(page, ops)
+    await openPanel(page)
+    const replayed = page.waitForResponse('**/api/operations/job-qwen3-14b/retry')
+    await panelOf(page).getByRole('button', { name: 'Retry qwen3-14b' }).click()
+    await replayed
+    // A fallback would follow the answer at once; give it the time to.
+    await page.waitForTimeout(500)
+    expect(ops.calls).toEqual(['POST /api/operations/job-qwen3-14b/retry'])
+  })
+
+  // With no stored request the page installs by name, and dismisses first so
+  // that the failure reaches the record before the new job takes its place.
+  test('Retry on a failed model install with no stored request dismisses the job, then installs it again', async ({ page }) => {
+    await stubInbox(page, unreadInbox())
+    const ops = failedInstall()
+    await stubOps(page, ops)
+    await page.route('**/api/operations/*/retry', (route) => {
       ops.calls.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`)
-      return route.fulfill({ json: {} })
+      return route.fulfill({ status: 404, json: { error: 'no stored install request for this operation' } })
     })
+    await recordInstalls(page, ops)
     await openPanel(page)
     await panelOf(page).getByRole('button', { name: 'Retry qwen3-14b' }).click()
-    await expect.poll(() => ops.calls).toEqual(['POST /api/operations/job-qwen3-14b/dismiss', 'POST /api/models/install/localai@qwen3-14b'])
+    await expect.poll(() => ops.calls).toEqual([
+      'POST /api/operations/job-qwen3-14b/retry',
+      'POST /api/operations/job-qwen3-14b/dismiss',
+      'POST /api/models/install/localai@qwen3-14b',
+    ])
   })
 
   test('Retry on a failed backend upgrade calls the upgrade, not the install', async ({ page }) => {
@@ -437,7 +486,7 @@ test.describe('Operations in the inbox: Retry, Dismiss and Cancel', () => {
     await expect.poll(() => ops.calls).toEqual(['POST /api/operations/job-sherpa-onnx/dismiss'])
   })
 
-  test('Cancel waits for the undo window like the Activity page, then calls the cancel endpoint', async ({ page }) => {
+  test('Cancel waits for the undo window like the Running tab, then calls the cancel endpoint', async ({ page }) => {
     await stubInbox(page, unreadInbox())
     const ops = makeOps({ operations: [op('qwen3-14b')] })
     await stubOps(page, ops)

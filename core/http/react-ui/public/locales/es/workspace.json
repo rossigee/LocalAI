@@ -45,7 +45,8 @@
     },
     "ui": {
       "title": "Apariencia",
-      "lede": "Cómo se ve LocalAI para ti. Los cambios se muestran al momento; Guardar los conserva."
+      "lede": "Cómo se ve LocalAI para ti. Los cambios se muestran al momento; Guardar los conserva.",
+      "browserLede": "El aspecto de LocalAI en este navegador. Un cambio se aplica al momento y se guarda aquí."
     },
     "shortcuts": {
       "title": "Atajos",
@@ -75,7 +76,8 @@
         "list": "Lista",
         "metric": "Métrica",
         "chats": "Últimos chats",
-        "page": "Página"
+        "page": "Página",
+        "addon": "Complemento"
       },
       "left": "{{count}} restantes",
       "fromChats": "de los chats",
@@ -197,6 +199,20 @@
         "nothingToRevert": "No hay una versión anterior a la que volver.",
         "revertFailed": "No se pudo revertir.",
         "removeFailed": "No se pudo quitar la página de Inicio."
+      },
+      "addon": {
+        "from": "De los complementos",
+        "add": "Añadir",
+        "addNamed": "Añadir {{name}}",
+        "loading": "Cargando el widget",
+        "failed": "Este widget no se cargó",
+        "retry": "Reintentar",
+        "off": "{{name}} está desactivado.",
+        "stopped": "{{name}} no se está ejecutando.",
+        "removed": "{{name}} no está instalado o no puedes usarlo.",
+        "denied": "No puedes usar complementos.",
+        "gone": "{{name}} ya no ofrece este widget.",
+        "remove": "Quitar widget"
       }
     },
     "fields": {
@@ -241,8 +257,25 @@
         }
       },
       "ui": {
-        "theme": {
+        "palette": {
           "label": "Tema",
+          "help": "Los colores de la interfaz. Cada tema tiene un modo oscuro y uno claro.",
+          "options": {
+            "localai": "LocalAI",
+            "graphite": "Grafito",
+            "paper": "Papel",
+            "black": "Negro",
+            "high-contrast": "Alto contraste",
+            "terminal": "Terminal",
+            "dusk": "Atardecer",
+            "neon": "Neón",
+            "nord": "Nord",
+            "dracula": "Dracula",
+            "solarized": "Solarized"
+          }
+        },
+        "theme": {
+          "label": "Modo",
           "help": "Sistema sigue la configuración de tu dispositivo.",
           "options": {
             "dark": "Oscuro",
@@ -274,6 +307,10 @@
           "label": "Fondo del chat",
           "help": "Un color, un degradado o una imagen de tus archivos detrás de tus chats. Las demás páginas no cambian."
         },
+        "pageBackground": {
+          "label": "Otras páginas",
+          "help": "En todas las páginas salvo Inicio y el chat."
+        },
         "look": {
           "label": "Aspecto",
           "help": "Fuente, esquinas, mensajes y código, de listas fijas."
@@ -296,7 +333,12 @@
     "details": "Detalles",
     "bg": {
       "kind": "Tipo de fondo",
+      "shape": "Forma",
+      "linear": "Lineal",
+      "radial": "Radial",
+      "grain": "Grano {{n}}%",
       "kinds": {
+        "theme": "Tema",
         "none": "Ninguno",
         "color": "Color",
         "gradient": "Degradado",
@@ -327,7 +369,84 @@
       "pickFailed": "No se pudo leer la carpeta.",
       "pickEmpty": "Aquí no hay imágenes ni carpetas.",
       "pickEmptyVideo": "No hay vídeos ni carpetas aquí.",
-      "pickClose": "Cerrar"
+      "pickClose": "Cerrar",
+      "sheet": {
+        "title": "Elige el fondo",
+        "previewLabel": "Vista previa del fondo",
+        "hello": "Buenos días",
+        "intensity": "Intensidad",
+        "blur": "Desenfoque",
+        "veil": "Velo para el texto",
+        "grain": "Grano",
+        "fitCover": "Rellenar",
+        "fitContain": "Mostrar entera",
+        "search": "Buscar por nombre",
+        "filters": "Filtro",
+        "filter": {
+          "all": "Todos",
+          "image": "Imágenes",
+          "video": "Vídeos",
+          "mine": "Míos"
+        },
+        "sort": "Ordenar",
+        "sorts": {
+          "recent": "Más recientes",
+          "name": "Nombre"
+        },
+        "shown": "Mostrando {{shown}} de {{total}}",
+        "loading": "Cargando archivos…",
+        "drop": "Suelta para subir",
+        "loadMore": "Cargar más",
+        "emptyTitle": "No hay imágenes ni vídeos en tus archivos",
+        "emptyHint": "Suelta un archivo aquí o usa Subir. Sirven imágenes (png, jpg, webp, gif, avif) y vídeos (mp4, webm, mov); el tipo se reconoce por el archivo.",
+        "uploadOne": "Subir un archivo",
+        "noMatch": "Sin resultados para «{{q}}»",
+        "noneHere": "Todavía no hay nada de este tipo.",
+        "listFailed": "No se pudieron leer tus archivos.",
+        "retry": "Reintentar",
+        "gridLabel": "Fondos disponibles",
+        "keyMove": "mover",
+        "keyEnter": "Intro",
+        "keyChoose": "elige",
+        "keySearch": "buscar",
+        "apply": "Aplicar",
+        "cancel": "Cancelar",
+        "notApplied": "vista previa, aún sin aplicar",
+        "uploading": "Subiendo {{done}} de {{total}}…",
+        "videoBadge": "Vídeo",
+        "kind": {
+          "image": "Imagen",
+          "video": "Vídeo"
+        },
+        "change": "Cambiar",
+        "remove": "Quitar",
+        "special": {
+          "upload": {
+            "name": "Subir",
+            "sub": "o suelta aquí"
+          },
+          "theme": {
+            "name": "Predeterminado",
+            "sub": "Sigue el tema"
+          },
+          "none": {
+            "name": "Ninguno",
+            "sub": "Página simple"
+          },
+          "color": {
+            "name": "Color",
+            "sub": "Color liso"
+          },
+          "gradient": {
+            "name": "Degradado",
+            "sub": "Dos colores"
+          }
+        },
+        "uploadFailed_one": "No se pudo subir {{count}} archivo.",
+        "uploadFailed_other": "No se pudieron subir {{count}} archivos.",
+        "ignored_one": "{{count}} archivo omitido: usa una imagen o un vídeo.",
+        "ignored_other": "{{count}} archivos omitidos: usa imágenes o vídeos."
+      }
     },
     "nav": {
       "title": "Navegación",
@@ -358,7 +477,8 @@
         "group": "grupo",
         "page": "página",
         "chat": "chat",
-        "url": "enlace"
+        "url": "enlace",
+        "addon": "complemento"
       },
       "add": {
         "page": "Página",
@@ -562,7 +682,7 @@
   },
   "discovery": {
     "ex": {
-      "title": "Haz LocalAI tuyo",
+      "title": "Haz {{appName}} tuyo",
       "lede": "Dilo en un chat. El asistente lo guarda, y puedes cambiarlo o deshacerlo.",
       "hide": "Ocultar",
       "hiddenToast": "Ejemplos ocultos.",
@@ -664,8 +784,8 @@
       "new": "Avisos de novedades",
       "newHint": "Una breve etiqueta «Nuevo» en la barra lateral la primera vez que aparece algo.",
       "examples": "Ejemplos en Home",
-      "examplesShown": "Las tarjetas «Haz LocalAI tuyo» se muestran en Home mientras te quede algo por probar.",
-      "examplesHidden": "Ocultaste las tarjetas «Haz LocalAI tuyo».",
+      "examplesShown": "Las tarjetas «Haz {{appName}} tuyo» se muestran en Home mientras te quede algo por probar.",
+      "examplesHidden": "Ocultaste las tarjetas «Haz {{appName}} tuyo».",
       "showExamples": "Mostrar los ejemplos de nuevo",
       "examplesBack": "Los ejemplos han vuelto a Home.",
       "dismissed": "Lo que el asistente aprendió",
@@ -680,10 +800,17 @@
   "tabs": {
     "shared": "Compartido",
     "trashCount_one": "{{count}} elemento en la papelera",
-    "trashCount_other": "{{count}} elementos en la papelera"
+    "trashCount_other": "{{count}} elementos en la papelera",
+    "label": "Vistas",
+    "files": "Archivos",
+    "trash": "Papelera",
+    "history": "Historial"
   },
   "trash": {
-    "empty": "La papelera está vacía.",
+    "loadMore": "Cargar más",
+    "previewFailed": "No se pudo cargar la vista previa de la eliminación.",
+    "empty": "No hay elementos para restaurar.",
+    "nothingToPurge": "No hay nada que eliminar permanentemente.",
     "restore": "Restaurar",
     "emptyAll": "Vaciar la papelera",
     "purge": "Eliminar definitivamente",
@@ -702,7 +829,8 @@
     "confirmOne": {
       "title": "¿Eliminar definitivamente?",
       "message": "{{path}}: se eliminarán definitivamente {{what}}, con sus versiones anteriores. No se puede deshacer."
-    }
+    },
+    "restoring": "Restaurando…"
   },
   "shared": {
     "adminTitle": "Carpetas compartidas",
@@ -783,8 +911,6 @@
     "noText": "Este archivo no tiene texto para mostrar.",
     "slide": "Diapositiva {{n}}",
     "notes": "Notas del orador",
-    "pdfTitle": "PDF {{name}}",
-    "pdfFallback": "Si el PDF no se muestra aquí, descárgalo.",
     "htmlTitle": "Vista previa de {{name}}",
     "imageFailed": "No se pudo mostrar la imagen.",
     "zoomIn": "Ver a tamaño completo",
@@ -797,7 +923,8 @@
     "officeTooLarge": "Este archivo supera {{size}} y es demasiado grande para dibujarlo, así que se muestra el texto.",
     "slideOf": "Diapositiva {{n}} de {{total}}",
     "prevSlide": "Diapositiva anterior",
-    "nextSlide": "Diapositiva siguiente"
+    "nextSlide": "Diapositiva siguiente",
+    "expand": "Pantalla completa"
   },
   "managed": {
     "group": "Gestionado por LocalAI",
@@ -944,7 +1071,9 @@
     "everywhere": "Buscar “{{query}}” en todos los archivos",
     "everywhereShort": "Buscar en todos los archivos",
     "noMatch": "Nada en esta carpeta coincide con “{{query}}”.",
-    "clear": "Borrar el filtro"
+    "clear": "Borrar el filtro",
+    "label": "Buscar en tus archivos",
+    "none": "No se ha encontrado nada."
   },
   "emptyHome": {
     "title": "Tus archivos están aquí"
@@ -1280,5 +1409,21 @@
   },
   "projectMark": {
     "open": "Abrir el proyecto {{name}}"
+  },
+  "extracting": "Extrayendo…",
+  "title": "Archivos",
+  "home": "Inicio",
+  "breadcrumb": "Ruta de la carpeta",
+  "upload": "Subir",
+  "newFolder": "Carpeta nueva",
+  "folderName": "Nombre de la carpeta",
+  "download": "Descargar",
+  "rename": "Cambiar nombre",
+  "delete": "Mover a la Papelera",
+  "dismiss": "Descartar",
+  "history": {
+    "empty": "Aún no hay cambios.",
+    "undo": "Deshacer",
+    "agent": "chat"
   }
 }

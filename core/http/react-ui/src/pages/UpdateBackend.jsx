@@ -2,7 +2,7 @@
 import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Button, Callout, EmptyState, SkeletonRows, StatusChip } from '../components/ui'
+import { Button, Callout, EmptyState, PageLoading, StatusChip } from '../components/ui'
 import PageHeader from '../components/PageHeader'
 import ResponsiveTable from '../components/ResponsiveTable'
 import NodeUpdateDialog from '../components/updates/NodeUpdateDialog'
@@ -25,7 +25,7 @@ export default function UpdateBackend() {
 function Unavailable() {
   const { t } = useTranslation('updates')
   return (
-    <div className="page page--wide op-page nu-page" data-testid="update-backend-page">
+    <div className="page op-page nu-page" data-testid="update-backend-page">
       <PageHeader title={t('title')} supporting={t('supporting')} />
       <EmptyState variant="unavailable" title={t('adminOnly.title')} body={t('adminOnly.body')} />
     </div>
@@ -47,6 +47,7 @@ function Page({ updates }) {
 
 function Body({ updates, onPlan }) {
   const { t } = useTranslation('updates')
+  const { t: tc } = useTranslation('changes')
   const { name = '' } = useParams()
   const { operations } = useOperations()
   const item = useMemo(
@@ -57,18 +58,18 @@ function Body({ updates, onPlan }) {
 
   const crumbs = (
     <nav className="nu-crumbs" aria-label={t('node.breadcrumb')}>
-      <Link to="/app/updates">{t('title')}</Link>
+      <Link to="/app/changes">{tc('title')}</Link>
       <span aria-hidden="true">/</span>
       <span aria-current="page">{name}</span>
     </nav>
   )
 
   if (updates.loading) {
-    return <div className="page page--wide op-page nu-page" data-testid="update-backend-page">{crumbs}<SkeletonRows count={3} label={t('loading')} /></div>
+    return <div className="page op-page nu-page" data-testid="update-backend-page">{crumbs}<PageLoading label={t('loading')} /></div>
   }
   if (updates.loadError && !item) {
     return (
-      <div className="page page--wide op-page nu-page" data-testid="update-backend-page">
+      <div className="page op-page nu-page" data-testid="update-backend-page">
         {crumbs}
         <EmptyState variant="unavailable" title={t('loadError.title')} actions={<Button onClick={() => updates.refresh()}>{t('node.reload')}</Button>} />
       </div>
@@ -76,12 +77,12 @@ function Body({ updates, onPlan }) {
   }
   if (!item || view.nodes.length === 0) {
     return (
-      <div className="page page--wide op-page nu-page" data-testid="update-backend-page">
+      <div className="page op-page nu-page" data-testid="update-backend-page">
         {crumbs}
         <EmptyState
           title={t('node.noneTitle', { name })}
           body={t('node.noneBody')}
-          actions={<Button to="/app/updates">{t('node.back')}</Button>}
+          actions={<Button to="/app/changes">{t('node.back')}</Button>}
         />
       </div>
     )
@@ -107,7 +108,7 @@ function Body({ updates, onPlan }) {
   }
 
   return (
-    <div className="page page--wide op-page nu-page" data-testid="update-backend-page">
+    <div className="page op-page nu-page" data-testid="update-backend-page">
       {crumbs}
       <PageHeader
         title={name}

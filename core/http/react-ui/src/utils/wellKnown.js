@@ -115,6 +115,13 @@ export function createWellKnownStore({ api, onOwnWrite = () => {} }) {
   }
 
   return {
+    // seed gives a document that is not loaded yet a last known copy to draw
+    // while the read is on its way. It does not notify and it never replaces
+    // a document that was read.
+    seed(name, file, doc) {
+      const e = entry(name, file)
+      if (!e.snap.loaded && !e.snap.doc && doc) e.snap = { ...e.snap, doc }
+    },
     snapshot: (name, file) => entry(name, file).snap,
     subscribe(name, file, fn) {
       const e = entry(name, file)
@@ -331,24 +338,38 @@ export function move(list, from, to) {
   return next
 }
 
-export const WIDGET_TYPES = ['list', 'metric', 'chats', 'page']
+export const WIDGET_TYPES = ['list', 'metric', 'chats', 'page', 'addon']
+
+// Which entries of home.json Home lists. A page or add-on widget may leave its
+// title out: the tile shows the one of the page or of the add-on's widget.
+const listed = (w) => w && WIDGET_TYPES.includes(w.type) && (typeof w.title === 'string' || w.type === 'page' || w.type === 'addon')
+
+// listedIds gives each listed entry a usable id, unique in the list.
+function listedIds(list) {
+  const seen = new Set()
+  return list.filter(listed).map((w, i) => {
+    let id = typeof w.id === 'string' && w.id ? w.id : `w${i}`
+    while (seen.has(id)) id += '-x'
+    seen.add(id)
+    return [id, w]
+  })
+}
+
+// withoutWidget is the widgets of home.json without the one Home lists as
+// `id`. Every other entry stays exactly as it was in the file.
+export function withoutWidget(doc, id) {
+  const list = Array.isArray(doc?.data?.widgets) ? doc.data.widgets : []
+  const gone = listedIds(list).find(([listedId]) => listedId === id)?.[1]
+  return list.filter(w => w !== gone)
+}
 
 // widgetList reads home.json: the widgets in order, each with a usable id.
 export function widgetList(doc) {
   const list = doc?.data?.widgets
   if (!Array.isArray(list)) return []
-  const seen = new Set()
-  return list
-    // A page widget may leave its title out: the tile shows the page's.
-    .filter(w => w && WIDGET_TYPES.includes(w.type) && (typeof w.title === 'string' || w.type === 'page'))
-    .map((w, i) => {
-      let id = typeof w.id === 'string' && w.id ? w.id : `w${i}`
-      while (seen.has(id)) id += '-x'
-      seen.add(id)
-      // The other keys stay (for example trigger, or a key the assistant
-      // added), so a save from the layout editor does not drop them.
-      return { ...w, id, type: w.type, title: typeof w.title === 'string' ? w.title : '', source: typeof w.source === 'string' ? w.source : '' }
-    })
+  // The other keys stay (for example trigger, or a key the assistant added),
+  // so a save from the layout editor does not drop them.
+  return listedIds(list).map(([id, w]) => ({ ...w, id, type: w.type, title: typeof w.title === 'string' ? w.title : '', source: typeof w.source === 'string' ? w.source : '' }))
 }
 
 // widgetId makes an id for a new widget from its title, unique in the list.
@@ -378,6 +399,22 @@ export function cleanWidgets(rows) {
       else delete w.title
       if (!(Number.isInteger(r.folder) && r.folder > 0)) delete w.folder
       if (!isSize(w.size)) delete w.size
+      if (w.hidden !== true) delete w.hidden
+      out.push(w)
+      continue
+    }
+    if (r.type === 'addon') {
+      // An add-on widget names its add-on and widget; its title is optional.
+      if (!/^[a-z][a-z0-9-]{0,63}$/.test(r.addon || '') || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(r.widget || '')) continue
+      const id = /^[a-z0-9][a-z0-9-]{0,39}$/.test(r.id || '') && !ids.includes(r.id) ? r.id : widgetId(title || r.widget, ids)
+      ids.push(id)
+      const w = { ...r, id }
+      delete w.source
+      delete w.trigger
+      if (title) w.title = title
+      else delete w.title
+      if (!isSize(w.size)) delete w.size
+      if (w.hidden !== true) delete w.hidden
       out.push(w)
       continue
     }
@@ -393,6 +430,7 @@ export function cleanWidgets(rows) {
     if (r.type !== 'chats' && source) w.source = source
     if (r.type === 'chats') delete w.trigger
     if (!isSize(w.size)) delete w.size
+    if (w.hidden !== true) delete w.hidden
     out.push(w)
   }
   return out
@@ -475,7 +513,7 @@ export function formatMetric(value) {
   return String(+value.toFixed(2))
 }
 
-// ---- Backgrounds (ui.json: homeBackground, chatBackground) ----
+// ---- Backgrounds (ui.json: homeBackground, chatBackground, pageBackground) ----
 
 const HEX = /^#[0-9a-fA-F]{6}$/
 const BG_IMAGE_EXT = /\.(png|jpe?g|webp|gif|avif)$/i
@@ -510,9 +548,10 @@ const num = (v, min, max) => (typeof v === 'number' && Number.isFinite(v) ? Math
 // picture, which can be busy, a lighter one over a gradient; a plain colour is
 // the user's own pick and gets none unless they ask. A chat is mostly long
 // text, so its veils are stronger than the ones of Home.
-export const BACKGROUND_KEYS = ['homeBackground', 'chatBackground']
+export const BACKGROUND_KEYS = ['homeBackground', 'chatBackground', 'pageBackground']
 export const BACKGROUND_VEIL = {
   homeBackground: { video: 0.55, image: 0.55, gradient: 0.35, color: 0 },
+  pageBackground: { video: 0.8, image: 0.8, gradient: 0.6, color: 0 },
   chatBackground: { video: 0.8, image: 0.8, gradient: 0.6, color: 0 },
 }
 
@@ -533,6 +572,7 @@ export function background(data, key) {
   const g = v.gradient
   if (g && typeof g === 'object' && HEX.test(g.from) && HEX.test(g.to)) {
     out.gradient = { from: g.from, to: g.to, angle: Math.round(num(g.angle, 0, 360) ?? 180) }
+    if (g.type === 'radial') out.gradient.type = 'radial'
   }
   if (backgroundImagePath(v.image)) out.image = v.image
   if (backgroundVideoPath(v.video)) out.video = v.video
@@ -557,7 +597,12 @@ export function backgroundStyle(bg, imageUrl) {
   if (!bg) return null
   const layers = []
   if (bg.image && !bg.video) layers.push(`url("${imageUrl(bg.image)}")`)
-  if (bg.gradient) layers.push(`linear-gradient(${bg.gradient.angle}deg, ${bg.gradient.from}, ${bg.gradient.to})`)
+  if (bg.gradient) {
+    const { type, angle, from, to } = bg.gradient
+    layers.push(type === 'radial'
+      ? `radial-gradient(ellipse at center, ${from}, ${to})`
+      : `linear-gradient(${angle}deg, ${from}, ${to})`)
+  }
   const pad = bg.blur ? -(bg.blur * 2) : 0
   const art = {
     inset: pad ? `${pad}px` : 0,
@@ -572,4 +617,17 @@ export function backgroundStyle(bg, imageUrl) {
   const out = { art, scrim: { opacity: bg.overlay } }
   if (bg.video) out.video = { src: imageUrl(bg.video), poster: bg.image ? imageUrl(bg.image) : undefined, fit: bg.fit }
   return out
+}
+
+// Keep the theme in CSS so a palette switch updates the page and preview together.
+export function pageBackgroundStyle(value, key, imageUrl) {
+  const custom = backgroundStyle(background({ [key]: value }, key), imageUrl)
+  const theme = !custom && value?.plain !== true
+  const grain = num(value?.grain, 0, 1) ?? (theme ? 0.12 : 0)
+  return {
+    ...custom,
+    theme,
+    grain,
+    texture: grain ? { opacity: grain * 0.35 } : null,
+  }
 }

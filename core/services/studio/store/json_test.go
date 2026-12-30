@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/mudler/LocalAI/core/services/studio/egress"
 	"github.com/mudler/LocalAI/core/services/studio/session"
 	"github.com/mudler/LocalAI/core/services/studio/store"
 	"github.com/mudler/LocalAI/core/services/studio/store/storetest"
@@ -69,6 +70,43 @@ var _ = Describe("the JSON store", func() {
 		Expect(info.WillResume).To(BeTrue(), "a restart schedules the resume of the turn it cut")
 		Expect(info.ResumeNotBefore).To(BeTemporally("~", time.Now().Add(store.ResumeBackoff(0)), 5*time.Second))
 	})
+
+	DescribeTable("persists independently editable network rule scopes for one endpoint", func(destinationFirst bool) {
+		ctx := context.Background()
+		dir := GinkgoT().TempDir()
+		open := func() store.Store { s, err := store.NewJSON(dir); Expect(err).NotTo(HaveOccurred()); return s }
+		s := open()
+		newChat(s, "c1")
+		first := egress.Rule{Host: "same.example", Port: 443, DestinationDeny: destinationFirst}
+		second := first
+		second.DestinationDeny = !destinationFirst
+		put := func(r egress.Rule) {
+			Expect(s.UpdateEgress(ctx, "alice", "c1", func(state *egress.ChatState) error { return state.PutRule(r) })).To(Succeed())
+		}
+		if first.DestinationDeny {
+			first.Provider = "alpha"
+		} else {
+			second.Provider = "alpha"
+		}
+		put(first)
+		put(second)
+		s = open()
+		first.By = "edited"
+		put(first)
+		s = open()
+		read := func() []egress.Rule {
+			rec, err := s.GetChat(ctx, "alice", "c1")
+			Expect(err).NotTo(HaveOccurred())
+			return rec.Egress.Rules
+		}
+		Expect(read()).To(ConsistOf(first, second))
+		Expect(s.UpdateEgress(ctx, "alice", "c1", func(state *egress.ChatState) error {
+			Expect(state.DeleteRule(first.Host, first.Port, first.Provider)).To(BeTrue())
+			return nil
+		})).To(Succeed())
+		s = open()
+		Expect(read()).To(ConsistOf(second))
+	}, Entry("ordinary then destination", false), Entry("destination then ordinary", true))
 
 	It("survives a reopen", func() {
 		dir := GinkgoT().TempDir()
@@ -178,6 +216,30 @@ var _ = Describe("the JSON store", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ps).To(HaveLen(1), "pending after reopen = %+v (want only the unconfirmed m2)", ps)
 		Expect(ps[0].Text).To(Equal("m2"))
+	})
+
+	Describe("trace file", func() {
+		It("is private, survives a restart and goes with the chat", func() {
+			dir := GinkgoT().TempDir()
+			c := context.Background()
+			first, err := store.NewJSON(dir)
+			Expect(err).NotTo(HaveOccurred())
+			newChat(first, "a")
+			Expect(first.PutTrace(c, "alice", "a", session.TurnTrace{Turn: 1, Truncated: true})).To(Succeed())
+			info, err := os.Stat(chatFile(dir, "a", ".trace"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(info.Mode().Perm()).To(Equal(os.FileMode(0o700)))
+			info, err = os.Stat(filepath.Join(chatFile(dir, "a", ".trace"), "1.json"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(info.Mode().Perm()).To(Equal(os.FileMode(0o600)))
+
+			second, err := store.NewJSON(dir)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(storetest.Traces(c, second, "alice", "a")).To(Equal([]session.TurnTrace{{Turn: 1, Truncated: true}}))
+			Expect(second.DeleteChat(c, "alice", "a")).To(Succeed())
+			_, err = os.Stat(chatFile(dir, "a", ".trace"))
+			Expect(os.IsNotExist(err)).To(BeTrue())
+		})
 	})
 
 	Describe("harness state file", func() {

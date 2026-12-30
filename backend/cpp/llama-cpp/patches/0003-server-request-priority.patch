@@ -1,0 +1,71 @@
+Upstream-Author: Jimmy (@asadfgglie)
+Upstream-PR: https://github.com/ggml-org/llama.cpp/pull/32219
+Adapted-by: Ettore Di Giacinto <mudler@localai.io> (the server sources only, on the pin)
+
+Backport of ggml-org/llama.cpp#32219 ("server: add request priority"),
+server sources only. server_task::priority (higher is served first) and the
+deferred-queue order by priority (stable sort in pop_deferred_tasks). LocalAI sets the priority from
+PredictOptions.Priority. Drop this patch when the pin contains #32219.
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 49fa90858..a06ac5cab 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -6214,6 +6214,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+             task.apply_chat_session(chat_session);
+ 
+             task.id_slot = json_value(data, "id_slot", -1);
++            task.priority = json_value(data, "priority", 0);
+             sse_ping_interval = task.params.sse_ping_interval;
+ 
+             // OAI-compat
+diff --git a/tools/server/server-queue.cpp b/tools/server/server-queue.cpp
+index 1275b8b..3494920 100644
+--- a/tools/server/server-queue.cpp
++++ b/tools/server/server-queue.cpp
+@@ -92,12 +92,13 @@ void server_queue::pop_deferred_tasks(int id_slot) {
+     std::unique_lock<std::mutex> lock(mutex_tasks);
+     QUE_DBG("pop %zu deferred tasks, id_slot = %d\n", queue_tasks_deferred.size(), id_slot);
+ 
+-    const auto it = std::find_if(queue_tasks_deferred.begin(), queue_tasks_deferred.end(), [&](const server_task & task) {
+-        return task.id_slot == id_slot;
++    // highest priority first, then the task that asks for this slot, then the oldest (stable)
++    std::stable_sort(queue_tasks_deferred.begin(), queue_tasks_deferred.end(), [&](const server_task & a, const server_task & b) {
++        if (a.priority != b.priority) {
++            return a.priority > b.priority;
++        }
++        return a.id_slot == id_slot && b.id_slot != id_slot;
+     });
+-    if (it != queue_tasks_deferred.end()) {
+-        std::rotate(queue_tasks_deferred.begin(), it, std::next(it));
+-    }
+ 
+     queue_tasks.insert(queue_tasks.begin(),
+             std::make_move_iterator(queue_tasks_deferred.begin()),
+diff --git a/tools/server/server-queue.h b/tools/server/server-queue.h
+index 2e3f628..1ca9e22 100644
+--- a/tools/server/server-queue.h
++++ b/tools/server/server-queue.h
+@@ -63,7 +63,7 @@ public:
+     int get_new_id();
+ 
+     // Call when the state of one slot is changed, it will move all the deferred tasks to the front of the main queue
+-    // the first task that asks for the specified slot goes first, the others keep their order
++    // the highest priority task goes first, then the one that asks for the specified slot, the others keep their order
+     // the tasks that still cannot start are deferred again in the same order
+     void pop_deferred_tasks(int id_slot);
+ 
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index 430ec445c..14bd28fe3 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -188,6 +188,9 @@ struct server_task {
+     int id_target = -1;
+     int id_slot   = -1;
+ 
++    // higher value is served first when picking from the deferred queue
++    int priority  = 0;
++
+     // used by parallel sampling (multiple completions from same prompt)
+     int id_parent  = -1;
+     // temporary store of child tasks for scheduling

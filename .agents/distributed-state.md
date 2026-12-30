@@ -81,6 +81,21 @@ default. The failover prober (`core/application/failover_distributed.go`)
 uses `HeldLock` for exactly this reason: it needs to stay the same leader
 across probe ticks, not re-elect on every one.
 
+A single runner whose API must answer on every frontend forwards to the runner.
+The P2P host of a shared peer identity is one: the holder of the lock records
+itself, and the other frontends send it each operation over the peer link
+(`.agents/distributed-seams.md`, "P2P owner call"). Its relay passes and attempt
+limiters are per-owner state, documented in `administration/p2p.md`.
+
+A single runner can also be a process that is not elected, but chosen by the
+deployment. The add-on owner is one. It holds the registry credentials, the
+branding layer and the setup state of add-ons, on its own volume, in every
+topology (`<add-on root>/instance/` for a dedicated owner, the data and
+configuration folders for a combined process). A frontend holds none of this
+state. It asks the owner; the branding layer is polled every 15 seconds
+(`brandlayer.Remote`) and kept in memory only, and the last good layer stays
+while the owner does not answer. See `docs/content/addons/contract-reference/owner.md`.
+
 Examples:
 - Tick-shaped, non-sticky: the node health monitor
   (`core/services/nodes/health.go`), via `TryWithLockCtx`.
@@ -117,6 +132,32 @@ page says so explicitly and states the consequence (which behavior differs
 between frontends, and why that is acceptable). An undocumented per-instance
 map is a bug, not a design choice.
 
+## Example: the cluster copy of the prompt cache
+
+One feature can use several modes (`core/services/promptcachesvc`):
+
+- **Shared, in the database:** the index of the stored entries. Any frontend
+  takes any step of an upload, so no frontend keeps upload state.
+- **Shared, in the database:** which user and model each node served
+  (`cluster.Route`). A node may upload entries only for those. The frontend
+  that routes a request writes it and the frontend that gets the upload reads
+  it, so a map in memory would refuse honest uploads. A claim of a worker is
+  checked against what a frontend recorded, not believed.
+- **Single runner:** the sweep of the central store (advisory lock). It also
+  finishes the purges in the log that a frontend started and did not end.
+  Write the intent first, and let the single runner complete it.
+- **Per instance:** the memo of the pulls that a frontend already asked for.
+  It only saves calls; another frontend sends one more `promptcache.pull`, and
+  the worker answers that it has the entry.
+  The limit on the file headers that a frontend parses at the same time is per
+  instance too, because it protects the memory of that process.
+- **A check across instances:** each frontend records which object store it
+  sees, and the feature stays off until all live frontends see the same one.
+  Use this when a feature needs storage that every frontend can read. The
+  frontend that turns the switch on broadcasts
+  `messaging.SubjectPromptCacheStoreCheck`, because while the feature is off no
+  frontend records anything (`cluster.Runner`).
+
 ## Tests
 
 A shared or single-runner feature includes a **two-instance test** that
@@ -152,6 +193,15 @@ When your PR adds or changes state that lives longer than a single request:
       state
 - [ ] The chosen mode (and, for per-instance, the reason) is written on the
       feature's docs page under `docs/content/`
+- [ ] A new `RuntimeSettings` field has a scope in
+      `core/config/setting_scopes.go`: cluster-wide (stored once in the
+      cluster settings and applied on every frontend), or per frontend with
+      the reason. The scope test fails until it has one. A security setting
+      also gets a strictness order there (an empty value ranks as what it
+      means), so an upgrade or a frontend's env never loosens it, and its
+      flag goes in `core/cli/explicit_settings.go` so a value set to the
+      default still counts as set. A setting the add-on owner holds goes in
+      `config.AddonOwnerSettingKeys`, never in the cluster settings
 - [ ] Standalone mode (no NATS/DB) still behaves correctly — most
       shared/single-runner code paths must degrade gracefully alone
 

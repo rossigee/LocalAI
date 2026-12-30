@@ -81,8 +81,8 @@ test('sdk: the object is a frozen allowlist that carries the host React and no h
   assert.equal(sdk.React, host.React)
   assert.equal(Object.isFrozen(sdk), true)
   assert.deepEqual(Object.keys(sdk).sort(), [
-    'Icon', 'React', 'addonId', 'api', 'approvals', 'core', 'files', 'generation', 'hooks', 'iconNames', 'isDirty', 'layers', 'locale', 'markDirty', 'navigation',
-    'notify', 'onDispose', 'portal', 'resources', 'signal', 'theme', 'ui', 'userSettings', 'version', 'viewer',
+    'Icon', 'React', 'addonId', 'api', 'approvals', 'core', 'delegation', 'files', 'generation', 'hooks', 'iconNames', 'isDirty', 'layers', 'locale', 'markDirty', 'navigation',
+    'notify', 'onDispose', 'portal', 'reminders', 'resources', 'signal', 'theme', 'ui', 'userSettings', 'version', 'viewer',
   ])
   assert.deepEqual(Object.keys(sdk.api).sort(), ['propose', 'read'])
   assert.deepEqual(Object.keys(sdk.ui).sort(), ['Button', 'Text'])
@@ -213,6 +213,9 @@ test('sdk: layers are host wrappers with a bounded spec', () => {
   assert.equal(events.layers[0][1].title.length, 200)
   assert.equal(typeof handle.close, 'function')
   assert.throws(() => sdk.layers.openDialog({ title: 'x' }), /render/)
+  sdk.layers.openDialog({ render: () => null, wide: true })
+  sdk.layers.openDialog({ render: () => null, wide: 'yes' })
+  assert.deepEqual(events.layers.slice(1).map(([kind, spec]) => [kind, spec.wide]), [['dialog', true], ['dialog', false]])
 })
 
 // ---- CSS ----------------------------------------------------------------

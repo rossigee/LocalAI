@@ -12,6 +12,9 @@ import (
 )
 
 func ImageGeneration(ctx context.Context, height, width, step, seed int, positive_prompt, negative_prompt, src, dst string, loader *model.ModelLoader, modelConfig config.ModelConfig, appConfig *config.ApplicationConfig, refImages []string) (func() error, error) {
+	if err := checkPromptMarkers(modelConfig, appConfig, positive_prompt, negative_prompt); err != nil {
+		return nil, err
+	}
 
 	// model.WithContext(ctx) overrides the app-context default set in
 	// ModelOptions so distributed routing decisions reach the request's
@@ -66,7 +69,7 @@ func ImageGeneration(ctx context.Context, height, width, step, seed int, positiv
 		originalFn := fn
 		fn = func() error {
 			startTime := time.Now()
-			traceID := trace.BeginBackendTrace(trace.BackendTrace{Timestamp: startTime, Type: trace.BackendTraceImageGeneration, ModelName: modelConfig.Name, Backend: modelConfig.Backend, Summary: trace.TruncateString(positive_prompt, 200)})
+			traceID := trace.BeginBackendTraceFor(ctx, trace.BackendTrace{Timestamp: startTime, Type: trace.BackendTraceImageGeneration, ModelName: modelConfig.Name, Backend: modelConfig.Backend, Summary: trace.TruncateString(positive_prompt, 200)})
 			defer trace.CancelBackendTrace(traceID)
 			err := originalFn()
 			duration := time.Since(startTime)
@@ -76,7 +79,7 @@ func ImageGeneration(ctx context.Context, height, width, step, seed int, positiv
 				errStr = err.Error()
 			}
 
-			trace.RecordBackendTrace(trace.BackendTrace{
+			trace.RecordBackendTraceFor(ctx, trace.BackendTrace{
 				ID:        traceID,
 				Timestamp: startTime,
 				Duration:  duration,

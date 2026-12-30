@@ -58,16 +58,14 @@
     "settings": "Einstellungen",
     "api": "API",
     "middleware": "Middleware",
-    "activity": "Aktivität",
     "overview": "Übersicht",
     "thisMachine": "Dieser Rechner",
     "failover": "Failover",
     "p2p": "Teilen",
     "addons": "Add-ons",
-    "voiceLibrary": "Voice Library",
+    "voiceLibrary": "Stimmbibliothek",
     "logs": "Logs",
     "trafficModels": "Models",
-    "gpuHost": "GPU and host",
     "prometheus": "Prometheus",
     "chats": "Chats",
     "files": "Dateien",
@@ -77,7 +75,8 @@
     "pages": "Seiten",
     "allChats": "Alle Chats",
     "inbox": "Benachrichtigungen",
-    "apiKeys": "API-Schlüssel"
+    "apiKeys": "API-Schlüssel",
+    "changes": "Änderungen"
   },
   "footer": {
     "github": "GitHub",
@@ -88,8 +87,8 @@
   "console": {
     "automation": "Automatisierung",
     "training": "Training",
-    "expandNavigation": "Expand {{section}} navigation",
-    "collapseNavigation": "Collapse {{section}} navigation"
+    "expandNavigation": "Navigation {{section}} ausklappen",
+    "collapseNavigation": "Navigation {{section}} einklappen"
   },
   "hub": {
     "status": "Status",
@@ -113,11 +112,12 @@
       "addons": "Add-ons installieren und die Apps öffnen, die sie bereitstellen.",
       "triggers": "Starte einen Chat von selbst, nach Zeitplan oder wenn eine Datei eintrifft."
     },
-    "operateSupporting": "Was auf diesem Server läuft, wie er genutzt wird und wie er eingerichtet ist.",
-    "updates": "Aktualisierungen"
+    "operateSupporting": "Was auf diesem Server läuft, wie er genutzt wird und wie er eingerichtet ist."
   },
   "pinnedPages": "Angeheftete Seiten",
   "new": "Neu",
+  "pinChat": "{{title}} anheften",
+  "unpinChat": "{{title}} lösen",
   "recentChats": "Letzte Chats",
   "newChat": "Neuer Chat",
   "untitledChat": "Chat ohne Titel",
@@ -126,6 +126,8 @@
   "automatedRunning": "Automatische Chats, die laufen: {{count}}",
   "inboxUnread_one": "Benachrichtigungen, {{count}} ungelesen",
   "inboxUnread_other": "Benachrichtigungen, {{count}} ungelesen",
+  "inboxWaiting_one": "{{count}} Änderung wartet auf deine Bestätigung",
+  "inboxWaiting_other": "{{count}} Änderungen warten auf deine Bestätigung",
   "inboxArrived": "Neue Benachrichtigung: {{title}}",
   "inboxArrivedMany_one": "{{count}} neue Benachrichtigung",
   "inboxArrivedMany_other": "{{count}} neue Benachrichtigungen",
@@ -150,10 +152,9 @@
       "crumbs": "Brotkrumen-Navigation"
     },
     "groups": {
-      "machine": "Dieser Rechner",
       "cluster": "Cluster",
-      "runtime": "Modelle und Laufzeit",
-      "access": "Zugriff"
+      "access": "Zugriff",
+      "server": "Server"
     },
     "palette": {
       "label": "Administration durchsuchen",
@@ -175,5 +176,11 @@
       "active": "{{count}} gesetzt",
       "sort": "Sortieren"
     }
+  },
+  "groups": {
+    "workspace": "Arbeitsbereich",
+    "build": "Erstellen",
+    "pinned": "Angeheftet",
+    "recent": "Zuletzt"
   }
 }

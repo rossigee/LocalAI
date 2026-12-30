@@ -93,7 +93,7 @@ func ModelTranscriptionWithOptions(ctx context.Context, req TranscriptionRequest
 	if appConfig.EnableTracing {
 		trace.InitBackendTracingIfEnabled(appConfig.TracingMaxItems, appConfig.TracingMaxBodyBytes)
 		startTime = time.Now()
-		traceID = trace.BeginBackendTrace(trace.BackendTrace{Timestamp: startTime, Type: trace.BackendTraceTranscription, ModelName: modelConfig.Name, Backend: modelConfig.Backend, Summary: trace.TruncateString(req.Audio, 200)})
+		traceID = trace.BeginBackendTraceFor(ctx, trace.BackendTrace{Timestamp: startTime, Type: trace.BackendTraceTranscription, ModelName: modelConfig.Name, Backend: modelConfig.Backend, Summary: trace.TruncateString(req.Audio, 200)})
 		// Capture audio before the backend call — the backend may delete the file.
 		audioSnippet = trace.AudioSnippet(req.Audio, appConfig.TracingMaxBodyBytes)
 	}
@@ -112,7 +112,7 @@ func ModelTranscriptionWithOptions(ctx context.Context, req TranscriptionRequest
 			if audioSnippet != nil {
 				maps.Copy(errData, audioSnippet)
 			}
-			trace.RecordBackendTrace(trace.BackendTrace{
+			trace.RecordBackendTraceFor(ctx, trace.BackendTrace{
 				ID:        traceID,
 				Timestamp: startTime,
 				Duration:  time.Since(startTime),
@@ -141,7 +141,7 @@ func ModelTranscriptionWithOptions(ctx context.Context, req TranscriptionRequest
 		if audioSnippet != nil {
 			maps.Copy(data, audioSnippet)
 		}
-		trace.RecordBackendTrace(trace.BackendTrace{
+		trace.RecordBackendTraceFor(ctx, trace.BackendTrace{
 			ID:        traceID,
 			Timestamp: startTime,
 			Duration:  time.Since(startTime),
@@ -213,10 +213,11 @@ func transcriptResultFromProto(r *proto.TranscriptResult) *schema.TranscriptionR
 		var words []schema.TranscriptionWord
 		for _, w := range s.Words {
 			var word = schema.TranscriptionWord{
-				Start:   time.Duration(w.Start),
-				End:     time.Duration(w.End),
-				Text:    w.Text,
-				Speaker: w.Speaker,
+				Start:      time.Duration(w.Start),
+				End:        time.Duration(w.End),
+				Text:       w.Text,
+				Speaker:    w.Speaker,
+				Confidence: w.Confidence,
 			}
 			words = append(words, word)
 			tr.Words = append(tr.Words, word)

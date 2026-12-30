@@ -56,16 +56,20 @@ func Parse(s string) (Budget, error) {
 		if strings.HasSuffix(upper, sfx.suffix) {
 			num := strings.TrimSpace(strings.TrimSuffix(upper, sfx.suffix))
 			v, err := strconv.ParseFloat(num, 64)
-			if err != nil || v < 0 {
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 				return Budget{}, fmt.Errorf("invalid vram budget %q", s)
 			}
-			return Budget{absolute: uint64(v * float64(sfx.mult))}, nil
+			bytes := v * float64(sfx.mult)
+			if math.IsNaN(bytes) || math.IsInf(bytes, 0) || bytes >= math.Exp2(64) {
+				return Budget{}, fmt.Errorf("invalid vram budget %q: out of range", s)
+			}
+			return Budget{absolute: uint64(bytes)}, nil
 		}
 	}
 
 	// Bare number: (0,1] is a fraction, anything else is absolute bytes.
 	v, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return Budget{}, fmt.Errorf("invalid vram budget %q", s)
 	}
 	if v < 0 {
@@ -76,14 +80,42 @@ func Parse(s string) (Budget, error) {
 	}
 	// A bare value above 1 is a byte count and must be whole: a fractional
 	// value >1 is neither a valid fraction (>100%) nor a sensible byte amount.
-	if v != math.Trunc(v) {
+	if v != math.Trunc(v) || v >= math.Exp2(64) {
 		return Budget{}, fmt.Errorf("invalid vram budget %q: out of range", s)
 	}
 	return Budget{absolute: uint64(v)}, nil
 }
 
+// ParseSize parses an absolute amount of memory: "40GB", "48GiB", "12000MB"
+// or a whole number of bytes. Empty input returns 0. A percentage or a
+// fraction is an error: it says how much of a total to use, not what the
+// total is.
+func ParseSize(s string) (uint64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	if strings.HasSuffix(s, "%") {
+		return 0, fmt.Errorf("invalid size %q: a percentage is not an amount", s)
+	}
+	b, err := Parse(s)
+	if err != nil {
+		return 0, fmt.Errorf("invalid size %q", s)
+	}
+	if b.fraction > 0 {
+		return 0, fmt.Errorf("invalid size %q: a fraction is not an amount", s)
+	}
+	return b.absolute, nil
+}
+
 func fromFraction(f float64, orig string) (Budget, error) {
-	if f <= 0 {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return Budget{}, fmt.Errorf("invalid vram budget %q", orig)
+	}
+	if f < 0 {
+		return Budget{}, fmt.Errorf("invalid vram budget %q: negative", orig)
+	}
+	if f == 0 {
 		return Budget{}, nil // 0% == no cap
 	}
 	if f > 1 {

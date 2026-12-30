@@ -65,14 +65,24 @@ and opens again from any browser.
   `/app/chats/<id>`. If the message cannot be sent, the new chat is removed and
   the text and files stay on Home. Home also lists your newest chats under
   **Jump back in**.
-- **The sidebar** lists your most recent chats under the main entries, with
-  **New chat** (the `+` beside **Recent chats**, which opens Home) and **All
-  chats**. When the sidebar is collapsed, only the **All chats** icon shows.
+- **The sidebar** has **New chat** at the top, which opens Home, and lists your
+  most recent chats under **Recent**, with **All chats**. When the sidebar is
+  collapsed, the **New chat** and **All chats** icons show.
+  Select the pin icon on a chat row to move it into **Pinned** at the top.
+  Select the icon again to unpin the chat. Pins are saved in this browser
+  for your account and shown while the chat is in the history loaded by
+  **All chats** (up to 200 personal chats).
+  To delete a recent chat and its messages, hover over its row or focus it
+  with the keyboard and select the trash icon. On touch screens the icon is
+  always visible in the drawer. Select **Undo** within six seconds to keep the
+  chat.
   There is no separate Chats entry: Home is where a chat starts.
 - **All chats** (`/app/chats/all`) is your chat history: open it from the
-  sidebar or from **All chats** next to **Jump back in** on Home. Type to find
-  a chat by its name or by what was said in it (the server search); the line
-  under a match shows where it matched. Open, rename (`F2`), copy, export as
+  sidebar or from **All chats** next to **Jump back in** on Home. Press `Ctrl+K`
+  (`Cmd+K` on macOS) to focus **Search all chats**. Type at least two characters
+  to search titles and messages across both tabs, regardless of the selected
+  project. Select a message match to open the transcript at that message.
+  Press `Escape` to clear the search and return to browsing. Open, rename (`F2`), copy, export as
   Markdown or delete one, clear them all, or import a JSON export. A deleted
   chat can be brought back for a few seconds with **Undo**; then the server
   deletes it.
@@ -111,11 +121,18 @@ The chat page (`/app/chats/<id>`) shows one chat.
 - **Chat settings** (the sliders icon in the header) holds the [settings]({{% relref "/features/chats-and-agents/chats-api#settings-rename-and-model-change" %}}):
   a system prompt, temperature, top P, top K, context size and reasoning
   effort. **Save settings** sends them all; they apply from the next turn.
+  On desktop, a notice appears when focus mode automatically collapses the
+  sidebar. Use its **Chat settings** link to find the focus mode switch, the
+  close icon to dismiss the current notice, or **Don't show again** to hide
+  future notices in this browser.
 - **While the model works** you can keep typing and attach files. A message you
-  send waits over the message box and reaches the model at its next step;
-  edit or cancel it until then. `Esc` or **Stop** ends the turn; waiting
-  messages stay for **Send now**. `Up` in an empty box edits the last waiting
-  message, or puts your last message back in the box.
+  send waits at the end of the chat with a dashed edge, and the edge turns solid
+  when the model takes it at its next step. Edit or remove it until then. While
+  you edit a message, it and the messages after it wait for you. `Esc` or
+  **Stop** ends the turn; waiting messages stay on hold until you press
+  **Send now** or send another message, which takes them with it. `Up` in an
+  empty box edits the last waiting message, or puts your last message back in
+  the box.
 - **Drafts stay with their chat.** What you type or attach in a chat stays
   there when you open another chat, and comes back when you return; a new chat
   starts empty. The browser keeps the text of each draft (not the files)
@@ -126,11 +143,31 @@ The chat page (`/app/chats/<id>`) shows one chat.
   again from it, **Regenerate** (the last answer) answers again, and
   **Branch** copies the chat up to that message into a new chat. The keys are
   `E`, `R` and `B` on a focused message.
+- **Times** show when each message of yours and each reply was written: under
+  your message, and at the end of the line above a reply. Hover the time for
+  the full date. A message that is still being sent shows no time.
 - **More** exports the chat as Markdown or JSON and imports a JSON export as a
   new chat.
 - **Under the message box** the foot shows the context meter and the speed of
   the last model request (from the `usage` events). It turns amber above 80
   percent of the window and red above 90.
+  When the server discloses a worker ID (`--expose-node-header`), the footer
+  shows `Node: <name>` while that worker generates a response. After a
+  successful call it shows `Last served by: <name>`. The name is the one on the
+  Nodes page; the full ID shows when you point at it. When the server cannot
+  find the name (for example, the node was removed), the footer shows the first
+  8 characters of the ID. For an admin the name is a link to the node's page.
+  The next model call clears the node, even within the same turn. With
+  disclosure off, no node appears. The `inference_routed` and `usage` events
+  carry the ID in `node` and the name in `node_name`.
+  Click the meter to open **Context and speed**: how full the context is,
+  and the model, node, tokens, prompt processing and speed of the last
+  request. The figures come from the requests this page saw, so a reload
+  clears the speed.
+- **The privacy shield** at the left of the foot says where the data of the
+  chat can go: **Local only**, **Tools reach outside** or **Leaves this
+  server**. Click it for the reasons and a way to change each one. See
+  [Where the data of a chat goes](#where-the-data-of-a-chat-goes).
 - **Tools, Skills and Sub-agents** menus over the message box switch tools and
   skills for this chat (see [Tools in a chat]({{% relref "/features/chats-and-agents/chats-tools#switch-tools-off-for-one-chat" %}}); a skill is switched by its `id`, and the Skills menu has Select all, Disable all and a search), and list
   the sub-agents of the chat with their transcript and a **Stop** for a
@@ -158,23 +195,40 @@ The chat page (`/app/chats/<id>`) shows one chat.
   a screen reader hears "Preview opened: budget.xlsx". Close it and it stays
   closed in that chat (this browser remembers it) until you open it again.
 - **Chips under an answer** name the files its turn made: "Created
-  budget.xlsx · Open preview" or "Changed ...". A chip opens the pane on its
+  budget.xlsx · Open preview" or "Changed ...". A chip of a picture, a PDF, a
+  sound or a video opens the file viewer; any other chip opens the pane on its
   file. **Files** over the message box opens and closes the pane.
 - **What the pane shows.** The selected file or code block on top, with
   **Download**, **Copy** (text and code) and **Open in Files**, then the
   chat's files in two groups, **Created and changed** and **You gave it**,
   each with its size and turn. Spreadsheets, CSV and TSV files show as a table
   with a tab per sheet and the first 200 rows; Word documents and
-  presentations as their text (the formatting is not shown); PDF files in the
-  browser's viewer; HTML files run in the sandbox of
+  presentations as their text (the formatting is not shown); PDF files as
+  drawn pages, which also works on phones; HTML files run in the sandbox of
   [Pages]({{%relref "/features/pages-and-home/pages" %}}) with no network and no bridge;
   images, Markdown, JSON, code, audio and video with their own views; any
   other type as a card with **Download**. An add-on that previews a type (the
   `files.preview` slot) replaces the built-in view for it. Drop files on the
   pane to attach them to your next message. A file the model received as an
   image or video is marked **In context**.
+- **The file viewer** fills the window. It opens with a click on a thumbnail
+  or a file of a message (also a file you have not sent yet), on a picture of an
+  answer, on the chip of a picture, PDF, sound or video, and with **Full
+  screen** in the pane and on the **Files** page. Pictures zoom with the wheel,
+  a pinch, a double click or `+`, `-` and `0`, and move with a drag. PDF pages
+  zoom with the buttons and keys. The arrows step through the files of the chat,
+  and so does a swipe on a picture that is not zoomed. The viewer has
+  **Download** and closes with `Esc`. A PDF over 32 MiB and pages after the
+  500th are not drawn; download the file for them.
 - **Code blocks** in an answer have **Copy** and **Download**, and a block
   that is a result has **Open preview**.
+- **Math** in an answer is drawn with KaTeX: `$...$` inline and `$$...$$` as
+  a block of its own (for example `$$\begin{pmatrix} a & b \\ c & d \end{pmatrix}$$`).
+  A `$` must touch the formula, and the closing one must be followed by a
+  space, punctuation or the end of the line, so prices such as "$5 and $10"
+  stay text. A formula KaTeX cannot read shows as its source in the error
+  colour. Math inside code stays as written. A formula that is still arriving
+  shows as text until its closing `$` or `$$`.
 - **A trigger the model proposes** shows as a card under its tool line with
   **Create trigger**, **Edit** (name and schedule or folder) and **Dismiss**.
 - **A change of a trigger the model asks for** shows as a card under its tool
@@ -224,6 +278,54 @@ answers `404`. Requests made on the user's behalf go through the same
 model access rules and quotas as a direct request to `/v1/chat/completions`.
 
 With authentication off, chats belong to one anonymous owner.
+
+## Where the data of a chat goes
+
+The shield in the foot of a chat shows one of three levels. The server
+decides the level (`GET /api/chats/{id}/reach`, and
+`GET /api/chats/draft/reach` for a new chat) and reads it again when the
+model, the tools or the network of the chat change.
+
+Home shows the same shield as an icon button in the message box, beside the
+Incognito and Live buttons, for the chat that your next message creates. The
+colour of the icon follows the level (green, amber, red), and the shape inside
+the shield says it without colour. When the page does not know the level, for
+example because the request failed, the shield is grey with a dashed outline
+and a question mark. Hover the button to read the level in words. For a new chat the page also counts two choices that the
+server does not know yet: a network that you picked for commands, and the
+tools that the project attaches. Dictation and Live send audio to their own
+models, which the shield does not rate.
+
+| Level | When |
+|---|---|
+| **Local only** (shield with a tick) | Every model a turn can reach runs on a backend of this instance or of its cluster, and nothing that is on in the chat is known to send data outside. |
+| **Tools reach outside** (shield with `!`) | The model runs here, but a tool that is on can send data to another service, or the server cannot tell that it cannot. |
+| **Leaves this server** (shield with an arrow going out) | The model, or a model it can hand the request to, is served outside this server, or the server cannot tell where it runs. |
+
+The server is cautious: what it cannot establish is never **Local only**.
+**Leaves this server** wins over **Tools reach outside**.
+
+- **The model.** The server follows the chat's model through its alias, its
+  image model, its failover targets, its router candidates, fallback and
+  classifier, and its pipeline stages. Any of them can receive a request. A
+  model on a proxy backend (`cloud-proxy`, `localai-proxy`), on an external
+  gRPC backend at a network address, or with no configuration makes the chat
+  **Leaves this server**. Administrators also see the host the proxy
+  forwards to.
+- **The tools.** These make the chat **Tools reach outside**: web search and
+  fetch; an add-on with tools (add-ons do not declare where their tools
+  connect); an MCP server of the model or one of your connectors; tools in
+  the model's own configuration; commands that run on this machine, or in a
+  sandbox with network (registries, all, or an allowed host) or that does not
+  confirm that it blocks the network; the image, audio or collection tools
+  when their helper model is not local; the LocalAI client tools when a model
+  of this instance goes through a proxy; saved agents; and the LocalAI admin
+  tools. Files, memory, projects, history, triggers and sub-agents stay on
+  the server.
+- **What it does not cover.** A model on a backend of this instance can
+  still run on a worker of the cluster. The level does not look at what a
+  model does with its input, or at a tool's own settings beyond the ones
+  above.
 
 ## Memory settings
 

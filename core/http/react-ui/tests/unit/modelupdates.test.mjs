@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  adoptBody, adoptCandidates, canAdopt, canHold, conflictKeys, fileSummary, missingChoices, modelIndicator, modelRow, modelRows, modelRowsByName,
+  ADOPT_NEEDS_INPUT, adoptBody, adoptCandidates, adoptOutcome, adoptSummary, canAdopt, canUpgrade, entriesOfGallery, mapLimit, parseGalleryEntry, canHold, conflictKeys, fileSummary, missingChoices, modelIndicator, modelRow, modelRows, modelRowsByName,
   modelSource, opForModel, upgradeBody, valueText,
 } from '../../src/utils/modelUpdates.js'
 import {
-  badgeOf, bulkItemsOf, filterCounts, groupOf, groupRows, headlineOf, needsPersonRows, sourceViews,
+  badgeOf, filterCounts, groupOf, groupRows, headlineOf, needsPersonRows, sourceViews,
 } from '../../src/utils/updates.js'
 
 const D1 = 'sha256:1111111111111111aaaa'
@@ -95,8 +95,6 @@ test('model rows: models always need a person, the hold does not count, and the 
   // Running upgrades are followed, not counted.
   const running = modelRows({ items: [item('a', 'update-available')] }, { operations: [{ name: 'a', jobID: 'j', isBackend: false, taskType: 'upgrade', phase: 'staging' }] })
   assert.equal(badgeOf(running).count, 0)
-  // Update ready never runs a model.
-  assert.deepEqual(bulkItemsOf(rows), [])
   const groups = groupRows(rows)
   assert.deepEqual(groups.other.map(r => r.name).sort(), ['d', 'e', 'f'])
   assert.equal(filterCounts(rows).all, 7)
@@ -145,6 +143,18 @@ test('upgrade choices: every conflicting key needs mine or gallery, and only tho
   assert.deepEqual(upgradeBody({ ...it, configOnly: false, editedKeys: [] }, { configOnly: true }), {})
 })
 
+test('a held model is upgraded only from its own row, and that ends the hold', () => {
+  const held = item('m', 'held', { held: true, heldByRollback: true })
+  const row = modelRow(held)
+  assert.equal(row.state, 'on-hold')
+  assert.equal(row.heldByRollback, true)
+  assert.equal(canUpgrade(row), true)
+  assert.equal(needsPersonRows([row]).length, 0)
+  assert.deepEqual(upgradeBody(held), { end_hold: true })
+  assert.equal(canUpgrade(modelRow({ ...held, availableDigest: D1 })), false)
+  assert.deepEqual(upgradeBody(item('n', 'update-available')), {})
+})
+
 test('upgrade files and values: counts by change, files without a checksum, values as text', () => {
   const s = fileSummary({
     changedFiles: [
@@ -166,7 +176,8 @@ test('models page: the indicator and the hold switch follow the row', () => {
   const by = modelRowsByName(rows)
   assert.equal(modelIndicator(by.a).key, 'update')
   assert.equal(modelIndicator(by.d).key, 'held')
-  assert.equal(modelIndicator(by.e), null)
+  assert.deepEqual(modelIndicator(by.e), { key: 'adopt', icon: 'link' }, 'an unknown model offers Adopt')
+  assert.equal(modelIndicator({ ...by.e, dismissed: true }), null, 'a dismissed one is quiet')
   assert.equal(modelIndicator(undefined), null)
   assert.equal(canHold(by.a), true)
   assert.equal(canHold(by.e), false, 'no recorded origin, no hold')
@@ -201,4 +212,58 @@ test('adopt: the body names the gallery and the entry only when picked', () => {
   assert.deepEqual(adoptBody(null), {})
   assert.deepEqual(adoptBody({ gallery: 'localai', entry: 'qwen3-4b' }), { gallery: 'localai', entry: 'qwen3-4b' })
   assert.deepEqual(adoptBody({ gallery: '', entry: 'qwen3-4b' }), { entry: 'qwen3-4b' })
+})
+
+test('adopt: a refusal that a choice settles is told from one that is not', () => {
+  assert.equal(adoptOutcome({ status: 422, body: { code: ADOPT_NEEDS_INPUT, candidates: [] }, message: 'name it' }).kind, 'input')
+  const ambiguous = adoptOutcome({ status: 409, body: { candidates: ['a@x', 'b@x'] } })
+  assert.equal(ambiguous.kind, 'input')
+  assert.deepEqual(ambiguous.candidates.map(c => c.id), ['a@x', 'b@x'])
+  assert.equal(adoptOutcome({ status: 409, body: { error: 'busy' } }).kind, 'failed')
+  assert.equal(adoptOutcome({ status: 422, body: { error: 'no record' }, message: 'no record' }).kind, 'failed')
+  assert.equal(adoptOutcome(new Error('network')).kind, 'failed')
+})
+
+test('adopt: gallery@entry typed by hand', () => {
+  assert.deepEqual(parseGalleryEntry('community@base-7b'), { gallery: 'community', entry: 'base-7b' })
+  assert.deepEqual(parseGalleryEntry('  a @ b@c '), { gallery: 'a', entry: 'b@c' })
+  assert.deepEqual(parseGalleryEntry('base-7b'), { gallery: '', entry: 'base-7b' })
+  assert.equal(parseGalleryEntry('   '), null)
+  assert.equal(parseGalleryEntry(undefined), null)
+})
+
+test('adopt: the entries of one gallery from a page of the listing', () => {
+  const listing = { models: [
+    { name: 'a', gallery: 'one', description: 'x' }, { name: 'a', gallery: 'two' }, { name: 'a', gallery: 'one' }, { name: 'b', gallery: 'one' }, { gallery: 'one' }, null,
+  ] }
+  assert.deepEqual(entriesOfGallery(listing, 'one').map(e => e.entry), ['a', 'b'])
+  assert.deepEqual(entriesOfGallery(listing, '').map(e => `${e.gallery}@${e.entry}`), ['one@a', 'two@a', 'one@b'])
+  assert.deepEqual(entriesOfGallery(null, 'one'), [])
+})
+
+test('adopt all: the results are counted by what a person must do next', () => {
+  const sum = adoptSummary([{ kind: 'adopted', name: 'a' }, { kind: 'input', name: 'b' }, { kind: 'failed', name: 'c' }, { kind: 'failed', name: 'd' }])
+  assert.deepEqual([sum.adopted.length, sum.input.length, sum.failed.length], [1, 1, 2])
+})
+
+test('adopt all: at most the limit run at once, every item runs, and a throwing item does not stop the rest', async () => {
+  let running = 0
+  let peak = 0
+  const out = await mapLimit([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
+    running += 1
+    peak = Math.max(peak, running)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    running -= 1
+    return n * 2
+  })
+  assert.deepEqual(out, [2, 4, 6, 8, 10, 12, 14])
+  assert.equal(peak, 3)
+  assert.deepEqual(await mapLimit([], 3, async () => 1), [])
+})
+
+test('dismissed: the row carries the flag the server set', () => {
+  const [a, b] = modelRows({ items: [item('a', 'unknown', { reason: 'legacy-sidecar' }), item('b', 'unknown', { reason: 'legacy-sidecar', dismissed: true })] })
+  assert.equal(a.dismissed, false)
+  assert.equal(b.dismissed, true)
+  assert.equal(b.needsPerson, false)
 })

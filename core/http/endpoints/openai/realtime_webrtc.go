@@ -97,6 +97,9 @@ func RealtimeCalls(application *application.Application) echo.HandlerFunc {
 		if settingEngineErr != nil {
 			return c.JSON(http.StatusInternalServerError, map[string]string{"error": settingEngineErr.Error()})
 		}
+		if refused, err := refuseZeroRetentionRealtime(c); refused {
+			return err
+		}
 		req, plainSDPResponse, err := decodeRealtimeCallRequest(c)
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request body"})
@@ -114,6 +117,12 @@ func RealtimeCalls(application *application.Application) echo.HandlerFunc {
 			if d := auth.CheckClientModel(c, req.Model); d != nil {
 				return auth.ClientModelDenialResponse(c, d)
 			}
+		}
+
+		// The model comes from the query, the body or the session form field,
+		// by content type: authorise the one that is used.
+		if d := auth.AuthorizeServedModel(c, req.Model); d != nil {
+			return auth.ModelDeniedResponse(c, d)
 		}
 
 		// Create a MediaEngine with Opus support
@@ -253,6 +262,7 @@ func RealtimeCalls(application *application.Application) echo.HandlerFunc {
 			VoiceViewer:      realtimeVoiceViewer(c),
 			User:             auth.GetUser(c),
 			Client:           realtimeClient(c),
+			ModelCheck:       realtimeModelCheck(c, application),
 		}
 		go func() {
 			defer transport.Close()

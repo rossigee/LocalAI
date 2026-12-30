@@ -20,18 +20,18 @@
     "workspace": "工作区"
   },
   "operate": {
-    "inference": "Inference",
-    "cluster": "Cluster",
-    "observability": "Observability",
-    "access": "Access",
-    "system": "System",
-    "activity": "Activity",
+    "inference": "推理",
+    "cluster": "集群",
+    "observability": "可观测性",
+    "access": "访问控制",
+    "system": "系统",
+    "activity": "活动",
     "runtime": "运行时",
     "administration": "管理"
   },
   "items": {
     "home": "首页",
-    "models": "Models",
+    "models": "模型",
     "chat": "聊天",
     "fineTune": "微调（实验性）",
     "quantize": "量化（实验性）",
@@ -49,26 +49,24 @@
     "mcpJobs": "MCP CI 任务",
     "usage": "用量",
     "users": "用户",
+    "middleware": "中间件",
     "backends": "后端",
+    "voiceLibrary": "声音库",
     "traces": "追踪",
     "nodes": "工作节点",
     "scheduling": "部署",
-    "swarm": "Swarm",
+    "swarm": "集群",
     "system": "系统",
     "settings": "设置",
     "api": "API",
-    "middleware": "Middleware",
-    "activity": "活动",
     "overview": "概览",
     "thisMachine": "本机",
     "failover": "故障转移",
+    "logs": "日志",
     "p2p": "共享",
-    "addons": "附加组件",
-    "voiceLibrary": "Voice Library",
-    "logs": "Logs",
-    "trafficModels": "Models",
-    "gpuHost": "GPU and host",
+    "trafficModels": "模型",
     "prometheus": "Prometheus",
+    "addons": "附加组件",
     "chats": "聊天会话",
     "files": "文件",
     "triggers": "触发器",
@@ -77,7 +75,8 @@
     "pages": "页面",
     "allChats": "全部对话",
     "inbox": "通知",
-    "apiKeys": "API 密钥"
+    "apiKeys": "API 密钥",
+    "changes": "变更"
   },
   "footer": {
     "github": "GitHub",
@@ -88,8 +87,8 @@
   "console": {
     "automation": "自动化",
     "training": "训练",
-    "expandNavigation": "Expand {{section}} navigation",
-    "collapseNavigation": "Collapse {{section}} navigation"
+    "expandNavigation": "展开{{section}}导航",
+    "collapseNavigation": "收起{{section}}导航"
   },
   "hub": {
     "status": "状态",
@@ -104,7 +103,6 @@
       "agents": "创建并运行使用你的模型和工具的智能体。",
       "skills": "智能体可按需加载的可复用指令。",
       "memory": "智能体可以搜索的文档集合。",
-      "jobs": "智能体为你执行的定时任务和一次性任务。",
       "fineTune": "用你自己的数据训练模型。",
       "quantize": "压缩模型，使其能在更小的硬件上运行。",
       "import": "从文件、URL 或 Hugging Face 仓库添加模型。",
@@ -113,11 +111,12 @@
       "addons": "安装附加组件并打开它们提供的应用。",
       "triggers": "按计划或在文件到达时自动开始对话。"
     },
-    "operateSupporting": "此服务器上运行的内容、使用情况和配置。",
-    "updates": "更新"
+    "operateSupporting": "此服务器上运行的内容、使用情况和配置。"
   },
   "pinnedPages": "已固定的页面",
   "new": "新",
+  "pinChat": "置顶对话「{{title}}」",
+  "unpinChat": "取消置顶对话「{{title}}」",
   "recentChats": "最近对话",
   "newChat": "新对话",
   "untitledChat": "未命名对话",
@@ -126,6 +125,8 @@
   "automatedRunning": "运行中的自动聊天：{{count}}",
   "inboxUnread_one": "通知，{{count}} 条未读",
   "inboxUnread_other": "通知，{{count}} 条未读",
+  "inboxWaiting_one": "{{count}} 项更改等待你确认",
+  "inboxWaiting_other": "{{count}} 项更改等待你确认",
   "inboxArrived": "新通知：{{title}}",
   "inboxArrivedMany_one": "{{count}} 条新通知",
   "inboxArrivedMany_other": "{{count}} 条新通知",
@@ -150,10 +151,9 @@
       "crumbs": "面包屑导航"
     },
     "groups": {
-      "machine": "本机",
       "cluster": "集群",
-      "runtime": "模型与运行时",
-      "access": "访问"
+      "access": "访问",
+      "server": "服务器"
     },
     "palette": {
       "label": "搜索管理页面",
@@ -175,5 +175,11 @@
       "active": "已设置 {{count}} 项",
       "sort": "排序"
     }
+  },
+  "groups": {
+    "workspace": "工作区",
+    "build": "构建",
+    "pinned": "已置顶",
+    "recent": "最近"
   }
 }

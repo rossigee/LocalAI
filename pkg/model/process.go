@@ -8,11 +8,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/hpcloud/tail"
 	"github.com/mudler/LocalAI/pkg/grpc/grpcerrors"
 	"github.com/mudler/LocalAI/pkg/signals"
+	"github.com/mudler/LocalAI/pkg/xsysinfo"
 	process "github.com/mudler/go-processmanager"
 	"github.com/mudler/xlog"
 )
@@ -66,6 +67,18 @@ func unloadRemote(ctx context.Context, u RemoteModelUnloader, s string, force bo
 // Callers serialize this operation per model, never with the global loader
 // mutex, so a faulty backend cannot stall unrelated model lifecycle work.
 func (ml *ModelLoader) deleteProcess(ctx context.Context, s string, force bool) error {
+	return ml.deleteProcessScoped(ctx, s, force, false)
+}
+
+// deleteLocalProcess is the graceful deleteProcess for the copy of a model
+// that this frontend runs while workers serve the model too. It stops the
+// process of this frontend and nothing else: no worker replica is unloaded,
+// and the unload hooks do not run, because the model stays in service.
+func (ml *ModelLoader) deleteLocalProcess(ctx context.Context, s string) error {
+	return ml.deleteProcessScoped(ctx, s, false, true)
+}
+
+func (ml *ModelLoader) deleteProcessScoped(ctx context.Context, s string, force, localOnly bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -80,8 +93,15 @@ func (ml *ModelLoader) deleteProcess(ctx context.Context, s string, force bool) 
 	hooks := append([]ModelUnloadHook(nil), ml.onUnloadHooks...)
 	remoteUnloader := ml.remoteUnloader
 	ml.mu.Unlock()
+	if localOnly {
+		hooks = nil
+		remoteUnloader = nil
+	}
 
 	model, ok := store.Get(s)
+	if localOnly && (!ok || model.Process() == nil) {
+		return nil
+	}
 	if !ok {
 		// A local-store miss is not proof the model is unloaded. In
 		// distributed mode the model runs on a worker and the authoritative
@@ -185,7 +205,7 @@ func (ml *ModelLoader) deleteProcess(ctx context.Context, s string, force bool) 
 
 	// Mark the stop as intentional so the exit-watcher logs it as an
 	// expected stop, not a crash (signal-terminated children report -1).
-	ml.stoppingProcs.Store(process, struct{}{})
+	ml.NoteStop(process, StopReasonOf(ctx))
 	var localErr error
 	if err := process.Stop(); err != nil {
 		xlog.Error("(deleteProcess) error while deleting process", "error", err, "model", s)
@@ -260,7 +280,18 @@ func (ml *ModelLoader) StartProcess(grpcProcess, id string, serverAddress string
 	return ml.startProcess(grpcProcess, id, serverAddress, envVars, args...)
 }
 
+// StartCheckProcess is StartProcess for a process that only shows whether a
+// backend build starts. It serves no model, so it has no process record and its
+// output is not stored.
+func (ml *ModelLoader) StartCheckProcess(grpcProcess, id string, serverAddress string, envVars map[string]string, args ...string) (*process.Process, error) {
+	return ml.launchProcess(false, grpcProcess, id, serverAddress, envVars, args...)
+}
+
 func (ml *ModelLoader) startProcess(grpcProcess, id string, serverAddress string, envVars map[string]string, args ...string) (*process.Process, error) {
+	return ml.launchProcess(true, grpcProcess, id, serverAddress, envVars, args...)
+}
+
+func (ml *ModelLoader) launchProcess(record bool, grpcProcess, id string, serverAddress string, envVars map[string]string, args ...string) (*process.Process, error) {
 	// Make sure the process is executable
 	// Check first if it has executable permissions
 	if fi, err := os.Stat(grpcProcess); err == nil {
@@ -302,6 +333,12 @@ func (ml *ModelLoader) startProcess(grpcProcess, id string, serverAddress string
 	}
 
 	env := backendTempEnvironment(os.Environ(), runtime.tempDir)
+	// Python buffers what it prints to a file. A line would then come out long
+	// after the request that made it, when its output is no longer hidden, and
+	// the last lines before a crash would be lost.
+	if os.Getenv("PYTHONUNBUFFERED") == "" {
+		env = append(env, "PYTHONUNBUFFERED=1")
+	}
 	// Vulkan backends are self-contained: they bundle their own loader and
 	// Mesa driver .so files in lib/ plus the matching ICD manifests in
 	// vulkan/icd.d/. Add those manifests to the loader's search so it doesn't rely on
@@ -324,6 +361,13 @@ func (ml *ModelLoader) startProcess(grpcProcess, id string, serverAddress string
 			env = append(env, fmt.Sprintf("%s=%s", key, value))
 		}
 	}
+
+	env = withNodeEnv(env, ml.nodeBackendEnv())
+	// Resolve this on the node launching the backend. A distributed frontend
+	// can have a different GPU inventory, and only ggml knows its device names.
+	env = withNodeEnv(env, map[string]string{
+		"LOCALAI_LLAMA_GPU_SELECTION": xsysinfo.HybridGPUPreference(),
+	})
 
 	env = vulkanICDEnv(workDir, env)
 	// Platform hook: on Windows this puts the backend's lib directory on PATH.
@@ -354,10 +398,16 @@ func (ml *ModelLoader) startProcess(grpcProcess, id string, serverAddress string
 		return grpcControlProcess, err
 	}
 	ml.processRuntimes.Store(grpcControlProcess, runtime)
+	pid, _ := strconv.Atoi(grpcControlProcess.CurrentPID())
+	probe := newExitProbe(pid)
+	run := ""
+	if record {
+		run = ml.backendLogs.StartRun(id, filepath.Base(workDir), pid)
+	}
 
 	xlog.Debug("GRPC Service state dir", "dir", grpcControlProcess.StateDir())
 
-	signals.RegisterGracefulTerminationHandler(func() {
+	unregisterTermination := registerTermination(func() {
 		// StopAllGRPC (the deleteProcess path) is registered earlier and runs
 		// first for store-tracked backends, stopping this process and removing
 		// its pidfile. Calling Stop again then fails with "failed to read PID".
@@ -366,38 +416,35 @@ func (ml *ModelLoader) startProcess(grpcProcess, id string, serverAddress string
 		if !ProcessAlive(grpcControlProcess) {
 			return
 		}
-		ml.stoppingProcs.Store(grpcControlProcess, struct{}{})
+		ml.NoteStop(grpcControlProcess, StopShutdown)
 		if err := grpcControlProcess.Stop(); err != nil {
 			xlog.Error("error while shutting down grpc process", "error", err)
 		}
+		// LocalAI exits right after this, and must not lose the end of the log
+		// and of the record.
+		select {
+		case <-runtime.diagnosticsDone:
+		case <-time.After(2 * time.Second):
+		}
 	})
 
-	go func() {
-		t, err := tail.TailFile(grpcControlProcess.StderrPath(), tail.Config{Follow: true})
-		if err != nil {
-			xlog.Error("Could not tail stderr", "process", grpcProcess)
-			return
-		}
-		for line := range t.Lines {
-			xlog.Debug("GRPC stderr", "id", strings.Join([]string{id, serverAddress}, "-"), "line", line.Text)
-			if ml.backendLogs != nil && ml.backendLoggingEnabled.Load() {
-				ml.backendLogs.AppendLine(id, "stderr", line.Text)
+	var output sync.WaitGroup
+	follow := func(stream, path string) {
+		output.Go(func() {
+			err := followOutput(path, grpcControlProcess.Done(), func() bool { return ml.outputHidden(id) }, func(line string) {
+				text := ml.outputLine(id, line)
+				xlog.Debug("GRPC "+stream, "id", strings.Join([]string{id, serverAddress}, "-"), "line", text)
+				if ml.backendLoggingEnabled.Load() {
+					ml.backendLogs.AppendRunLine(run, id, stream, text)
+				}
+			})
+			if err != nil {
+				xlog.Error("Could not read the output of a backend", "stream", stream, "process", grpcProcess, "error", err)
 			}
-		}
-	}()
-	go func() {
-		t, err := tail.TailFile(grpcControlProcess.StdoutPath(), tail.Config{Follow: true})
-		if err != nil {
-			xlog.Error("Could not tail stdout", "process", grpcProcess)
-			return
-		}
-		for line := range t.Lines {
-			xlog.Debug("GRPC stdout", "id", strings.Join([]string{id, serverAddress}, "-"), "line", line.Text)
-			if ml.backendLogs != nil && ml.backendLoggingEnabled.Load() {
-				ml.backendLogs.AppendLine(id, "stdout", line.Text)
-			}
-		}
-	}()
+		})
+	}
+	follow("stderr", grpcControlProcess.StderrPath())
+	follow("stdout", grpcControlProcess.StdoutPath())
 
 	// Surface backend exits in the log. Without this, a crash (SIGSEGV
 	// from a missing shared library, a Python ImportError, etc.) is
@@ -406,10 +453,22 @@ func (ml *ModelLoader) startProcess(grpcProcess, id string, serverAddress string
 	// whether the child is alive.
 	go func() {
 		<-grpcControlProcess.Done()
+		// The process is gone: nothing to stop at termination any more.
+		unregisterTermination()
 		ml.untrackProcess(grpcControlProcess)
+		exit := exitInfoOf(grpcControlProcess, probe)
 		// LoadAndDelete both reads the intentional-stop marker and frees the
 		// map entry so it doesn't accumulate across the process's lifetime.
-		_, intentional := ml.stoppingProcs.LoadAndDelete(grpcControlProcess)
+		var asked StopReason
+		marker, intentional := ml.stoppingProcs.LoadAndDelete(grpcControlProcess)
+		if intentional {
+			asked = marker.(StopReason)
+		} else if exit.signaled {
+			// The signal that ends a whole service can reach the backend a
+			// moment before it reaches LocalAI.
+			time.Sleep(shutdownNoticeWait)
+		}
+		status, reason := classifyExit(asked, ml.shuttingDown.Load(), exit)
 		fields := []any{
 			"id", id,
 			"address", serverAddress,
@@ -423,15 +482,27 @@ func (ml *ModelLoader) startProcess(grpcProcess, id string, serverAddress string
 		if code, codeErr := grpcControlProcess.ExitCode(); codeErr == nil {
 			fields = append(fields, "exitCode", code)
 		}
-		if intentional {
+		if exit.signal != "" {
+			fields = append(fields, "signal", exit.signal)
+		}
+		if reason != "" {
+			fields = append(fields, "reason", reason)
+		}
+		if status == RunStopped {
 			xlog.Info("Backend process stopped", fields...)
 		} else {
 			// A stop we didn't initiate — a SIGSEGV from a missing shared
 			// library, a Python ImportError, an OOM kill, an unexpected self-exit.
 			if diagnostic := lastNonEmptyLine(grpcControlProcess.StderrPath(), startupStderrTailBytes); diagnostic != "" {
-				fields = append(fields, "stderr", diagnostic)
+				fields = append(fields, "stderr", ml.outputLine(id, diagnostic))
 			}
 			xlog.Warn("Backend process exited unexpectedly", fields...)
+		}
+		// The record of the end follows the last line, so a reader that sees the
+		// end has the whole log.
+		output.Wait()
+		if record {
+			ml.backendLogs.endRun(run, status, reason, exit)
 		}
 		runtime.cleanupScratch()
 		close(runtime.diagnosticsDone)
@@ -447,9 +518,63 @@ func (ml *ModelLoader) startProcess(grpcProcess, id string, serverAddress string
 // purpose, so its exit is logged as a stop and not as a crash. Callers that stop
 // a process directly, without going through the loader, use it.
 func (ml *ModelLoader) NoteIntentionalStop(proc *process.Process) {
-	if ml != nil && proc != nil {
-		ml.stoppingProcs.Store(proc, struct{}{})
+	ml.NoteStop(proc, StopUnload)
+}
+
+// NoteStop is NoteIntentionalStop with the reason of the stop. A process that
+// has already ended was not stopped: its own end stays on record.
+func (ml *ModelLoader) NoteStop(proc *process.Process, reason StopReason) {
+	if ml == nil || proc == nil || processExited(proc) {
+		return
 	}
+	if ml.shuttingDown.Load() {
+		reason = StopShutdown
+	}
+	ml.stoppingProcs.Store(proc, reason)
+}
+
+// NoteShutdown says that LocalAI is ending, so a backend that ends from now on
+// without an error of its own is part of the shutdown.
+func (ml *ModelLoader) NoteShutdown() { ml.shuttingDown.Store(true) }
+
+const (
+	shutdownNoticeWait = 300 * time.Millisecond
+	// crashNoticeWait is how long the cleanup of a failed load waits for a
+	// process that ended itself to be reported, before it stops the process.
+	crashNoticeWait = 200 * time.Millisecond
+)
+
+// noteFailedLoad is NoteStop for the process of a load that failed. A load also
+// fails because its process crashed. The error of the call arrives first, so
+// give the exit a moment to be seen.
+func (ml *ModelLoader) noteFailedLoad(proc *process.Process) {
+	select {
+	case <-proc.Done():
+	case <-time.After(crashNoticeWait):
+		ml.NoteStop(proc, StopFailedLoad)
+	}
+}
+
+// NoteFailedLoad marks the process of a load that did not complete, for an
+// owner that supervises it outside the loader.
+func (ml *ModelLoader) NoteFailedLoad(proc *process.Process) {
+	if ml != nil && proc != nil {
+		ml.noteFailedLoad(proc)
+	}
+}
+
+func exitInfoOf(proc *process.Process, probe *exitProbe) exitInfo {
+	signal := probe.signal()
+	text, err := proc.ExitCode()
+	if err != nil {
+		return exitInfo{}
+	}
+	code, err := strconv.Atoi(strings.TrimSpace(text))
+	if err != nil {
+		return exitInfo{}
+	}
+	// Go gives -1 for a process that a signal ended.
+	return exitInfo{known: true, code: code, signaled: code == -1, signal: signal}
 }
 
 // forgetExitedProcess drops the model store entry of a backend that exited on
@@ -500,6 +625,10 @@ func (ml *ModelLoader) untrackProcess(p *process.Process) {
 		wd.untrackProcess(p)
 	}
 }
+
+// registerTermination registers the stop of a backend process at
+// termination; a test replaces it to count the live registrations.
+var registerTermination = signals.RegisterGracefulTerminationHandler
 
 // CleanupProcessRuntime releases state and scratch owned by a process started
 // through StartProcess. Callers that supervise processes outside ModelLoader's

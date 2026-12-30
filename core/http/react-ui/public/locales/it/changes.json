@@ -1,0 +1,183 @@
+{
+  "title": "Modifiche",
+  "supporting": "Cosa si può aggiornare, cosa è in corso e cosa è cambiato su questo server.",
+  "tabs": {
+    "label": "Viste delle modifiche",
+    "available": "Disponibili",
+    "running": "In corso",
+    "history": "Cronologia"
+  },
+  "section": {
+    "backend": "Backend",
+    "model": "Modelli",
+    "addon": "Add-on"
+  },
+  "auto": {
+    "backendOn": "Installa da solo i nuovi backend",
+    "backendOff": "Avvii tu ogni aggiornamento dei backend",
+    "addonOn": "Installa da solo le nuove versioni degli add-on",
+    "addonOff": "Avvii tu ogni aggiornamento degli add-on",
+    "model": "I modelli non si aggiornano mai da soli",
+    "locked": "impostato dal deployment",
+    "failed": "Impossibile cambiare gli aggiornamenti automatici: {{message}}"
+  },
+  "available": {
+    "runActive_one": "È in corso un aggiornamento di {{count}} elemento. I nuovi aggiornamenti possono partire quando finisce.",
+    "runActive_other": "È in corso un aggiornamento di {{count}} elementi. I nuovi aggiornamenti possono partire quando finisce.",
+    "seeRun": "Vedi",
+    "updating": "In aggiornamento ora: {{names}}"
+  },
+  "running": {
+    "emptyTitle": "Niente in corso",
+    "emptyBody": "Aggiornamenti, installazioni e rimozioni compaiono qui mentre sono in corso.",
+    "seeAvailable": "Vedi gli aggiornamenti disponibili",
+    "note": "Chiudere questa pagina non ferma il lavoro. Una modifica terminata passa in Cronologia.",
+    "error": "Impossibile leggere cosa è in corso.",
+    "now": "ora {{names}}"
+  },
+  "items": {
+    "show": "Mostra gli elementi",
+    "hide": "Nascondi gli elementi"
+  },
+  "ended": "L’aggiornamento è terminato.",
+  "seeHistory": "Vedi in Cronologia",
+  "history": {
+    "week": "Ultimi 7 giorni:",
+    "total_one": "{{count}} modifica",
+    "total_other": "{{count}} modifiche",
+    "onlyProblems": "Solo problemi",
+    "kindLabel": "Filtra per tipo",
+    "whoLabel": "Filtra per autore",
+    "took": "durata {{duration}}",
+    "version": "versione {{version}}",
+    "interrupted": "Il server si è fermato prima della fine di questa operazione.",
+    "resolved": "Una modifica successiva ha sostituito questa.",
+    "emptyTitle": "Ancora nessuna modifica",
+    "emptyBody": "Aggiornamenti, installazioni e rimozioni compaiono qui quando finiscono.",
+    "none": "Nessuna modifica corrisponde a questi filtri.",
+    "clear": "Azzera i filtri",
+    "error": "Impossibile leggere la cronologia.",
+    "missingRuns": "In questo elenco mancano gli aggiornamenti.",
+    "missingRecords": "In questo elenco mancano installazioni e rimozioni.",
+    "limitDays_one": "Le modifiche sono conservate per {{count}} giorno.",
+    "limitDays_other": "Le modifiche sono conservate per {{count}} giorni.",
+    "limitKeep": "Sono conservati al massimo i {{count}} aggiornamenti più recenti e altre {{count}} modifiche.",
+    "limitUnknown": "Se una voce non mostra un nome o una versione, il server non li conosce.",
+    "limitMemory": "Installazioni e rimozioni: solo le ultime 50. Si perdono quando {{appName}} si riavvia.",
+    "whoNote": "Il server non sa chi ha fatto alcune delle modifiche. Questo filtro le esclude.",
+    "runGone": "Quell’aggiornamento non è più nella cronologia."
+  },
+  "kind": {
+    "all": "Tutto"
+  },
+  "kindTag": {
+    "backend": "Backend",
+    "model": "Modello",
+    "addon": "Add-on"
+  },
+  "who": {
+    "anyone": "Chiunque",
+    "person": "Persone",
+    "assistant": "Assistente",
+    "api_key": "Chiave API",
+    "auto": "Automatico",
+    "addon": "Add-on",
+    "for": "{{who}} ({{name}})"
+  },
+  "entry": {
+    "updates_one": "{{count}} aggiornamento",
+    "updates_other": "{{count}} aggiornamenti",
+    "update": {
+      "done": "{{name}} aggiornato",
+      "failed": "{{name}} non è stato aggiornato",
+      "rolled_back": "{{name}} è tornato alla versione precedente",
+      "unconfirmed": "Aggiornamento di {{name}} non confermato",
+      "skipped": "Aggiornamento di {{name}} saltato",
+      "cancelled": "Aggiornamento di {{name}} annullato"
+    },
+    "install": {
+      "done": "{{name}} installato",
+      "failed": "{{name}} non è stato installato",
+      "cancelled": "Installazione di {{name}} annullata"
+    },
+    "remove": {
+      "done": "{{name}} rimosso",
+      "failed": "{{name}} non è stato rimosso",
+      "cancelled": "Rimozione di {{name}} annullata"
+    },
+    "rollback": {
+      "done": "{{name}} riportato indietro su richiesta",
+      "failed": "{{name}} non è tornato alla versione precedente",
+      "cancelled": "Ritorno indietro di {{name}} annullato"
+    }
+  },
+  "outcome": {
+    "done": "Fatto",
+    "allDone": "Tutto fatto"
+  },
+  "count": {
+    "done": "{{count}} riusciti",
+    "rolled_back": "{{count}} riportati indietro",
+    "failed": "{{count}} non riusciti",
+    "unconfirmed": "{{count}} non confermati",
+    "skipped": "{{count}} saltati",
+    "cancelled": "{{count}} annullati"
+  },
+  "rollback": {
+    "title": "Tornare alla versione precedente di {{name}}?",
+    "undoTitle": "Annullare il ritorno indietro di {{name}}?",
+    "action": "Torna alla precedente",
+    "undo": "Annulla il ritorno",
+    "starting": "Avvio",
+    "versions": "{{name}} passa da {{from}} a {{to}}.",
+    "versionsUnknown": "{{name}} passa alla versione conservata.",
+    "what": {
+      "backend": "La versione conservata viene avviata una volta come verifica. I modelli che usano questo backend si fermano e la useranno al prossimo caricamento. Se non si avvia, non cambia nulla.",
+      "model": "Le impostazioni e i file del modello tornano indietro insieme. Il modello si ferma durante il cambio. Se la versione conservata non si carica, resta quella attuale."
+    },
+    "download": "Vanno scaricati di nuovo {{size}}: alcuni file non sono più su questo server.",
+    "downloadUnknown": "Alcuni file non sono più su questo server e vanno scaricati di nuovo. La dimensione non è nota.",
+    "hold": "Poi resta bloccato: gli aggiornamenti automatici non lo toccano finché non lo aggiorni tu o non lo sblocchi.",
+    "holdEnds": "Il blocco finisce e gli aggiornamenti funzionano come prima del ritorno indietro.",
+    "edited": "Hai modificato le impostazioni di questo modello dopo quel cambiamento. Quelle modifiche vengono annullate.",
+    "nodesLeft": "Alcuni nodi mantengono la versione che hanno",
+    "node": {
+      "older_worker": "{{names}}: il worker è più vecchio di questo server e non conserva versioni precedenti.",
+      "unreachable": "{{names}}: nessuna risposta.",
+      "none": "{{names}}: non conserva versioni precedenti."
+    },
+    "runActive": "È in corso un aggiornamento. Riprova quando finisce.",
+    "refused": "Il ritorno indietro non è partito: {{message}}",
+    "started": "Ritorno indietro di {{name}}"
+  },
+  "kept": {
+    "title": "Versioni precedenti",
+    "on": "Conserva la versione sostituita da un aggiornamento",
+    "off": "Non conserva le versioni precedenti",
+    "total_one": "{{count}} versione conservata, {{size}}",
+    "total_other": "{{count}} versioni conservate, {{size}}",
+    "none": "Al momento non ne è conservata nessuna.",
+    "show": "Mostra",
+    "hide": "Nascondi",
+    "deleteAll": "Elimina tutte",
+    "delete": "Elimina",
+    "deleteNamed": "Elimina la versione precedente di {{name}}",
+    "deleteTitle": "Eliminare la versione precedente di {{name}}?",
+    "deleteBody": "Libera {{size}}. {{name}} resta installato com'è e non potrà più tornare indietro.",
+    "deleteAllTitle": "Eliminare tutte le versioni precedenti?",
+    "deleteAllBody": "Libera {{size}}. Ciò che è installato non cambia e non si potrà tornare indietro finché qualcosa non viene aggiornato di nuovo.",
+    "installed": "installata ora: {{version}}",
+    "error": "Impossibile leggere le versioni precedenti.",
+    "failed": "Non ha funzionato: {{message}}",
+    "reason": {
+      "busy": "È in corso una modifica.",
+      "files_missing": "Alcuni file mancano e non si possono scaricare di nuovo.",
+      "files_shared": "Un altro modello usa i suoi file.",
+      "backend_missing": "Il backend necessario non è installato.",
+      "no_record": "Una versione più vecchia di LocalAI ha conservato solo i file, quindi non si può ripristinare.",
+      "installs_disabled": "Le modifiche ai backend sono disattivate su questo server.",
+      "no_node": "Nessun nodo che la conserva risponde.",
+      "other": "Ora non si può ripristinare."
+    }
+  }
+}

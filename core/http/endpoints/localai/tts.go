@@ -11,6 +11,7 @@ import (
 	"github.com/mudler/LocalAI/core/backend"
 	"github.com/mudler/LocalAI/core/config"
 	"github.com/mudler/LocalAI/core/http/middleware"
+	"github.com/mudler/LocalAI/core/privacy"
 	"github.com/mudler/LocalAI/core/schema"
 	"github.com/mudler/LocalAI/core/services/voiceprofile"
 	"github.com/mudler/LocalAI/pkg/audio"
@@ -41,6 +42,9 @@ func TTSEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfig 
 			return echo.ErrBadRequest
 		}
 
+		if err := backend.CheckRequestParams(input.Params); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error()).SetInternal(err)
+		}
 		if err := applyTTSSpeed(input); err != nil {
 			return err
 		}
@@ -48,7 +52,7 @@ func TTSEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfig 
 		xlog.Debug("LocalAI TTS Request received", "model", input.Model)
 
 		if cfg.Backend == "" && input.Backend != "" {
-			cfg.Backend = input.Backend
+			cfg.Backend = model.ResolveModelBackend(input.Backend)
 		}
 
 		if input.Language != "" {
@@ -134,6 +138,17 @@ func TTSEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfig 
 		if err != nil {
 			return err
 		}
+		// Every file of this answer (the output and its resampled and
+		// converted copies) goes once it is sent, for an incognito request.
+		written := []string{filePath}
+		defer func() {
+			privacy.Discard(c.Request().Context(), written...)
+			// Only the file that was sent can be found again by its name
+			// (the UI keeps it under /generated-audio/). The resampled and
+			// converted steps before it, or every file of a failed answer,
+			// would stay on disk with nothing pointing to them.
+			utils.RemoveIntermediateFiles(filePath, written...)
+		}()
 
 		// Resample to requested sample rate if specified
 		if input.SampleRate > 0 {
@@ -141,6 +156,7 @@ func TTSEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfig 
 			if err != nil {
 				return err
 			}
+			written = append(written, filePath)
 		}
 
 		// Convert generated file to target format
@@ -149,10 +165,12 @@ func TTSEndpoint(cl *config.ModelConfigLoader, ml *model.ModelLoader, appConfig 
 			return err
 		}
 
+		written = append(written, filePath)
 		filePath, contentType := audio.NormalizeAudioFile(filePath)
 		if contentType != "" {
 			c.Response().Header().Set("Content-Type", contentType)
 		}
+		written = append(written, filePath)
 		return c.Attachment(filePath, filepath.Base(filePath))
 	}
 }

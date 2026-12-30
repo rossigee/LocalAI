@@ -1,5 +1,5 @@
 import { test, expect } from './coverage-fixtures.js'
-import { mockHome } from './home-fixtures.js'
+import { mockHome, showMachine } from './home-fixtures.js'
 
 // Home's resident models (inside the memory strip) and the app footer.
 
@@ -13,11 +13,12 @@ async function mockLoaded(page) {
 }
 
 async function openStrip(page) {
-  await page.locator('.home-strip__head').click()
   await expect(page.locator('.home-loaded')).toBeVisible()
 }
 
 test.describe('Home resident models', () => {
+  test.beforeEach(async ({ page }) => { await showMachine(page) })
+
   test('resident models read as rows, not status chips', async ({ page }) => {
     await mockLoaded(page)
     await page.goto('/app')
@@ -31,15 +32,16 @@ test.describe('Home resident models', () => {
     expect(family).toMatch(/mono|consol|menlo/)
   })
 
-  test('each row keeps its stop control', async ({ page }) => {
+  test('each row keeps its stop control, in a menu that shows without hover', async ({ page }) => {
     await mockLoaded(page)
     await page.goto('/app')
     await openStrip(page)
     const row = page.locator('.home-loaded__row').first()
-    await expect(row.getByRole('button', { name: /stop/i })).toBeAttached()
-    // Hidden until the row is hovered or focused, but reachable by keyboard.
-    await row.hover()
-    await expect(row.getByRole('button', { name: /stop/i })).toBeVisible()
+    const menu = row.getByRole('button', { name: /^Actions for / })
+    await expect(menu).toBeVisible()
+    await expect(menu).toHaveCSS('opacity', '1')
+    await menu.click()
+    await expect(page.getByRole('menuitem', { name: 'Stop model' })).toBeVisible()
   })
 
   test('the strip reports how many are resident as a figure', async ({ page }) => {
@@ -84,7 +86,6 @@ test.describe('Home resident models', () => {
     await mockHome(page, { loaded: [], models: ['a-model'], chatModels: ['a-model'] })
     await page.goto('/app')
     await expect(page.locator('[data-testid="home-stat-loaded-none"]')).toBeVisible()
-    await page.locator('.home-strip__head').click()
     await expect(page.locator('.home-loaded__empty')).toBeVisible()
     await expect(page.locator('.home-loaded__row')).toHaveCount(0)
   })

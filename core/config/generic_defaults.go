@@ -17,6 +17,7 @@ func ApplyGenericDefaults(cfg *ModelConfig) {
 	defaultTopK := 40
 	defaultMinP := 0.0
 	defaultTemp := 0.9
+	defaultRepeatLastN := 64
 	// https://github.com/mudler/LocalAI/issues/2780
 	defaultMirostat := 0
 	defaultMirostatTAU := 5.0
@@ -55,15 +56,12 @@ func ApplyGenericDefaults(cfg *ModelConfig) {
 		cfg.TFZ = &defaultTFZ
 	}
 
-	if cfg.MMap == nil {
-		// MMap is enabled by default
-
-		// Only exception is for Intel GPUs
-		if os.Getenv("XPU") != "" {
-			cfg.MMap = &falseV
-		} else {
-			cfg.MMap = &trueV
-		}
+	// MMap stays unset on purpose: the backend options then send mmap=true
+	// (the historic default) together with MMapManaged, so llama.cpp can pick
+	// its load mode and skip mmap on integrated GPUs where it hangs. Intel
+	// GPUs are the exception and always load without mmap.
+	if cfg.MMap == nil && os.Getenv("XPU") != "" {
+		cfg.MMap = &falseV
 	}
 
 	if cfg.MMlock == nil {
@@ -76,6 +74,10 @@ func ApplyGenericDefaults(cfg *ModelConfig) {
 	}
 	if cfg.Temperature == nil {
 		cfg.Temperature = &defaultTemp
+	}
+
+	if cfg.RepeatLastN == 0 {
+		cfg.RepeatLastN = defaultRepeatLastN
 	}
 
 	if cfg.Maxtokens == nil {

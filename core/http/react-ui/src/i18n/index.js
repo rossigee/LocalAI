@@ -3,6 +3,7 @@ import HttpBackend from 'i18next-http-backend'
 import LanguageDetector from 'i18next-browser-languagedetector'
 import { initReactI18next } from 'react-i18next'
 import { apiUrl } from '../utils/basePath'
+import { setRequestLanguage } from '../utils/requestLanguage'
 
 export const SUPPORTED_LANGUAGES = [
   { code: 'en', name: 'English', flag: 'EN' },
@@ -15,6 +16,7 @@ export const SUPPORTED_LANGUAGES = [
   { code: 'pt-BR', name: 'Português (Brasil)', flag: 'BR' },
   { code: 'fr', name: 'Français', flag: 'FR' },
   { code: 'bn', name: 'বাংলা', flag: 'BN' },
+  { code: 'tr', name: 'Türkçe', flag: 'TR' },
 ]
 
 export const NAMESPACES = [
@@ -47,6 +49,7 @@ export const NAMESPACES = [
   'addons',
   'upgrade',
   'updates',
+  'changes',
   'viewas',
 ]
 
@@ -60,14 +63,24 @@ i18n
     ns: ['common', 'nav', 'errors'],
     defaultNS: 'common',
     debug: import.meta.env.DEV,
-    interpolation: { escapeValue: false },
+    // Sentences that name the product take {{appName}}; setAppName follows
+    // the branding. Interpolated values are not parsed again, so a name cannot
+    // pull in another string.
+    interpolation: { escapeValue: false, defaultVariables: { appName: 'LocalAI' } },
     backend: {
       loadPath: apiUrl('/locales/{{lng}}/{{ns}}.json'),
     },
     detection: {
-      order: ['localStorage', 'navigator', 'htmlTag'],
+      order: ['querystring', 'localStorage', 'navigator', 'htmlTag'],
+      // i18next checks every exact match before trying base languages.
+      // Otherwise the page's lang="en" takes precedence over e.g. it-IT.
+      convertDetectedLanguage(code) {
+        const base = code.split('-')[0].toLowerCase()
+        return SUPPORTED_LANGUAGES.some((l) => l.code === base) ? base : code
+      },
+      lookupQuerystring: 'lng',
       lookupLocalStorage: 'localai-language',
-      caches: ['localStorage'],
+      caches: [],
     },
     react: {
       useSuspense: true,
@@ -76,6 +89,16 @@ i18n
 
 i18n.on('languageChanged', (lng) => {
   document.documentElement.setAttribute('lang', lng)
+  // The server writes the notes an add-on tool gets in this language.
+  setRequestLanguage(lng)
 })
+
+export function setAppName(name) {
+  const variables = i18n.options.interpolation.defaultVariables
+  if (variables.appName === name) return
+  variables.appName = name
+  // What is on screen was translated with the old name.
+  i18n.emit('languageChanged', i18n.language)
+}
 
 export default i18n

@@ -5,14 +5,17 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +25,12 @@ import (
 	pb "github.com/mudler/LocalAI/pkg/grpc/proto"
 	"github.com/mudler/xlog"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+// releaseFileMarker names the file whose creation ends a MOCK_LONG_STREAM.
+var releaseFileMarker = regexp.MustCompile(`MOCK_RELEASE_FILE=(\S+)`)
 
 var (
 	addr = flag.String("addr", "localhost:50051", "the address to connect to")
@@ -166,10 +174,34 @@ func (m *MockBackend) LoadModel(ctx context.Context, in *pb.ModelOptions) (*pb.R
 	if strings.HasPrefix(in.Model, "fail-load") {
 		return &pb.Result{Message: "mock: load failure", Success: false}, nil
 	}
+	// MOCK_LOAD_DELAY makes a load take that long (a Go duration), so a spec
+	// can act on a worker while a load runs on it.
+	if d, err := time.ParseDuration(os.Getenv("MOCK_LOAD_DELAY")); err == nil && d > 0 {
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if c := openPromptCache(in); c != nil {
+		if err := c.writeManifest(); err != nil {
+			xlog.Warn("mock prompt cache: cannot write the manifest", "error", err)
+		}
+		loadedPromptCache.Store(c)
+	}
 	return &pb.Result{
 		Message: "Model loaded successfully (mocked)",
 		Success: true,
 	}, nil
+}
+
+// Free keeps the last prompt before the process is stopped, and like llama.cpp
+// leaves the rest to the stop.
+func (m *MockBackend) Free(context.Context, *pb.HealthMessage) (*pb.Result, error) {
+	if c := loadedPromptCache.Load(); c != nil {
+		c.flush()
+	}
+	return nil, status.Error(codes.Unimplemented, "the memory is free when the process stops")
 }
 
 func (m *MockBackend) Predict(ctx context.Context, in *pb.PredictOptions) (*pb.Reply, error) {
@@ -243,6 +275,16 @@ func (m *MockBackend) Predict(ctx context.Context, in *pb.PredictOptions) (*pb.R
 		}, nil
 	}
 
+	// ECHO_TOOL_NAMES returns the names of the tools the REST layer offered
+	// the model, sorted, so a spec can see which add-on tools a request got.
+	if strings.Contains(in.Prompt, "ECHO_TOOL_NAMES") {
+		return &pb.Reply{
+			Message:      []byte("TOOL_NAMES=" + strings.Join(mockToolNames(in), ",")),
+			Tokens:       1,
+			PromptTokens: 1,
+		}, nil
+	}
+
 	// ECHO_SERVED_MODEL returns the loaded model file path so router e2e
 	// tests can verify which candidate actually served the request without
 	// adding a new RPC. The router fans out to a single backend process per
@@ -278,7 +320,7 @@ func (m *MockBackend) Predict(ctx context.Context, in *pb.PredictOptions) (*pb.R
 							Index:     0,
 							Id:        "call_mock_123",
 							Name:      toolName,
-							Arguments: `{"query":"localai"}`,
+							Arguments: mockToolArgsFromRequest(in, `{"query":"localai"}`),
 						},
 					},
 				},
@@ -338,7 +380,7 @@ func (m *MockBackend) Predict(ctx context.Context, in *pb.PredictOptions) (*pb.R
 		}
 	} else if toolName != "" && !promptHasToolResults(in.Prompt) {
 		// First call with tools: return a tool call so the MCP loop executes it.
-		response = fmt.Sprintf(`{"name": "%s", "arguments": {"location": "San Francisco"}}`, toolName)
+		response = fmt.Sprintf(`{"name": %q, "arguments": %s}`, toolName, mockToolArgsFromRequest(in, `{"location": "San Francisco"}`))
 	} else if toolName != "" {
 		// Subsequent call: tool results already in prompt, return final text.
 		response = "Based on the tool results, the weather in San Francisco is sunny, 72°F."
@@ -361,6 +403,9 @@ var errMockContextOverflow = fmt.Errorf("request (9739 tokens) exceeds the avail
 func (m *MockBackend) PredictStream(in *pb.PredictOptions, stream pb.Backend_PredictStreamServer) error {
 	if err := checkModelIdentity(in); err != nil {
 		return err
+	}
+	if spec, ok := parseBenchSpec(benchPrompt(in)); ok {
+		return streamBench(spec, stream)
 	}
 	xlog.Debug("PredictStream called", "prompt", in.Prompt)
 	if strings.Contains(in.Prompt, "MOCK_ERROR_CONTEXT_OVERFLOW") {
@@ -390,7 +435,10 @@ func (m *MockBackend) PredictStream(in *pb.PredictOptions, stream pb.Backend_Pre
 	// seconds, and the end of the request ends it at once. A prompt that also
 	// holds MOCK_LONG_STREAM_SHORT lasts about 3 seconds, one with
 	// MOCK_LONG_STREAM_MEDIUM about 10: long enough to outlast a page load on
-	// a busy machine, short enough for a spec to wait for its end.
+	// a busy machine, short enough for a spec to wait for its end. A spec that
+	// must see the turn still running however slow the machine is adds
+	// MOCK_RELEASE_FILE=<path>: the turn then ends when that file exists, or
+	// after 2 minutes.
 	if strings.Contains(in.Prompt, "MOCK_LONG_STREAM") {
 		words := 150
 		switch {
@@ -398,6 +446,10 @@ func (m *MockBackend) PredictStream(in *pb.PredictOptions, stream pb.Backend_Pre
 			words = 15
 		case strings.Contains(in.Prompt, "MOCK_LONG_STREAM_MEDIUM"):
 			words = 50
+		}
+		release := ""
+		if m := releaseFileMarker.FindStringSubmatch(in.Prompt); m != nil {
+			release, words = m[1], 600
 		}
 		for i := 0; i < words; i++ {
 			select {
@@ -407,6 +459,12 @@ func (m *MockBackend) PredictStream(in *pb.PredictOptions, stream pb.Backend_Pre
 			}
 			if err := stream.Send(&pb.Reply{Message: []byte("tick "), Tokens: int32(i + 1)}); err != nil { // #nosec G115 -- a small loop counter
 				return err
+			}
+			// Checked after a word, so a released turn still has an answer.
+			if release != "" {
+				if _, err := os.Stat(release); err == nil { // #nosec G304 G703 -- a test double, the spec names its own file
+					return nil
+				}
 			}
 		}
 		return nil
@@ -441,7 +499,7 @@ func (m *MockBackend) PredictStream(in *pb.PredictOptions, stream pb.Backend_Pre
 							Index:     0,
 							Id:        "call_mock_123",
 							Name:      toolName,
-							Arguments: `{"query":"localai"}`,
+							Arguments: mockToolArgsFromRequest(in, `{"query":"localai"}`),
 						},
 					},
 				},
@@ -528,7 +586,7 @@ func (m *MockBackend) PredictStream(in *pb.PredictOptions, stream pb.Backend_Pre
 		toStream = fmt.Sprintf(`{"name": %q, "arguments": %s}`, addonName, addonArgs)
 		wholeChunk = true
 	case toolName != "" && !promptHasToolResults(in.Prompt):
-		toStream = fmt.Sprintf(`{"name": "%s", "arguments": {"location": "San Francisco"}}`, toolName)
+		toStream = fmt.Sprintf(`{"name": %q, "arguments": %s}`, toolName, mockToolArgsFromRequest(in, `{"location": "San Francisco"}`))
 	case toolName != "":
 		toStream = "Based on the tool results, the weather in San Francisco is sunny, 72°F."
 	case strings.Contains(in.Prompt, "MOCK_LEAK_EMAIL"):
@@ -540,13 +598,21 @@ func (m *MockBackend) PredictStream(in *pb.PredictOptions, stream pb.Backend_Pre
 	default:
 		toStream = "This is a mocked streaming response."
 	}
+	promptTokens, cachedTokens := int32(5), int32(0)
+	if c := loadedPromptCache.Load(); c != nil {
+		if total, cached := c.use(in); total >= c.min {
+			promptTokens, cachedTokens = int32(total), int32(cached) // #nosec G115 -- the words of a test prompt
+		}
+	}
 	if wholeChunk {
-		return stream.Send(&pb.Reply{Message: []byte(toStream), Tokens: int32(len(toStream))}) // #nosec G115 -- the length of a short fixed string
+		return stream.Send(&pb.Reply{Message: []byte(toStream), Tokens: int32(len(toStream)), PromptTokens: 5}) // #nosec G115 -- the length of a short fixed string
 	}
 	for i, r := range toStream {
 		if err := stream.Send(&pb.Reply{
-			Message: []byte(string(r)),
-			Tokens:  int32(i + 1),
+			Message:      []byte(string(r)),
+			Tokens:       int32(i + 1),
+			PromptTokens: promptTokens,
+			CachedTokens: cachedTokens,
 		}); err != nil {
 			return err
 		}
@@ -555,6 +621,24 @@ func (m *MockBackend) PredictStream(in *pb.PredictOptions, stream pb.Backend_Pre
 }
 
 // mockToolNameFromRequest returns the first tool name from the request's Tools JSON (same as other endpoints).
+// mockToolNames lists the names of every tool of the request, sorted.
+func mockToolNames(in *pb.PredictOptions) []string {
+	var tools []struct {
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if in.Tools == "" || json.Unmarshal([]byte(in.Tools), &tools) != nil {
+		return nil
+	}
+	names := make([]string, 0, len(tools))
+	for _, t := range tools {
+		names = append(names, t.Function.Name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 func mockToolNameFromRequest(in *pb.PredictOptions) string {
 	if in.Tools == "" {
 		return ""
@@ -568,6 +652,60 @@ func mockToolNameFromRequest(in *pb.PredictOptions) string {
 		return ""
 	}
 	return tools[0].Function.Name
+}
+
+// mockToolArgsFromRequest returns arguments for a call to the first tool of
+// the request that fit its schema, since LocalAI drops a tool call whose
+// arguments do not: "San Francisco" for a location property, and a value of
+// the declared type for every other required property. A request without
+// tools, or a tool whose schema lists no properties, gets fallback.
+func mockToolArgsFromRequest(in *pb.PredictOptions, fallback string) string {
+	if in.Tools == "" {
+		return fallback
+	}
+	var tools []struct {
+		Function struct {
+			Parameters struct {
+				Properties map[string]struct {
+					Type any `json:"type"`
+				} `json:"properties"`
+				Required []string `json:"required"`
+			} `json:"parameters"`
+		} `json:"function"`
+	}
+	if err := json.Unmarshal([]byte(in.Tools), &tools); err != nil || len(tools) == 0 {
+		return fallback
+	}
+	params := tools[0].Function.Parameters
+	if len(params.Properties) == 0 {
+		return fallback
+	}
+	args := map[string]any{}
+	if _, ok := params.Properties["location"]; ok {
+		args["location"] = "San Francisco"
+	}
+	for _, name := range params.Required {
+		if _, ok := args[name]; ok {
+			continue
+		}
+		switch t, _ := params.Properties[name].Type.(string); t {
+		case "integer", "number":
+			args[name] = 1
+		case "boolean":
+			args[name] = true
+		case "array":
+			args[name] = []any{}
+		case "object":
+			args[name] = map[string]any{}
+		default:
+			args[name] = "localai"
+		}
+	}
+	b, err := json.Marshal(args)
+	if err != nil {
+		return fallback
+	}
+	return string(b)
 }
 
 func (m *MockBackend) Embedding(ctx context.Context, in *pb.PredictOptions) (*pb.EmbeddingResult, error) {
@@ -841,6 +979,39 @@ func (m *MockBackend) TokenizeString(ctx context.Context, in *pb.PredictOptions)
 	}, nil
 }
 
+// TokenClassify marks every occurrence of the word SECRET, so specs can
+// follow a token classification (NER) request end to end.
+func (m *MockBackend) TokenClassify(ctx context.Context, in *pb.TokenClassifyRequest) (*pb.TokenClassifyResponse, error) {
+	if err := checkModelIdentity(in); err != nil {
+		return nil, err
+	}
+	out := &pb.TokenClassifyResponse{}
+	if i := strings.Index(in.Text, "SECRET"); i >= 0 {
+		out.Entities = append(out.Entities, &pb.TokenClassifyEntity{
+			EntityGroup: "SECRET", Start: int32(i), End: int32(i + len("SECRET")), Score: 1, Text: "SECRET",
+		})
+	}
+	return out, nil
+}
+
+// AudioTransformStream echoes each audio frame back.
+func (m *MockBackend) AudioTransformStream(stream pb.Backend_AudioTransformStreamServer) error {
+	for {
+		req, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if f := req.GetFrame(); f != nil {
+			if err := stream.Send(&pb.AudioTransformFrameResponse{Pcm: f.AudioPcm}); err != nil {
+				return err
+			}
+		}
+	}
+}
+
 // Score implements deterministic marker-driven ranking for router e2e
 // tests. The Score RPC receives the full rendered routing prompt (system
 // prompt + chat envelope + user turn), and the system prompt by construction
@@ -1050,6 +1221,19 @@ func (m *MockBackend) VAD(ctx context.Context, in *pb.VADRequest) (*pb.VADRespon
 	if err := checkModelIdentity(in); err != nil {
 		return nil, err
 	}
+	// A file upload arrives as a path. The mock does not decode it: a non-empty
+	// file is one segment, an empty file is silence. Sample arrays keep the RMS path.
+	if len(in.Audio) == 0 && in.GetDst() != "" {
+		info, err := os.Stat(in.GetDst())
+		if err != nil {
+			return nil, err
+		}
+		if info.Size() == 0 {
+			return &pb.VADResponse{}, nil
+		}
+		return &pb.VADResponse{Segments: []*pb.VADSegment{{Start: 0, End: 1}}}, nil
+	}
+
 	// Compute RMS of the received float32 audio to decide whether speech is present.
 	var sumSq float64
 	for _, s := range in.Audio {
@@ -1194,10 +1378,19 @@ func (m *MockBackend) AudioDecode(ctx context.Context, in *pb.AudioDecodeRequest
 
 func (m *MockBackend) ModelMetadata(ctx context.Context, in *pb.ModelOptions) (*pb.ModelMetadataResponse, error) {
 	xlog.Debug("ModelMetadata called", "model", in.Model)
-	return &pb.ModelMetadataResponse{
+	resp := &pb.ModelMetadataResponse{
 		SupportsThinking: false,
 		RenderedTemplate: "",
-	}, nil
+	}
+	// A model file named *markers* reports the tool format a llama.cpp
+	// autoparser detects for a Hermes-style template, for the load tests.
+	if strings.Contains(in.Model, "markers") {
+		resp.ToolFormat = &pb.ToolFormatMarkers{
+			FormatType: "json_native", SectionStart: "<tool_call>", SectionEnd: "</tool_call>",
+			NameField: "name", ArgsField: "arguments",
+		}
+	}
+	return resp, nil
 }
 
 // voiceEmbedFromWAV reads a 16-bit LE mono WAV and returns a 2-d speaker
@@ -1270,6 +1463,36 @@ func (m *MockBackend) VoiceVerify(ctx context.Context, in *pb.VoiceVerifyRequest
 	}, nil
 }
 
+// With MOCK_BACKEND_PRINT_REQUESTS the backend prints what it receives, as a
+// backend with a verbose setting does.
+var printRequests = os.Getenv("MOCK_BACKEND_PRINT_REQUESTS") != "" //nolint:forbidigo // a separate process, which gets its settings from the environment
+
+func printRequest(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	if printRequests {
+		fmt.Fprintln(os.Stderr, "request", info.FullMethod, req)
+		fmt.Println("request", info.FullMethod, req)
+	}
+	return handler(ctx, req)
+}
+
+type printingStream struct{ grpc.ServerStream }
+
+func (s printingStream) RecvMsg(m any) error {
+	err := s.ServerStream.RecvMsg(m)
+	if err == nil {
+		fmt.Fprintln(os.Stderr, "stream request", m)
+		fmt.Println("stream request", m)
+	}
+	return err
+}
+
+func printStreamRequests(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+	if printRequests {
+		ss = printingStream{ss}
+	}
+	return handler(srv, ss)
+}
+
 func main() {
 	xlog.SetLogger(xlog.NewLogger(xlog.LogLevel(os.Getenv("LOCALAI_LOG_LEVEL")), os.Getenv("LOCALAI_LOG_FORMAT")))
 
@@ -1283,6 +1506,8 @@ func main() {
 	s := grpc.NewServer(
 		grpc.MaxRecvMsgSize(50*1024*1024), // 50MB
 		grpc.MaxSendMsgSize(50*1024*1024), // 50MB
+		grpc.ChainUnaryInterceptor(printRequest),
+		grpc.ChainStreamInterceptor(printStreamRequests),
 	)
 	pb.RegisterBackendServer(s, &MockBackend{})
 

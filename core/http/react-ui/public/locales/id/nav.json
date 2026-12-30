@@ -46,7 +46,7 @@
     "agents": "Agen",
     "skills": "Skill",
     "memory": "Pengetahuan",
-    "mcpJobs": "MCP CI Jobs",
+    "mcpJobs": "Job MCP CI",
     "usage": "Penggunaan",
     "users": "Pengguna",
     "middleware": "Middleware",
@@ -59,7 +59,6 @@
     "system": "Sistem",
     "settings": "Pengaturan",
     "api": "API",
-    "activity": "Aktivitas",
     "overview": "Ikhtisar",
     "thisMachine": "Mesin ini",
     "failover": "Failover",
@@ -67,7 +66,6 @@
     "addons": "Add-on",
     "logs": "Logs",
     "trafficModels": "Models",
-    "gpuHost": "GPU and host",
     "prometheus": "Prometheus",
     "chats": "Chats",
     "files": "Berkas",
@@ -77,7 +75,8 @@
     "pages": "Halaman",
     "allChats": "Semua obrolan",
     "inbox": "Notifikasi",
-    "apiKeys": "Kunci API"
+    "apiKeys": "Kunci API",
+    "changes": "Perubahan"
   },
   "footer": {
     "github": "GitHub",
@@ -88,8 +87,8 @@
   "console": {
     "automation": "Automasi",
     "training": "Pelatihan",
-    "expandNavigation": "Expand {{section}} navigation",
-    "collapseNavigation": "Collapse {{section}} navigation"
+    "expandNavigation": "Perluas navigasi {{section}}",
+    "collapseNavigation": "Ciutkan navigasi {{section}}"
   },
   "hub": {
     "status": "Status",
@@ -113,11 +112,12 @@
       "addons": "Pasang add-on dan buka aplikasi yang disediakannya.",
       "triggers": "Mulai obrolan secara otomatis, sesuai jadwal atau saat ada berkas masuk."
     },
-    "operateSupporting": "Apa yang berjalan di server ini, bagaimana server ini dipakai, dan bagaimana pengaturannya.",
-    "updates": "Pembaruan"
+    "operateSupporting": "Apa yang berjalan di server ini, bagaimana server ini dipakai, dan bagaimana pengaturannya."
   },
   "pinnedPages": "Halaman yang disematkan",
   "new": "Baru",
+  "pinChat": "Sematkan obrolan {{title}}",
+  "unpinChat": "Lepas sematan obrolan {{title}}",
   "recentChats": "Obrolan terbaru",
   "newChat": "Obrolan baru",
   "untitledChat": "Obrolan tanpa judul",
@@ -126,6 +126,8 @@
   "automatedRunning": "Obrolan otomatis yang berjalan: {{count}}",
   "inboxUnread_one": "Notifikasi, {{count}} belum dibaca",
   "inboxUnread_other": "Notifikasi, {{count}} belum dibaca",
+  "inboxWaiting_one": "{{count}} perubahan menunggu konfirmasi Anda",
+  "inboxWaiting_other": "{{count}} perubahan menunggu konfirmasi Anda",
   "inboxArrived": "Notifikasi baru: {{title}}",
   "inboxArrivedMany_one": "{{count}} notifikasi baru",
   "inboxArrivedMany_other": "{{count}} notifikasi baru",
@@ -150,10 +152,9 @@
       "crumbs": "Jalur navigasi"
     },
     "groups": {
-      "machine": "Mesin ini",
       "cluster": "Klaster",
-      "runtime": "Model dan runtime",
-      "access": "Akses"
+      "access": "Akses",
+      "server": "Server"
     },
     "palette": {
       "label": "Cari di Administrasi",
@@ -175,5 +176,11 @@
       "active": "{{count}} diatur",
       "sort": "Urutkan"
     }
+  },
+  "groups": {
+    "workspace": "Ruang kerja",
+    "build": "Bangun",
+    "pinned": "Disematkan",
+    "recent": "Terbaru"
   }
 }

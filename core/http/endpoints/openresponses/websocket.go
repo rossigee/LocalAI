@@ -13,14 +13,19 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/labstack/echo/v4"
 	"github.com/mudler/LocalAI/core/application"
+	"github.com/mudler/LocalAI/core/backend"
 	"github.com/mudler/LocalAI/core/config"
+	"github.com/mudler/LocalAI/core/http/auth"
 	"github.com/mudler/LocalAI/core/http/middleware"
 	"github.com/mudler/LocalAI/core/schema"
+	"github.com/mudler/LocalAI/core/services/failover"
 	"github.com/mudler/LocalAI/core/services/routing/pii"
 	"github.com/mudler/LocalAI/core/templates"
 	"github.com/mudler/LocalAI/pkg/functions"
 	"github.com/mudler/LocalAI/pkg/model"
 	"github.com/mudler/xlog"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 const (
@@ -74,6 +79,7 @@ func WebSocketEndpoint(application *application.Application) echo.HandlerFunc {
 	evaluator := application.TemplatesEvaluator()
 	appConfig := application.ApplicationConfig()
 	piiPolicy := application.PIIPolicyResolver()
+	chains := application.FailoverManager()
 
 	return func(c echo.Context) error {
 		owner := ownerFromContext(c)
@@ -98,13 +104,17 @@ func WebSocketEndpoint(application *application.Application) echo.HandlerFunc {
 
 		xlog.Debug("WebSocket Responses connection established", "address", ws.RemoteAddr().String())
 
-		handleWebSocketConnection(connCtx, conn, owner, cl, ml, evaluator, appConfig, piiPolicy)
+		// Each message names its model, after the global middlewares ran.
+		authorize := func(model string) *auth.ModelDenied {
+			return auth.CheckModelAccess(c, application.AuthDB(), model)
+		}
+		handleWebSocketConnection(connCtx, conn, owner, cl, ml, evaluator, appConfig, piiPolicy, chains, authorize)
 		return nil
 	}
 }
 
 // handleWebSocketConnection runs the read loop for a single WebSocket connection.
-func handleWebSocketConnection(connCtx context.Context, conn *lockedConn, owner string, cl *config.ModelConfigLoader, ml *model.ModelLoader, evaluator *templates.Evaluator, appConfig *config.ApplicationConfig, piiPolicy pii.PolicyResolver) {
+func handleWebSocketConnection(connCtx context.Context, conn *lockedConn, owner string, cl *config.ModelConfigLoader, ml *model.ModelLoader, evaluator *templates.Evaluator, appConfig *config.ApplicationConfig, piiPolicy pii.PolicyResolver, chains *failover.Manager, authorize func(string) *auth.ModelDenied) {
 	// Responses created with store=false remain available only to this WebSocket
 	// connection, matching the Responses WebSocket continuation contract without
 	// leaking zero-data-retention state into the process-wide response store.
@@ -156,6 +166,13 @@ func handleWebSocketConnection(connCtx context.Context, conn *lockedConn, owner 
 			continue
 		}
 
+		if authorize != nil && wsMsg.Model != "" {
+			if d := authorize(wsMsg.Model); d != nil {
+				sendWSError(conn, d.Type, d.Message, "model")
+				continue
+			}
+		}
+
 		// Enforce one in-flight response at a time (non-blocking check)
 		if !inflight.TryLock() {
 			sendWSError(conn, "invalid_request", "a response is already in progress on this connection", "")
@@ -174,7 +191,7 @@ func handleWebSocketConnection(connCtx context.Context, conn *lockedConn, owner 
 				releaseOnce.Do(inflight.Unlock)
 			}
 			defer release()
-			handleWSResponseCreate(connCtx, conn, connectionStore, release, owner, wsMsg.Generate, &wsMsg.OpenResponsesRequest, cl, ml, evaluator, appConfig, piiPolicy)
+			handleWSResponseCreate(connCtx, conn, connectionStore, release, owner, wsMsg.Generate, &wsMsg.OpenResponsesRequest, cl, ml, evaluator, appConfig, piiPolicy, chains)
 		}()
 	}
 }
@@ -183,7 +200,7 @@ func handleWebSocketConnection(connCtx context.Context, conn *lockedConn, owner 
 // It reuses the existing background stream infrastructure: the request is processed via
 // handleBackgroundStream which buffers events into the store, and a forwarder goroutine
 // reads those events and sends them over the WebSocket.
-func handleWSResponseCreate(connCtx context.Context, conn *lockedConn, connectionStore *ResponseStore, release func(), owner string, generate *bool, input *schema.OpenResponsesRequest, cl *config.ModelConfigLoader, ml *model.ModelLoader, evaluator *templates.Evaluator, appConfig *config.ApplicationConfig, piiPolicy pii.PolicyResolver) {
+func handleWSResponseCreate(connCtx context.Context, conn *lockedConn, connectionStore *ResponseStore, release func(), owner string, generate *bool, input *schema.OpenResponsesRequest, cl *config.ModelConfigLoader, ml *model.ModelLoader, evaluator *templates.Evaluator, appConfig *config.ApplicationConfig, piiPolicy pii.PolicyResolver, chains *failover.Manager) {
 	createdAt := time.Now().Unix()
 	responseID := fmt.Sprintf("resp_%s", uuid.New().String())
 	fail := func(errType, message, param string) {
@@ -205,8 +222,26 @@ func handleWSResponseCreate(connCtx context.Context, conn *lockedConn, connectio
 		fail("invalid_request", fmt.Sprintf("model not found: %s", input.Model), "model")
 		return
 	}
+	// A failover chain plans a target now, for everything that reads the
+	// config before the model call; the call itself goes through the plan.
+	chain := cfg
+	if resolved, _, err := cl.ResolveAlias(cfg); err != nil {
+		fail("invalid_request", err.Error(), "model")
+		return
+	} else if resolved.IsFailover() {
+		chain = resolved
+		if cfg, err = failover.Select(chains, cl, appConfig, resolved); err != nil {
+			fail("server_error", err.Error(), "model")
+			return
+		}
+	} else {
+		cfg, chain = resolved, resolved
+	}
 	if cfg.Model == "" {
-		cfg.Model = input.Model
+		cfg.Model = cfg.Name
+		if cfg.Model == "" {
+			cfg.Model = input.Model
+		}
 	}
 
 	// Merge request params into config (same as mergeOpenResponsesRequestAndModelConfig)
@@ -220,8 +255,15 @@ func handleWSResponseCreate(connCtx context.Context, conn *lockedConn, connectio
 	// unfiltered (the same content would be blocked or masked on
 	// POST /v1/responses), refuse it here: fail closed, as the middleware
 	// does when its detector is unavailable.
+	piiEnabled := func(cfg *config.ModelConfig) bool {
+		if piiPolicy == nil {
+			return false
+		}
+		enabled, detectors := piiPolicy(cfg)
+		return enabled && len(detectors) > 0
+	}
 	if piiPolicy != nil {
-		if enabled, detectors := piiPolicy(cfg); enabled && len(detectors) > 0 {
+		if piiEnabled(cfg) {
 			xlog.Warn("WebSocket Responses: refusing PII-enabled model, PII filtering is not applied on the WebSocket transport", "model", input.Model)
 			fail("pii_unsupported_transport", "PII filtering is enabled for this model and is not available over the Responses WebSocket; use POST /v1/responses", "model")
 			return
@@ -285,7 +327,7 @@ func handleWSResponseCreate(connCtx context.Context, conn *lockedConn, connectio
 	if generate != nil && !*generate {
 		responseCreated := buildORResponse(responseID, createdAt, nil, schema.ORStatusInProgress, input, []schema.ORItemField{}, nil, shouldStore)
 		store.StoreBackgroundOwned(responseID, input, responseCreated, reqCancel, true, owner)
-		bufferEvent(store, responseID, &schema.ORStreamEvent{
+		bufferEvent(store, responseID, namespacedToolNames(input.Tools), &schema.ORStreamEvent{
 			Type:           "response.created",
 			SequenceNumber: 0,
 			Response:       responseCreated,
@@ -300,7 +342,7 @@ func handleWSResponseCreate(connCtx context.Context, conn *lockedConn, connectio
 			}
 			return
 		}
-		bufferEvent(store, responseID, &schema.ORStreamEvent{
+		bufferEvent(store, responseID, namespacedToolNames(input.Tools), &schema.ORStreamEvent{
 			Type:           "response.completed",
 			SequenceNumber: 1,
 			Response:       responseCompleted,
@@ -328,7 +370,7 @@ func handleWSResponseCreate(connCtx context.Context, conn *lockedConn, connectio
 		fail("invalid_request", fmt.Sprintf("failed to parse input: %v", err), "")
 		return
 	}
-	messages = append(messages, newMessages...)
+	messages = nameToolResults(append(messages, newMessages...))
 
 	if input.Instructions != "" {
 		messages = append([]schema.Message{{Role: "system", StringContent: input.Instructions}}, messages...)
@@ -359,56 +401,54 @@ func handleWSResponseCreate(connCtx context.Context, conn *lockedConn, connectio
 
 	if input.TextFormat != nil {
 		openAIReq.ResponseFormat = convertTextFormatToResponseFormat(input.TextFormat)
-	}
-
-	// Generate grammar for function calling
-	if shouldUseFn && !cfg.FunctionsConfig.GrammarConfig.NoGrammar {
-		noActionName := "answer"
-		noActionDescription := "use this action to answer without performing any action"
-		if cfg.FunctionsConfig.NoActionFunctionName != "" {
-			noActionName = cfg.FunctionsConfig.NoActionFunctionName
-		}
-		if cfg.FunctionsConfig.NoActionDescriptionName != "" {
-			noActionDescription = cfg.FunctionsConfig.NoActionDescriptionName
-		}
-
-		noActionGrammar := functions.Function{
-			Name:        noActionName,
-			Description: noActionDescription,
-			Parameters: map[string]any{
-				"properties": map[string]any{
-					"message": map[string]any{
-						"type":        "string",
-						"description": "The message to reply the user with",
-					},
-				},
-			},
-		}
-
-		funcsWithNoAction := make(functions.Functions, len(funcs))
-		copy(funcsWithNoAction, funcs)
-
-		if !cfg.FunctionsConfig.DisableNoAction {
-			funcsWithNoAction = append(funcsWithNoAction, noActionGrammar)
-		}
-
-		if cfg.FunctionToCall() != "" {
-			funcsWithNoAction = funcsWithNoAction.Select(cfg.FunctionToCall())
-		}
-
-		jsStruct := cfg.FunctionsConfig.ToJSONStructure(funcsWithNoAction)
-		g, err := jsStruct.Grammar(cfg.FunctionsConfig.GrammarOptions()...)
-		if err == nil {
-			cfg.Grammar = g
-		} else {
-			xlog.Error("WebSocket Responses: failed generating grammar", "error", err)
+		if err := applyTextFormatGrammar(cfg, openAIReq.ResponseFormat, len(input.Tools) > 0); err != nil {
+			fail("invalid_request", "text_format: "+err.Error(), "text_format")
+			return
 		}
 	}
 
 	// Merge contiguous assistant messages
 	openAIReq.Messages = mergeContiguousAssistantMessages(openAIReq.Messages)
 
-	predInput := evaluator.TemplateMessages(*openAIReq, openAIReq.Messages, cfg, funcs, shouldUseFn)
+	// render sets the grammar of the request on a config and templates the
+	// prompt for it. Each target of a chain has its own.
+	render := func(cfg *config.ModelConfig) string {
+		addResponseGrammar(cfg, funcs, shouldUseFn)
+		return evaluator.TemplateMessages(*openAIReq, openAIReq.Messages, cfg, funcs, shouldUseFn)
+	}
+	predInput := render(cfg)
+
+	var routed []routedInference
+	if chain.IsFailover() {
+		planned := cfg
+		routed = append(routed, func(ctx context.Context, tokens func(string, backend.TokenUsage) bool, run func(*config.ModelConfig, *schema.OpenAIRequest, string, func(string, backend.TokenUsage) bool) error) error {
+			return failover.Run(ctx, chains, cl, appConfig, chain, func(_ context.Context, served *config.ModelConfig, commit func()) error {
+				prompt := predInput
+				if served.Name != planned.Name {
+					if piiEnabled(served) {
+						return grpcstatus.Errorf(codes.Unimplemented, "model %q filters PII, which this transport cannot", served.Name)
+					}
+					if served.Model == "" {
+						served.Model = served.Name
+					}
+					if err := middleware.MergeOpenResponsesConfig(served, input); err != nil {
+						return err
+					}
+					if err := applyTextFormatGrammar(served, openAIReq.ResponseFormat, len(input.Tools) > 0); err != nil {
+						return err
+					}
+					prompt = render(served)
+				} else {
+					served = planned
+				}
+				req := *openAIReq
+				return run(served, &req, prompt, func(token string, usage backend.TokenUsage) bool {
+					commit()
+					return tokens(token, usage)
+				})
+			})
+		})
+	}
 
 	// Use the background stream infrastructure: store the request as a background task,
 	// process it via handleBackgroundStream, and forward buffered events over WebSocket.
@@ -421,7 +461,7 @@ func handleWSResponseCreate(connCtx context.Context, conn *lockedConn, connectio
 		defer close(processDone)
 		store.UpdateStatus(responseID, schema.ORStatusInProgress, nil)
 
-		finalResponse, bgErr := handleBackgroundStream(reqCtx, store, responseID, createdAt, input, cfg, ml, cl, appConfig, predInput, openAIReq, funcs, shouldUseFn, shouldStore, nil, nil)
+		finalResponse, bgErr := handleBackgroundStream(reqCtx, store, responseID, createdAt, input, cfg, ml, cl, appConfig, predInput, openAIReq, funcs, shouldUseFn, shouldStore, nil, nil, routed...)
 		if bgErr != nil {
 			xlog.Error("WebSocket Responses: processing failed", "response_id", responseID, "error", bgErr)
 			now := time.Now().Unix()
@@ -438,7 +478,7 @@ func handleWSResponseCreate(connCtx context.Context, conn *lockedConn, connectio
 					Message: bgErr.Error(),
 				},
 			}
-			normalizeORStreamEvent(failureEvent)
+			normalizeORStreamEvent(failureEvent, nil)
 			if err := store.AppendEventNext(responseID, failureEvent); err != nil {
 				xlog.Error("WebSocket Responses: failed to buffer failure event", "response_id", responseID, "error", err)
 			}
@@ -606,7 +646,7 @@ func writeWSForwardingFailure(conn wsEventWriter, release func(), responseID str
 			Message: fmt.Sprintf("response stream failed: %v", forwardingErr),
 		},
 	}
-	normalizeORStreamEvent(event)
+	normalizeORStreamEvent(event, nil)
 	return conn.writeTerminalJSON(event, release)
 }
 
@@ -661,5 +701,52 @@ func sendWSErrorEventAndRelease(conn *lockedConn, release func(), code, message,
 	}
 	if err := conn.writeTerminalJSON(&event, release); err != nil {
 		xlog.Debug("WebSocket Responses: failed to write terminal error", "error", err)
+	}
+}
+
+// addResponseGrammar constrains a config's generation to the request's tools.
+func addResponseGrammar(cfg *config.ModelConfig, funcs functions.Functions, shouldUseFn bool) {
+	if shouldUseFn && !cfg.FunctionsConfig.GrammarConfig.NoGrammar {
+		noActionName := "answer"
+		noActionDescription := "use this action to answer without performing any action"
+		if cfg.FunctionsConfig.NoActionFunctionName != "" {
+			noActionName = cfg.FunctionsConfig.NoActionFunctionName
+		}
+		if cfg.FunctionsConfig.NoActionDescriptionName != "" {
+			noActionDescription = cfg.FunctionsConfig.NoActionDescriptionName
+		}
+
+		noActionGrammar := functions.Function{
+			Name:        noActionName,
+			Description: noActionDescription,
+			Parameters: map[string]any{
+				"properties": map[string]any{
+					"message": map[string]any{
+						"type":        "string",
+						"description": "The message to reply the user with",
+					},
+				},
+			},
+		}
+
+		funcsWithNoAction := make(functions.Functions, len(funcs))
+		copy(funcsWithNoAction, funcs)
+
+		if !cfg.FunctionsConfig.DisableNoAction {
+			funcsWithNoAction = append(funcsWithNoAction, noActionGrammar)
+		}
+
+		if cfg.FunctionToCall() != "" {
+			funcsWithNoAction = funcsWithNoAction.Select(cfg.FunctionToCall())
+		}
+
+		jsStruct := cfg.FunctionsConfig.ToJSONStructure(funcsWithNoAction)
+		g, err := cfg.SchemaGrammar(jsStruct)
+		if err == nil {
+			cfg.Grammar = g
+			cfg.ResponseFormatGrammar = false
+		} else {
+			xlog.Error("WebSocket Responses: failed generating grammar", "error", err)
+		}
 	}
 }

@@ -1,4 +1,8 @@
 {
+  "pageLoad": {
+    "connecting": "Connexion à LocalAI",
+    "waiting": "En attente de LocalAI"
+  },
   "unsaved": {
     "title": "Abandonner les modifications ?",
     "message": "Des modifications non enregistrées seront perdues si vous quittez cette page.",
@@ -140,7 +144,7 @@
     "intro": "Les personnes que vous ajoutez le voient dans leur propre liste.",
     "disabled": {
       "title": "Le partage n'est pas disponible",
-      "text": "Ce LocalAI fonctionne pour un seul propriétaire local : il n'y a pas d'autres comptes avec qui partager."
+      "text": "Ce {{appName}} fonctionne pour un seul propriétaire local : il n'y a pas d'autres comptes avec qui partager."
     },
     "add": "Ajouter des personnes",
     "search": "Chercher une personne par son nom",
@@ -154,7 +158,7 @@
     "granted": "{{name}} a maintenant accès.",
     "changed": "{{name}} est maintenant {{role}}.",
     "everyone": "Tout le monde",
-    "everyoneHelp": "Tous les comptes de ce LocalAI, y compris les nouveaux.",
+    "everyoneHelp": "Tous les comptes de ce {{appName}}, y compris les nouveaux.",
     "everyoneAdd": "Partager avec tout le monde",
     "people": "Personnes ayant accès",
     "loading": "Chargement des accès",
@@ -213,6 +217,60 @@
     "loading": "Chargement",
     "empty": "Rien à choisir pour l’instant",
     "noMatch": "Aucun résultat",
-    "clear": "Effacer"
+    "clear": "Effacer",
+    "removeNamed": "Retirer {{name}}",
+    "notInstalled": "Non installé"
+  },
+  "galleryWarnings": {
+    "unreadable": "Lecture impossible : {{source}}"
+  },
+  "viewer": {
+    "label": "Fichier {{name}}",
+    "actions": "Actions sur le fichier",
+    "position": "{{n}} sur {{total}}",
+    "zoomIn": "Agrandir",
+    "zoomOut": "Réduire",
+    "fit": "Ajuster à l’écran",
+    "download": "Télécharger {{name}}",
+    "fullScreen": "Plein écran",
+    "exitFullScreen": "Quitter le plein écran",
+    "close": "Fermer",
+    "previous": "Fichier précédent",
+    "next": "Fichier suivant",
+    "loading": "Chargement de {{name}}",
+    "failed": "Impossible d’afficher {{name}}. Il a peut-être été déplacé ou supprimé.",
+    "pdf": {
+      "gone": "Ce fichier n’est plus dans vos fichiers.",
+      "large": "Ce PDF est trop volumineux pour être affiché ici. Téléchargez-le.",
+      "broken": "Impossible d’afficher ce PDF. Il est peut-être endommagé ou protégé."
+    }
+  },
+  "entity": {
+    "openModel": "Ouvrir la page du modèle",
+    "editConfig": "Modifier la configuration",
+    "viewLogs": "Voir les journaux",
+    "stopModel": "Arrêter le modèle…",
+    "unloadWorker": "Décharger de ce worker…",
+    "stopEverywhere": "Arrêter le modèle partout…",
+    "menu": "Actions de {{name}}",
+    "menuTrigger": "Actions pour {{name}}",
+    "replicaMenu": "Actions du réplica {{n}} de {{name}}",
+    "replicaMenuTrigger": "Actions pour le réplica {{n}} de {{name}}",
+    "openWorker": "Ouvrir le worker"
+  },
+  "distribution": {
+    "on_one": "sur {{count}} nœud",
+    "on_other": "sur {{count}} nœuds",
+    "installedOn_one": "Installé sur {{count}} nœud",
+    "installedOn_other": "Installé sur {{count}} nœuds",
+    "offline": "{{count}} hors ligne",
+    "drift": "{{count}} divergents",
+    "modelLabel": "Répartition du modèle",
+    "backendLabel": "Répartition du backend",
+    "node": "Nœud",
+    "status": "Statut",
+    "state": "État",
+    "version": "Version",
+    "digest": "Digest"
   }
 }

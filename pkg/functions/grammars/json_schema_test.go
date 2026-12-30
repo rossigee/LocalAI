@@ -1,7 +1,10 @@
 package grammars_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	. "github.com/mudler/LocalAI/pkg/functions"
@@ -478,6 +481,58 @@ realvalue
 			Expect(grammar).To(ContainSubstring(`root ::= "{" space "}" space`))
 		})
 
+		It("builds a nested object whose schema has properties but no type", func() {
+			schema := `{
+				"type": "object",
+				"properties": {
+					"location": {
+						"properties": {
+							"city": {"type": "string"}
+						}
+					}
+				}
+			}`
+
+			grammar, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(schema))
+			Expect(err).To(BeNil())
+			Expect(grammar).To(ContainSubstring(`root-location ::= "{" space "\"city\"" space ":" space string "}" space`))
+		})
+
+		It("builds an array, not an empty object, for a schema with items but no type", func() {
+			schema := `{
+				"type": "object",
+				"properties": {
+					"tags": {
+						"items": {"type": "string"}
+					}
+				}
+			}`
+
+			grammar, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(schema))
+			Expect(err).To(BeNil())
+			Expect(grammar).To(ContainSubstring(`root-tags ::= "[" space (string ("," space string)*)? "]" space`))
+		})
+
+		It("builds an array of any JSON value for an array schema without items", func() {
+			schema := `{
+				"type": "object",
+				"properties": {
+					"values": {"type": "array"},
+					"pair": {"type": "array", "minItems": 2, "maxItems": 2},
+					"maybe": {"type": ["array", "null"]}
+				}
+			}`
+
+			grammar, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(schema))
+			Expect(err).To(BeNil())
+			Expect(grammar).To(ContainSubstring(`root-values ::= "[" space (any-value ("," space any-value)*)? "]" space`))
+			Expect(grammar).To(ContainSubstring(`root-pair ::= "[" space any-value ("," space any-value){1,1} "]" space`))
+			Expect(grammar).To(ContainSubstring(`root-maybe ::= (root-maybe-array | "null" space)`))
+			Expect(grammar).To(ContainSubstring(`any-value ::= any-object | any-array | string | number | boolean | null`))
+			Expect(grammar).To(ContainSubstring(`any-object ::= "{" space (string ":" space any-value ("," space string ":" space any-value)*)? "}" space`))
+			Expect(grammar).To(ContainSubstring(`any-array ::= "[" space (any-value ("," space any-value)*)? "]" space`))
+		})
+
 		It("handles multi-type array definitions like [string, null]", func() {
 			// Type defined as an array should not panic
 			multiTypeSchema := `{
@@ -605,6 +660,143 @@ var _ = Describe("JSON schema property ordering (issue #10052)", func() {
 		Expect(keyIndex(grammar, "name")).To(BeNumerically("<", keyIndex(grammar, "arguments")))
 		Expect(keyIndex(grammar, "arguments")).To(BeNumerically("<", keyIndex(grammar, "aaa_unlisted")))
 	})
+})
+
+var _ = Describe("JSON schema collection and string bounds", func() {
+	It("enforces bounded strings and enum arrays", func() {
+		schema := `{
+			"type": "object",
+			"properties": {
+				"arrival_cues": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 4,
+					"items": {"type": "string", "enum": ["animal", "carried_items"]}
+				},
+				"spoken_line": {"type": "string", "minLength": 2, "maxLength": 120}
+			}
+		}`
+
+		grammar, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(schema))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(grammar).To(ContainSubstring(`root-arrival-cues ::= "[" space root-arrival-cues-item ("," space root-arrival-cues-item){0,3} "]" space`))
+		Expect(grammar).To(ContainSubstring(`root-spoken-line ::= "\"" char{2,120} "\"" space`))
+	})
+
+	It("supports empty bounded arrays", func() {
+		schema := `{"type":"array","maxItems":0,"items":{"type":"string"}}`
+		grammar, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(schema))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(grammar).To(ContainSubstring(`root ::= "[" space "]" space`))
+	})
+
+	It("retains unbounded array behavior when no bounds are supplied", func() {
+		schema := `{"type":"array","items":{"type":"string"}}`
+		grammar, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(schema))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(grammar).To(ContainSubstring(`root ::= "[" space (string ("," space string)*)? "]" space`))
+	})
+
+	It("drops a bound above the repetition cap instead of failing the grammar", func() {
+		grammar, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(`{"type":"string","maxLength":5000}`))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(grammar).ToNot(ContainSubstring("char{"))
+		Expect(grammar).To(ContainSubstring(`)* "\"" space`))
+
+		grammar, err = NewJSONSchemaConverter("").GrammarFromBytes([]byte(`{"type":"array","minItems":2,"maxItems":1e9,"items":{"type":"string"}}`))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(grammar).To(ContainSubstring(`root ::= "[" space string ("," space string)+ "]" space`))
+
+		grammar, err = NewJSONSchemaConverter("").GrammarFromBytes([]byte(`{"type":"string","minLength":3000,"maxLength":4000}`))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(grammar).ToNot(ContainSubstring("char{"))
+	})
+
+	DescribeTable("rejects invalid schema bounds",
+		func(schema, message string) {
+			_, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(schema))
+			Expect(err).To(MatchError(ContainSubstring(message)))
+		},
+		Entry("negative", `{"type":"array","minItems":-1,"items":{"type":"string"}}`, "minItems must be a non-negative integer"),
+		Entry("fractional", `{"type":"string","maxLength":1.5}`, "maxLength must be a non-negative integer"),
+		Entry("inverted", `{"type":"array","minItems":5,"maxItems":4,"items":{"type":"string"}}`, "minItems cannot exceed maxItems"),
+	)
+})
+
+var _ = Describe("JSON schema $ref resolution", func() {
+	It("resolves draft-07 #/definitions references", func() {
+		const withDefinitions = `{
+			"definitions": {"Point": {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}}}},
+			"type": "object",
+			"properties": {"from": {"$ref": "#/definitions/Point"}, "to": {"$ref": "#/definitions/Point"}}
+		}`
+		const withDefs = `{
+			"$defs": {"Point": {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}}}},
+			"type": "object",
+			"properties": {"from": {"$ref": "#/$defs/Point"}, "to": {"$ref": "#/$defs/Point"}}
+		}`
+		got, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(withDefinitions))
+		Expect(err).ToNot(HaveOccurred())
+		want, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(withDefs))
+		Expect(err).ToNot(HaveOccurred())
+		// Rule order in the output can differ between runs; compare the rules.
+		Expect(strings.Split(got, "\n")).To(ConsistOf(strings.Split(want, "\n")))
+	})
+
+	It("decodes JSON Pointer escapes in the reference", func() {
+		const schema = `{
+			"$defs": {"a/b": {"type": "integer"}, "c~d": {"type": "boolean"}},
+			"type": "object",
+			"properties": {"n": {"$ref": "#/$defs/a~1b"}, "f": {"$ref": "#/$defs/c~0d"}}
+		}`
+		grammar, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(schema))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(grammar).To(ContainSubstring(`"\"n\"" space ":" space integer`))
+		Expect(grammar).To(ContainSubstring(`"\"f\"" space ":" space boolean`))
+	})
+
+	It("reports a missing definition and a non-local reference", func() {
+		_, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(`{"definitions": {}, "$ref": "#/definitions/Missing"}`))
+		Expect(err).To(MatchError(ContainSubstring("definition not found: #/definitions/Missing")))
+		_, err = NewJSONSchemaConverter("").GrammarFromBytes([]byte(`{"$ref": "https://example.com/schema.json"}`))
+		Expect(err).To(MatchError(ContainSubstring("invalid reference format")))
+	})
+
+	It("resolves #/definitions in the llama 3.1 converter too", func() {
+		const schema = `{
+			"definitions": {"City": {"type": "string"}},
+			"oneOf": [{"type": "object", "properties": {
+				"function": {"const": "get_weather"},
+				"arguments": {"type": "object", "properties": {"city": {"$ref": "#/definitions/City"}}}
+			}}]
+		}`
+		_, err := NewLLama31SchemaConverter("function").GrammarFromBytes([]byte(schema))
+		Expect(err).ToNot(HaveOccurred())
+	})
+})
+
+var _ = Describe("JSON schema non-object subschemas", func() {
+	// Boolean schemas are valid JSON Schema, and a client can send any JSON
+	// value where a subschema belongs. The converters used to panic on the type
+	// assertion; they now return an error for the request.
+	DescribeTable("returns an error instead of panicking",
+		func(schema, message string) {
+			var err error
+			Expect(func() {
+				_, err = NewJSONSchemaConverter("").GrammarFromBytes([]byte(schema))
+			}).ToNot(Panic())
+			Expect(err).To(MatchError(ContainSubstring(message)))
+
+			Expect(func() {
+				_, err = NewLLama31SchemaConverter("function").GrammarFromBytes([]byte(schema))
+			}).ToNot(Panic())
+			Expect(err).To(MatchError(ContainSubstring(message)))
+		},
+		Entry("boolean property schema", `{"type":"object","properties":{"a":true}}`, "unsupported boolean schema at properties.a"),
+		Entry("string property schema", `{"type":"object","properties":{"a":"string"}}`, "invalid schema at properties.a: expected an object, got string"),
+		Entry("boolean anyOf alternative", `{"anyOf":[{"type":"string"},true]}`, "unsupported boolean schema at anyOf[1]"),
+		Entry("null oneOf alternative", `{"oneOf":[null]}`, "invalid schema at oneOf[0]: expected an object, got <nil>"),
+	)
 })
 
 var _ = Describe("JSON schema grammar cyclic $ref handling", func() {
@@ -764,5 +956,210 @@ var _ = Describe("JSON string grammar control character exclusion (issue #13414)
 		propRule := extractRule(grammar, "root-description")
 		Expect(propRule).To(ContainSubstring(`[^"\\\x7F\x00-\x1F]`))
 		Expect(propRule).ToNot(ContainSubstring(`[^"\\]`))
+	})
+})
+
+// A type list such as ["object", "null"] (how OpenAI strict mode writes an
+// optional field) must allow every listed type, also when the schema has
+// keywords for one of them: properties, items, or a length bound.
+var _ = Describe("JSON schema type lists with typed keywords", func() {
+	// ruleBody returns the right-hand side of a one-line rule.
+	ruleBody := func(grammar, ruleName string) string {
+		for _, line := range strings.Split(grammar, "\n") {
+			if body, ok := strings.CutPrefix(line, ruleName+" ::= "); ok {
+				return body
+			}
+		}
+		Fail("no rule " + ruleName + " in grammar:\n" + grammar)
+		return ""
+	}
+
+	DescribeTable("allows each listed type",
+		func(schema, rootRule string, typeRules map[string]string) {
+			grammar, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(schema))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(ruleBody(grammar, "root")).To(Equal(rootRule))
+			for name, rule := range typeRules {
+				Expect(ruleBody(grammar, name)).To(Equal(rule), name)
+			}
+		},
+		Entry("a nullable object with properties",
+			`{"type": ["object", "null"], "properties": {"a": {"type": "string"}}}`,
+			`(root-object | null)`,
+			map[string]string{
+				"root-object": `"{" space "\"a\"" space ":" space string "}" space`,
+				"null":        `"null" space`,
+			}),
+		Entry("null listed first",
+			`{"type": ["null", "object"], "properties": {"a": {"type": "string"}}}`,
+			`(null | root-object)`,
+			map[string]string{"root-object": `"{" space "\"a\"" space ":" space string "}" space`}),
+		Entry("a nullable array with items",
+			`{"type": ["array", "null"], "items": {"type": "string"}}`,
+			`(root-array | null)`,
+			map[string]string{"root-array": `"[" space (string ("," space string)*)? "]" space`}),
+		Entry("a nullable string with a length bound",
+			`{"type": ["string", "null"], "maxLength": 5}`,
+			`(root-string | null)`,
+			map[string]string{"root-string": `"\"" char{0,5} "\"" space`}),
+	)
+
+	It("keeps a nullable nested object optional", func() {
+		const schema = `{
+			"type": "object",
+			"properties": {
+				"o": {"type": ["object", "null"], "properties": {"x": {"type": "integer"}}}
+			}
+		}`
+		grammar, err := NewJSONSchemaConverter("").GrammarFromBytes([]byte(schema))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ruleBody(grammar, "root-o")).To(Equal(`(root-o-object | null)`))
+		Expect(ruleBody(grammar, "root-o-object")).To(Equal(`"{" space "\"x\"" space ":" space integer "}" space`))
+	})
+})
+
+// gbnfLiterals decodes a rule body made only of quoted literals separated by
+// "|", with the escapes llama.cpp's grammar parser accepts inside a literal
+// (\\, \", \n, \r, \t, \[, \], \xHH, \uHHHH, \UHHHHHHHH). It fails when a
+// literal ends early, so an unescaped quote that cuts a literal short is
+// caught as well.
+func gbnfLiterals(body string) []string {
+	var out []string
+	i := 0
+	skipSpace := func() {
+		for i < len(body) && (body[i] == ' ' || body[i] == '\t' || body[i] == '\n') {
+			i++
+		}
+	}
+	for {
+		skipSpace()
+		Expect(i).To(BeNumerically("<", len(body)), "expected a literal in %q", body)
+		Expect(body[i]).To(Equal(byte('"')), "expected a literal at %d in %q", i, body)
+		i++
+		var lit strings.Builder
+		for {
+			Expect(i).To(BeNumerically("<", len(body)), "unterminated literal in %q", body)
+			c := body[i]
+			if c == '"' {
+				i++
+				break
+			}
+			if c == '\\' {
+				Expect(i+1).To(BeNumerically("<", len(body)), "dangling escape in %q", body)
+				switch e := body[i+1]; e {
+				case '\\', '"', '[', ']':
+					lit.WriteByte(e)
+				case 'n':
+					lit.WriteByte('\n')
+				case 'r':
+					lit.WriteByte('\r')
+				case 't':
+					lit.WriteByte('\t')
+				case 'x', 'u', 'U':
+					size := map[byte]int{'x': 2, 'u': 4, 'U': 8}[e]
+					Expect(i+2+size).To(BeNumerically("<=", len(body)), "short escape in %q", body)
+					r, err := strconv.ParseUint(body[i+2:i+2+size], 16, 32)
+					Expect(err).ToNot(HaveOccurred(), "bad escape in %q", body)
+					lit.WriteRune(rune(r))
+					i += size
+				default:
+					Fail(fmt.Sprintf("unsupported escape \\%c in %q", e, body))
+				}
+				i += 2
+				continue
+			}
+			lit.WriteByte(c)
+			i++
+		}
+		out = append(out, lit.String())
+		skipSpace()
+		if i == len(body) {
+			return out
+		}
+		Expect(body[i]).To(Equal(byte('|')), "unexpected text after a literal at %d in %q", i, body)
+		i++
+	}
+}
+
+func grammarRule(grammar, name string) string {
+	for _, line := range strings.Split(grammar, "\n") {
+		if body, ok := strings.CutPrefix(line, name+" ::= "); ok {
+			return body
+		}
+	}
+	Fail(fmt.Sprintf("no rule %q in grammar:\n%s", name, grammar))
+	return ""
+}
+
+var _ = Describe("JSON schema grammar literal escaping", func() {
+	// Values whose JSON encoding contains a backslash: a quote, a backslash,
+	// and control characters that JSON writes as \n, \t, \u0001.
+	values := []string{`say "hi"`, `C:\tmp\new`, "line1\nline2", "a\tb", "x\x01y"}
+
+	// Each literal must make the model write exactly the JSON encoding of the
+	// value, which must decode back to the value.
+	expectJSONLiterals := func(body string, want []string) {
+		lits := gbnfLiterals(body)
+		Expect(lits).To(HaveLen(len(want)))
+		for i, lit := range lits {
+			var got string
+			Expect(json.Unmarshal([]byte(lit), &got)).To(Succeed(), "literal %q is not valid JSON", lit)
+			Expect(got).To(Equal(want[i]))
+		}
+	}
+
+	It("emits enum values that decode back to the same strings", func() {
+		enum := make([]any, len(values))
+		for i, v := range values {
+			enum[i] = v
+		}
+		grammar, err := NewJSONSchemaConverter("").Grammar(map[string]any{"enum": enum})
+		Expect(err).ToNot(HaveOccurred())
+		expectJSONLiterals(grammarRule(grammar, "root"), values)
+	})
+
+	It("keeps HTML characters as written instead of \\u escapes", func() {
+		grammar, err := NewJSONSchemaConverter("").Grammar(map[string]any{"enum": []any{"R&D", "<b>"}})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(gbnfLiterals(grammarRule(grammar, "root"))).To(Equal([]string{`"R&D"`, `"<b>"`}))
+	})
+
+	It("emits const values that decode back to the same string", func() {
+		for _, v := range values {
+			grammar, err := NewJSONSchemaConverter("").Grammar(map[string]any{"const": v})
+			Expect(err).ToNot(HaveOccurred())
+			expectJSONLiterals(grammarRule(grammar, "root"), []string{v})
+		}
+	})
+
+	It("emits property names that decode back to the same key", func() {
+		grammar, err := NewJSONSchemaConverter("").Grammar(map[string]any{
+			"type":       "object",
+			"properties": map[string]any{`a"b\c`: map[string]any{"const": 1}},
+		})
+		Expect(err).ToNot(HaveOccurred())
+		root := grammarRule(grammar, "root")
+		key, _, ok := strings.Cut(strings.TrimPrefix(root, `"{" space `), ` space ":"`)
+		Expect(ok).To(BeTrue(), root)
+		expectJSONLiterals(key, []string{`a"b\c`})
+	})
+
+	It("escapes enum values in the llama 3.1 grammar too", func() {
+		grammar, err := NewLLama31SchemaConverter("function").Grammar(map[string]any{
+			"oneOf": []any{map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"function": map[string]any{"const": "lookup"},
+					"arguments": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"path": map[string]any{"enum": []any{`C:\tmp`, `say "hi"`}},
+						},
+					},
+				},
+			}},
+		})
+		Expect(err).ToNot(HaveOccurred())
+		expectJSONLiterals(grammarRule(grammar, "root-0-arguments-path"), []string{`C:\tmp`, `say "hi"`})
 	})
 })

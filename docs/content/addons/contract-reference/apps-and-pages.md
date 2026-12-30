@@ -42,7 +42,7 @@ addon's own endpoint is returned.
 |---|---|
 | `running` | The process is alive and admitting calls. |
 | `starting` | A launch is between exec and readiness, at first start or restart. |
-| `failed` | The process is not serving and no launch is under way. The supervisor restarts it after its backoff while its budget lasts, so `failed` can be followed by `starting`; when the budget is spent it stays `failed` until an administrator stops and starts the addon. |
+| `failed` | The process is not serving and no launch is under way. The supervisor launches it again after its backoff, and every 3 minutes once the quick restarts are spent, so `failed` is followed by `starting`. An add-on whose first launch failed (its turn on, or the start of the server) is not launched again until an administrator starts it. |
 | `stopped` | The addon is disabled, or no process of this generation is held. |
 
 An app can also carry `update: "update-pending"`. It is a separate observation from
@@ -60,6 +60,11 @@ verified package, relayed from the owner, with `X-Content-Type-Options: nosniff`
 the manifest names. A stale generation, an unknown or hidden app and an app without a
 verified icon give the same 403.
 
+`glyph` is `/api/addons/apps/{id}/glyph?generation=N` when the manifest declares
+`ui.glyph` and the receipt verified it. The route has the rules and headers of the
+icon route. The UI uses the glyph as a CSS mask in the text colour in the chat
+composer buttons, and the outlined first letter of the title when there is none.
+
 ### Start and stop
 
 `POST /api/addons/apps/{id}/start` and `.../stop` take
@@ -76,6 +81,8 @@ the process and keeps data.
   response, keep the `operationId` and poll `operation-status` with it.
 - Health stays a separate observation: a successful start records intent and starts the
   process; the list's `state` says whether it is running.
+- Start on an add-on that is enabled and `failed` launches it at once, without the wait
+  before the next automatic restart. The **Try again** button of the add-on's page uses it.
 
 The typed `enable` and `disable` actions of `POST /api/addons/dispatch` accept the same
 generation precondition through the request's `generation` field when it is not zero.
@@ -99,7 +106,7 @@ sent with `Cache-Control: private, no-store`.
 
 ### Pins
 
-Pinned add-ons are listed in the sidebar under Add-ons, in pin order. The menu of a pinned card in My add-ons has **Move earlier** and **Move later**.
+Pinned add-ons are entries of the sidebar (see [Add-ons in the sidebar]({{% relref "/addons/manage-addons#add-ons-in-the-sidebar" %}})). The sidebar draws the pins for everyone without the ones the caller dismissed, then the caller's own pins, each once. The position, name and hidden state of an entry are rows `{"addon": "<id>"}` of `LocalAI/nav.json`, which never create a pin.
 
 `GET /api/addons/pins` returns the caller's pinned add-on IDs as a JSON array, in order.
 `PUT /api/addons/pins` takes a JSON array of add-on IDs, replaces the caller's pins with it
@@ -107,6 +114,22 @@ and returns the saved list. Both routes need an authenticated caller. They need 
 administrator role and no `addons` feature, like `GET /api/addons/builtin`. A `PUT` from a
 browser must be a same-origin request or carry a credential header. The answer depends on
 the caller and is sent with `Cache-Control: private, no-store`.
+
+Two more pairs of routes hold the pins for everyone and the dismissals. Each takes and
+returns the same kind of list.
+
+| Route | Who | What it holds |
+|---|---|---|
+| `GET /api/addons/pins/global` | any authenticated caller | the pins for everyone that the caller may see |
+| `PUT /api/addons/pins/global` | administrator | the pins for everyone, at most 8; a longer list is accepted only when it adds no ID to the stored one, so hidden pins never block an unpin |
+| `GET /api/addons/pins/dismissed` | any authenticated caller | the pins for everyone that the caller removed |
+| `PUT /api/addons/pins/dismissed` | the caller, for their own list | the same, at most 32 |
+
+The writes have the protection of `PUT /api/addons/pins`. `GET` and `PUT /api/addons/pins`
+stay the caller's own pins: they never hold a pin for everyone. The assistant has no tool
+for these routes, like the other add-on routes.
+
+The rules below hold for all three lists.
 
 - **Filtering.** A pin is filtered like a tile. The list holds only IDs the caller may see
   now: the built-in add-ons that pass their gates (none today), plus the installed apps the owner lists
@@ -133,7 +156,8 @@ the caller and is sent with `Cache-Control: private, no-store`.
   and logs the error. It does not fall back to memory, because that would lose every unpin
   at the next restart.
 - **Distributed state: shared.** With an account database, the table `addon_pins` is
-  shared by every frontend. With authentication off there is one local owner, and the pins
+  shared by every frontend. The pins for everyone and the dismissals are rows of the same
+  table, under user IDs that no account can have. With authentication off there is one local owner, and the pins
   are kept in `addon-pins.json` in the data path, per instance.
 
 `builtin` and `pins` are reserved add-on IDs: an add-on cannot use them, because the host
@@ -188,8 +212,10 @@ There is no MCP tool for this route, as for the other Apps routes.
 ### The host SDK
 
 The module exports `createAddon(sdk)` and nothing it needs comes from anywhere else.
-`createAddon` returns `{ Component, chatActions, dispose }`; `Component` and
-`chatActions` are optional and `dispose()` is required. The SDK is a frozen object:
+`createAddon` returns `{ Component, chatActions, components, dispose }`; `Component`,
+`chatActions` and `components` are optional and `dispose()` is required. `components` maps
+the component names the manifest declares (slots, actions, renderers and
+[Home widgets](#home-widgets-feature-level-31)) to React components. The SDK is a frozen object:
 
 | Member | What it is |
 |---|---|
@@ -203,7 +229,8 @@ The module exports `createAddon(sdk)` and nothing it needs comes from anywhere e
 | `resources` | The person's own resources of this add-on: `list`, `create`, `rename`, `remove`, `apply`, `operation`, `grants`, `setGrant`, `revokeGrant`, `searchUsers` and `selection.get/set/clear`. See [the resource calls of the SDK](#the-resource-calls-of-the-sdk). |
 | `notify` | `info`, `success`, `warning`, `error`. |
 | `markDirty(flag)`, `isDirty()` | Unsaved edits. The shell asks before it leaves or replaces the page. |
-| `layers` | `openDialog(spec)` and `openPanel(spec)`: the host draws the dialog or side panel and owns its focus, Escape and unmount. |
+| `layers` | `openDialog(spec)` and `openPanel(spec)`: the host draws the dialog or side panel and owns its focus, Escape and unmount. With `wide: true`, both are 720 px wide at most, and never wider than the screen. A host before this took `wide` for panels only and drew a narrow dialog. |
+| `delegation` | `openSetup({ role })` asks the host to show the person where they set this add-on up: its connections, its agents and their roles, and what it suggests for an agent. `role` is optional, one of the add-on's `agentRoles`. LocalAI draws its setup panel over the current page, when the add-on asks the person for something; a host without the panel opens the add-on's details. It resolves to `{opened, via}` (`via` is `panel`, `page` or `none`); a second ask within two seconds is `{opened: false, reason: 'too_soon'}`. `pickPlace({purposes, resourceId, current, multiple, inbox})` opens the host's place picker, for an add-on that asks for `connector.notify`. All options are optional: `purposes` and `resourceId` choose the suggestion, `current` (`{connectionId, destinationId}` or a list) selects the add-on's present choice, `multiple` allows several places and `inbox` offers LocalAI notifications. The host saves a grant only when the person confirms, and resolves to a list of `{connectionId, destinationId, name}` for `connector.notify`; it resolves to `null` when the person cancels, or when a picker is already open. A target of `current` that cannot be used now stays selected and is returned. If saving fails partway and the person leaves, the places already saved are returned. The picker does not remove grants. A host without the picker has no `pickPlace`: check `typeof sdk.delegation.pickPlace === 'function'` and keep your own UI. `onSetupChanged(fn)` calls `fn`, with no argument, after the person changes the setup in the host; read `delegation.get` again. The add-on can only ask: it never ticks, applies or reads anything here. See [Agent setup, roles and purposes]({{% relref "/addons/contract-reference/host-operations#agent-setup-roles-and-purposes-feature-level-27" %}}). |
 | `signal`, `onDispose(fn)` | The signal aborts when the add-on is withdrawn; disposers run once. |
 
 A chat action is `{id, label, icon, open(context)}`, where `id` must be one of
@@ -352,7 +379,7 @@ as well, and so does closing the tab.
 
 ### Navigation entries
 
-A page named in `ui.navigation` is linked in the detail view of the add-on and under its
+A page named in `ui.navigation` is linked on the page of the add-on in Add-ons and under its
 pinned entry while the add-on is enabled, not failed and compatible with the host SDK. The same registry keeps
 the validated chat actions per add-on and generation and removes them with the add-on.
 Declared chat actions are drawn by the host in the chat page (see
@@ -377,7 +404,8 @@ development build).
 
 ### Declarations
 
-All four lists are inside `ui` and are optional. A manifest without them is valid.
+All four lists are inside `ui` and are optional. A manifest without them is valid. The
+widgets of Home are a fifth list, [`ui.widgets`](#home-widgets-feature-level-31).
 
 | Field | Entry | Rules |
 |---|---|---|
@@ -401,10 +429,10 @@ text, history, the model or any host state.
 | `chat.composer.actions` | In an overflow menu next to the attach buttons of the composer. Actions of placement `composer` are menu items. Components are drawn in the menu. | `conversationId`, `disabled` |
 | `chat.message.actions` | In the action row of each message. Actions of placement `message` are icon buttons. | `conversationId`, `messageId`, `role` |
 | `app.nav` | On the Add-ons page, below the tile grid. Under the legacy switch: at the end of the second navigation row of the Add-ons hub, after the links of `ui.navigation`. | none |
-| `settings.sections` | On the add-on's own page: the **Settings** tab of its details on the Add-ons page (`/app/addons?detail=<id>&view=settings`), one section for each component. Only the add-on's own sections are drawn there, and only for an administrator. | none |
+| `settings.sections` | On the add-on's own page: the **Settings** tab of its page in Add-ons (`/app/addons/<id>?tab=settings`), one section for each component. Only the add-on's own sections are drawn there, and only for an administrator. | none |
 | `files.preview` | On the Files page, in the preview of the selected file, between its size and its download link. The first component that handles the file's extension is drawn; the host's own view stays. | `path`, `name`, `extension` |
 
-A `settings.sections` component is drawn on the Settings tab of its add-on's details, not
+A `settings.sections` component is drawn on the Settings tab of its add-on's page, not
 on the Settings page. The Settings page has an **Add-ons** group, shown when at least one
 add-on declares a section, that lists those add-ons, each with a link to its Settings tab.
 An add-on that has a page of its own gets a **Settings** link from the host above that
@@ -424,6 +452,85 @@ dot (`"extensions": ["docx", "xlsx"]`, one to 16, no repeats). No other slot has
 extension. The component reads the file through a read tool of its own add-on, as the user;
 the host never hands it file content.
 
+### Home widgets (feature level 31)
+
+An add-on can offer small tiles for Home. A person adds one in **Edit layout**, under
+**From add-ons**. Installing or enabling an add-on puts nothing on Home. This is a
+declaration of the manifest, like the slots, and a manifest that uses it declares
+`featureLevel: 31`.
+
+```json
+"ui": {
+  "widgets": [
+    {
+      "id": "overview",
+      "component": "OverviewWidget",
+      "title": {"en": "Overview", "it": "Panoramica"},
+      "description": {"en": "What is waiting for you."},
+      "sizes": ["s", "m", "l"],
+      "defaultSize": "l"
+    }
+  ]
+}
+```
+
+| Field | Rules |
+|---|---|
+| `id` | Matches `^[a-z0-9][a-z0-9-]{0,39}$`. Unique among the widgets of the add-on. `home.json` names the widget by it, so keep it across versions. |
+| `component` | The name of an export in `createAddon(sdk).components`, by the rule of the other component names. |
+| `title`, `description` | Required. Plain text or a language map with `en`, 60 and 280 characters at most. |
+| `sizes` | One to three of `s`, `m`, `l`, each once. `s` is one column, `m` two and `l` the full row. |
+| `defaultSize` | One of `sizes`. |
+
+An add-on declares at most 4 widgets. Any unknown field in an entry is rejected.
+
+The component gets exactly one prop, `size` (`"s"`, `"m"` or `"l"`), which is always one
+of the declared sizes. It uses the SDK of its add-on for everything else:
+
+- data and actions: `sdk.api.read` and `sdk.api.propose`, and `sdk.resources`;
+- navigation: `sdk.navigation.navigate('home')` opens a declared page of the add-on, from
+  Home as from anywhere else;
+- messages: `sdk.notify`, and `sdk.layers` for a dialog or a side panel.
+
+```js
+export function createAddon(sdk) {
+  const h = sdk.React.createElement
+  function OverviewWidget({ size }) {
+    return h('div', null,
+      h('p', null, size === 's' ? '3 waiting' : '3 things are waiting for you'),
+      h('button', { type: 'button', onClick: () => sdk.navigation.navigate('home') }, 'Open'))
+  }
+  return { components: { OverviewWidget }, dispose() {} }
+}
+```
+
+The host draws the frame: the title (the one of the `home.json` entry, else the localized
+title of the widget), the name of the add-on and the size. The component draws only the
+content, and no title of its own. The tile is as high as the content, in whole rows, up
+to one row for `s`, two for `m` and three for `l`; more content scrolls inside the tile,
+and a short tile can grow to close a gap in the grid. Do not size the content from the
+height of the tile.
+
+The host loads the module only when a widget of it is on the person's Home, and unloads it
+when they leave Home. Keep nothing in the module that must survive that: Home does not ask
+before it is left, so `sdk.markDirty` guards nothing there.
+
+Each widget is in its own error boundary. The host draws these states itself, and the
+other widgets and Home keep working:
+
+| State | What the person sees |
+|---|---|
+| The list or the module is loading | A placeholder. |
+| The component throws, the module does not load or lacks the component, or the add-on needs another SDK | "This widget did not load", with **Try again**. |
+| The add-on is off, not running, not installed, or not one the person may use; the person may not use add-ons; or the add-on no longer declares the widget | A message that says so, with **Remove widget**. |
+
+In `LocalAI/home.json` the widget is
+`{"id": "...", "type": "addon", "addon": "<add-on id>", "widget": "<widget id>"}`, with an
+optional `size` and `title`. A missing size, or one the widget does not offer, means
+`defaultSize`. The file only names a widget: the person, the assistant or a page can write
+it, so it gives no access. What is drawn comes from the apps list the server returns for
+the signed-in person and from the verified manifest.
+
 ### Host controls
 
 A host control is a component that LocalAI ships and draws itself, bound to its own
@@ -436,7 +543,7 @@ the add-on's ID to decide.
 |---|---|---|
 | `network-policy` | On the add-on's **Settings** tab: the network of the commands it runs (limit, preset of a new chat, ports, extra registries, always allowed hosts, private networks, and the audit; see [Network access]({{% relref "/addons/catalogue/work/sandbox-settings#network-access" %}})). In the chat's Tools menu: the **Network** row, while the add-on runs the chat's commands, with a link to the add-on's Settings tab for an administrator. On a network card: the same link. | Be granted a host operation that covers `egress.check` (for example `devbox=egress.` in `LOCALAI_ADDON_HOST_OPS`) and declare [`capabilities.network`]({{% relref "/addons/contract-reference/manifest-extensions#network-capability" %}}). A manifest written before that field existed and declares a tool that replaces `bash` keeps the control. |
 | `tool-providers` | On the add-on's **Settings** tab: the rows of Settings > Tools for the built-in tools it replaces (who serves the tool, the choice when several add-ons replace it, and the switch of the built-in tool). | Declare at least one tool that replaces a built-in tool (`shadows`). |
-| `sandbox-profiles` | On the add-on's **Settings** tab: the policy of its [sandbox profiles]({{% relref "/addons/catalogue/work/sandbox-settings#sandbox-profiles" %}}) (the default profile, who may use each one, the memory and disk quota and the pins to the previous image). In the chat's Tools menu: the **Profile** row. | Declare [`execution.profiles`]({{% relref "/addons/catalogue/work/sandbox-settings#sandbox-profiles" %}}) on the tool that replaces `bash`. It needs no host operation. |
+| `sandbox-profiles` | On the add-on's **Settings** tab: the policy of its [sandbox profiles]({{% relref "/addons/catalogue/work/sandbox-settings#sandbox-profiles" %}}) (the default profile, who may use each one, the memory and disk quota and the pins to the previous image). In the chat's Tools menu: the **Profile** row. | Declare [`execution.profiles`]({{% relref "/addons/catalogue/work/sandbox-settings#sandbox-profiles" %}}) on the tool that replaces `bash`. It needs no host operation. Declare also `execution.customProfiles` (feature level 22) if the add-on can run profiles that an administrator adds. |
 
 The network controls read the durable policy from the add-on owner, not the
 frontend's runtime settings. The form displays the owner's revision. **Apply** sends
@@ -461,7 +568,8 @@ These controls do not change native add-on settings declared in `settings.sectio
 
 The apps list carries the controls in `ui.controls`, with only those the add-on is
 entitled to now. A control whose grant was removed is dropped from the list, without an
-error. Declaring a control grants nothing: the host operation, the limit and the audit
+error. `ui.requestedControls` lists the manifest declarations separately, so the UI can
+explain a restriction without offering an editor. Declaring a control grants nothing: the host operation, the limit and the audit
 work the same with or without it. A manifest without `ui.controls` is valid, and an add-on
 with a control has a **Settings** tab even when it declares no `settings.sections`.
 
@@ -516,8 +624,14 @@ only add-ons that you trust.
 A proposal of an add-on is shown in a frame the host owns. The frame loads the stored
 proposal, shows who asks, how many changes it has, when it expires and its state, and draws
 the `approval-card` component declared for the tool inside it. The component receives
-plain data (`proposalId`, `tool`, `effects`, `arguments`). It gets no callback and no
-digest. Confirm and Cancel are the frame's buttons. A confirmation sends the
+plain data: `proposalId`, `tool`, `resourceId` (the resource the call works on, or an
+empty string), `effects` and `arguments`. The host takes the resource out of the tool
+arguments when it binds a call, so the frame puts the stored value back: `arguments`
+holds the arguments of the call, `tool`, and `resourceId` when the call has one. The
+component gets no callback and no digest. Confirm and Cancel are the frame's buttons.
+When the person's own click applies or cancels the proposal, the frame replaces the card
+with one line that says the outcome and closes by itself after a short moment; a
+proposal that was already settled when the frame opened stays on screen. A confirmation sends the
 `X-LocalAI-Confirm` header and the digest that was displayed, and the server accepts it only
 from the proposer's own browser session, as in [Proposals and confirmation]({{% relref "/addons/contract-reference/proposals-and-resources#proposals-and-confirmation" %}}).
 An add-on asks for the frame with `sdk.approvals.present(proposalId)`. The proposal must
@@ -530,13 +644,93 @@ add-on by a private artifact identifier of its own before anything reaches a
 browser or a model. `sdk.files.read(request, options)` is `sdk.api.read` for
 such a tool: it resolves to `{ files, payload }`, where each file is `{ id,
 name, mediaType, size }` as the host recorded it. The add-on's handle, a path
-and a URL are never part of it. The add-on draws the file with
+and a URL are never part of it. A page shows the file in place with
+[`sdk.ui.ArtifactViewer`](#show-a-file-in-the-page), or draws it with
 `sdk.ui.ArtifactCard`, which takes only `artifactId`: the card loads name, size,
 state and expiry from `GET /api/addons/artifacts/{id}` and offers the
 authenticated download of the host route. A chat tool result of kind
 `artifact` is drawn with the same card. The identifier is the only thing the
 chat stores. An add-on cannot supply a link, a name or a path that the card
-shows.
+shows. A saved page opens with network access, so neither the card nor the
+viewer offers a download of a file that [opens as a page](#files-that-open-as-a-page).
+
+#### Show a file in the page
+
+```js
+h(sdk.ui.ArtifactViewer, { key: file.id, artifactId: file.id, onGone: () => readAgain() })
+```
+
+| Prop | Meaning |
+|---|---|
+| `artifactId` | The `id` of a file from `sdk.files.read`. It is the only thing that picks the file. |
+| `onGone` | Optional. Called once when LocalAI no longer knows the file or it has expired. Call `sdk.files.read` again and render the viewer with the new `id`. |
+
+The viewer takes no name, type or URL. It reads the record and the bytes from the
+host routes, waits for the transfer to complete, and picks the view from the
+extension of the recorded name:
+
+| Extension | View |
+|---|---|
+| `png` `jpg` `jpeg` `gif` `webp` | Picture |
+| `mp4` `webm` | Video. Over 8 MiB, it loads when the person presses **Play**. |
+| `html` `htm` | A page in a locked frame, see below |
+| `pdf` | The pages, see below. Over 32 MiB, the `ArtifactCard`. |
+| `txt` `log` `md` `json` `csv` `yaml` `yml` `diff` `patch` `xml` | Text, the first 1 MiB |
+| Any other, `svg` included | The `ArtifactCard` |
+
+Under a picture, a video, a text file or a PDF the viewer draws "Private to you" and
+**Download**, except for a [file that opens as a
+page](#files-that-open-as-a-page). A page has no **Download**. A host without the viewer has no
+`sdk.ui.ArtifactViewer`: show the name of the file instead.
+
+#### PDF files
+
+The viewer draws the pages of a PDF itself, with [pdf.js](https://mozilla.github.io/pdf.js/),
+on canvases in a scrolling area. It works the same on desktop and mobile
+browsers. It shows the first 500 pages. Nothing of the file runs: the scripts,
+links and forms of a PDF do nothing. You cannot select or search the text. A file
+with a password, or one that pdf.js cannot read, is not shown, and the person can
+download it.
+
+A host that draws PDF files sets `sdk.ui.artifactViewerPdf` to `true`. An older
+host shows the `ArtifactCard` for a PDF:
+
+```js
+const readable = sdk.ui.artifactViewerPdf === true
+```
+
+#### Files that open as a page
+
+A file opens as a page when its name ends in `.html`, `.htm`, `.xhtml`, `.xht`,
+`.shtml`, `.mht` or `.mhtml`, or its recorded media type is `text/html`,
+`application/xhtml+xml`, `text/x-server-parsed-html`, `multipart/related` or
+`application/x-mimearchive`. Dots and spaces after the extension are ignored.
+Such a file has no **Download**:
+
+- The card shows **Open preview** when the viewer has a view for the extension.
+  Nothing of the file is loaded or run before the person presses it.
+- With no view, as for `.xhtml` or `.mhtml`, the card says that the file cannot
+  be downloaded or previewed.
+- An output file of a tool in a chat shows its first part as text when LocalAI
+  has it, and otherwise says the same.
+
+`sdk.ui.ArtifactViewer` itself shows a view as soon as the add-on page draws it.
+
+**What an HTML file can do.** Write one self-contained file. Its inline CSS,
+inline `<script>`, inline event handlers, `data:` URIs and `#` anchors work.
+External scripts, styles, images and fonts do not load, and `fetch`, XHR,
+`sendBeacon` and WebSocket are blocked. The viewer removes `<link>`, `<meta>`,
+`<base>`, `<noscript>`, frames, objects, embeds, every `href` that does not
+start with `#`, form and ping addresses, and SVG animations of an `href`. The
+frame has `sandbox="allow-scripts"` only: the scripts cannot read LocalAI's page,
+cookies or storage, the file has no cookies or storage of its own, and forms,
+pop-ups, dialogs and downloads do nothing. A file that opens another page in its
+frame is closed with a message.
+
+**Accepted limit.** A script in the file can still reach the network, for example
+with WebRTC or by navigating its own frame, and so send out what is inside the
+file. Closing the frame afterwards does not undo that request. Do not put in an
+HTML file what must not leave the machine of the person who opens it.
 
 ### Verification
 

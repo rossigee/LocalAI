@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"github.com/mudler/LocalAI/core/services/addons/catalog"
 	"github.com/mudler/LocalAI/core/services/addons/packages"
+	"github.com/mudler/LocalAI/core/services/addons/recovery"
 	addonruntime "github.com/mudler/LocalAI/core/services/addons/runtime"
 	"github.com/mudler/LocalAI/pkg/addons/contract"
 	"github.com/mudler/xlog"
@@ -23,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -45,6 +47,52 @@ var _ = Describe("Runtime lifecycle", func() {
 		// turn loss of ownership into successful empty discovery.
 		_, e = m.ConnectorKinds(ctx)
 		Expect(e).To(MatchError(ErrNotOwner))
+	})
+
+	It("turns on an add-on that waits for its next restart at once", func() {
+		cfg, c, installer := fixture()
+		dir := GinkgoT().TempDir()
+		out, e := exec.Command("go", "build", "-o", filepath.Join(dir, "fixture"), "../../../tests/addons/fixture/cmd").CombinedOutput()
+		Expect(e).NotTo(HaveOccurred(), string(out))
+		data, e := os.ReadFile("../../../tests/addons/fixtures/contracts/service.json")
+		Expect(e).NotTo(HaveOccurred())
+		manifest, e := contract.ParseManifest(data)
+		Expect(e).NotTo(HaveOccurred())
+		manifest.Executable = "fixture"
+		data, e = json.Marshal(packages.PackageReceipt{Directory: dir, Manifest: manifest})
+		Expect(e).NotTo(HaveOccurred())
+		file := filepath.Join(dir, "receipt.json")
+		Expect(os.WriteFile(file, data, 0400)).To(Succeed())
+		m, e := NewManager(ctx, cfg, c, installer, admin)
+		Expect(e).NotTo(HaveOccurred())
+		DeferCleanup(m.Close)
+		m.journal.Addons["sample"] = Status{AddonID: "sample", Installed: true, DesiredEnabled: true, Generation: 1, Generations: []Generation{{Number: 1, Receipt: packages.PackageReceipt{Directory: dir, Manifest: manifest}}}}
+		Expect(m.persist("test")).To(Succeed())
+		limits := contract.DefaultLimits()
+		limits.BackoffInitial, limits.BackoffMax, limits.BackoffAttempts = 10*time.Millisecond, 10*time.Millisecond, 1
+		s, e := addonruntime.NewSupervisor(addonruntime.Config{StateRoot: filepath.Join(cfg.Root, "runtime"), Limits: limits, ReadyTimeout: 5 * time.Second, StableHealth: time.Minute, RetryInterval: time.Hour})
+		Expect(e).NotTo(HaveOccurred())
+		DeferCleanup(func() { Expect(s.Close(ctx)).To(Succeed()) })
+		Expect(m.AttachRuntime(ctx, s)).To(Succeed())
+		running, e := m.Runtime(ctx, "sample")
+		Expect(e).NotTo(HaveOccurred())
+
+		// The process dies and cannot be launched, as on a stalled host.
+		Expect(os.Rename(file, file+".away")).To(Succeed())
+		process, e := os.FindProcess(running.PID)
+		Expect(e).NotTo(HaveOccurred())
+		Expect(process.Kill()).To(Succeed())
+		Eventually(func() int { return s.Attempts("sample") }, 5*time.Second).Should(Equal(2))
+		Expect(os.Rename(file+".away", file)).To(Succeed())
+		list, e := m.Installed(ctx, actor)
+		Expect(e).NotTo(HaveOccurred())
+		Expect(list).To(HaveLen(1))
+		Expect(list[0].State).To(Equal(addonruntime.StateFailed))
+		Expect(list[0].Restarts).To(Equal(2))
+
+		_, e = m.Submit(ctx, actor, LifecycleCommand{OperationID: "retry", AddonID: "sample", Action: "enable", Generation: 1})
+		Expect(e).NotTo(HaveOccurred())
+		Eventually(func() string { return s.State("sample", 1) }, 5*time.Second).Should(Equal(addonruntime.StateRunning))
 	})
 
 	It("executes enabled owner intent on startup and stops on disable and close without forwarder execution", func() {
@@ -418,4 +466,297 @@ var _ = Describe("The cause of a candidate that did not start", func() {
 		Expect(text).NotTo(ContainSubstring("abc123"))
 		Expect(len([]rune(text))).To(BeNumerically("<", 600))
 	})
+})
+
+var _ = Describe("Upgrade of a running add-on whose manifest has an empty list", func() {
+	It("starts the new generation", func() {
+		// The manifest of a shipped add-on with "sorts": [], made runnable
+		// here: the fixture binary stands in for its executable.
+		shipped, e := os.ReadFile("../../../addons/pirateface-search/manifest.json")
+		Expect(e).NotTo(HaveOccurred())
+		manifestFor := func(version string) []byte {
+			var raw map[string]any
+			Expect(json.Unmarshal(shipped, &raw)).To(Succeed())
+			raw["id"], raw["version"], raw["executable"] = "sample", version, "fixture"
+			raw["os"], raw["arch"] = goruntime.GOOS, goruntime.GOARCH
+			b, e := json.Marshal(raw)
+			Expect(e).NotTo(HaveOccurred())
+			Expect(string(b)).To(ContainSubstring(`"sorts":[]`))
+			return b
+		}
+		cfg, c, installer := fixture()
+		installer.Host = contract.HostCompatibility{Host: contract.HostVersion, API: contract.HostAPIVersion, Protocol: contract.HostProtocolVersion, SDK: contract.HostSDKVersion, DataFormat: contract.HostDataFormatVersion, FeatureLevel: contract.HostFeatureLevel, OS: goruntime.GOOS, Arch: goruntime.GOARCH}
+		dir := GinkgoT().TempDir()
+		binary, e := os.ReadFile(func() string {
+			p := filepath.Join(GinkgoT().TempDir(), "fixture")
+			out, e := exec.Command("go", "build", "-o", p, "../../../tests/addons/fixture/cmd").CombinedOutput()
+			Expect(e).NotTo(HaveOccurred(), string(out))
+			return p
+		}())
+		Expect(e).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "fixture"), binary, 0500)).To(Succeed())
+		manifest, e := contract.ParseManifest(manifestFor("1.0.0"))
+		Expect(e).NotTo(HaveOccurred())
+		// Generation 1 is journaled as a restarted owner loads it: decoded
+		// from JSON, so it matches its receipt.json either way. Only the
+		// upgrade takes the receipt that Commit returns.
+		b, e := json.Marshal(packages.PackageReceipt{Directory: dir, Manifest: manifest})
+		Expect(e).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "receipt.json"), b, 0400)).To(Succeed())
+		var receipt packages.PackageReceipt
+		Expect(json.Unmarshal(b, &receipt)).To(Succeed())
+		m, e := NewManager(ctx, cfg, c, installer, admin)
+		Expect(e).NotTo(HaveOccurred())
+		DeferCleanup(m.Close)
+		m.journal.Addons["sample"] = Status{AddonID: "sample", Installed: true, DesiredEnabled: true, Generation: 1, Generations: []Generation{{Number: 1, Receipt: receipt}}}
+		s, e := addonruntime.NewSupervisor(addonruntime.Config{StateRoot: filepath.Join(cfg.Root, "runtime"), Limits: contract.DefaultLimits(), ReadyTimeout: 2 * time.Second, StableHealth: time.Second})
+		Expect(e).NotTo(HaveOccurred())
+		DeferCleanup(func() { Expect(s.Close(ctx)).To(Succeed()) })
+		Expect(m.AttachRuntime(ctx, s)).To(Succeed())
+		old, e := m.Runtime(ctx, "sample")
+		Expect(e).NotTo(HaveOccurred())
+		Expect(old.Generation).To(Equal(uint64(1)))
+
+		var archive bytes.Buffer
+		tw := tar.NewWriter(&archive)
+		for name, data := range map[string][]byte{"manifest.json": manifestFor("2.0.0"), "fixture": binary} {
+			Expect(tw.WriteHeader(&tar.Header{Name: name, Mode: 0755, Size: int64(len(data))})).To(Succeed())
+			_, e = tw.Write(data)
+			Expect(e).NotTo(HaveOccurred())
+		}
+		Expect(tw.Close()).To(Succeed())
+		artifact := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(archive.Bytes()) }))
+		DeferCleanup(artifact.Close)
+		release := catalog.Release{ID: "sample", Name: "Sample", Version: "2.0.0", Artifact: artifact.URL + "/package.tar", Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(archive.Bytes())), OS: manifest.OS, Arch: manifest.Arch}
+		library := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = catalog.WriteIndex(w, []catalog.Release{release})
+		}))
+		DeferCleanup(library.Close)
+		Expect(c.Sources.Save(ctx, actor, catalog.Source{ID: "test", Removed: true})).To(Succeed())
+		Expect(c.Sources.Save(ctx, actor, catalog.Source{ID: "upgrade", Name: "Upgrade", URL: library.URL, Enabled: true, AllowLoopbackHTTP: true})).To(Succeed())
+		_, e = c.Sources.Refresh(ctx, "upgrade")
+		Expect(e).NotTo(HaveOccurred())
+
+		_, e = m.Submit(ctx, actor, LifecycleCommand{OperationID: "upgrade-empty-list", AddonID: "sample", Action: "upgrade", SourceID: "upgrade", Version: "2.0.0"})
+		Expect(e).NotTo(HaveOccurred())
+		Expect(m.journal.Addons["sample"].Generation).To(Equal(uint64(2)))
+		now, e := m.Runtime(ctx, "sample")
+		Expect(e).NotTo(HaveOccurred())
+		Expect(now.Generation).To(Equal(uint64(2)))
+		Expect(now.PID).NotTo(Equal(old.PID))
+	})
+})
+
+var _ = Describe("Restart after an upgrade whose candidate does not start", func() {
+	It("removes the package of the failed candidate and keeps the running add-on", func() {
+		cfg, c, installer := fixture()
+		dir := filepath.Join(cfg.Root, "packages", "package-stage-1")
+		Expect(os.MkdirAll(dir, 0700)).To(Succeed())
+		out, e := exec.Command("go", "build", "-o", filepath.Join(dir, "fixture"), "../../../tests/addons/fixture/cmd").CombinedOutput()
+		Expect(e).NotTo(HaveOccurred(), string(out))
+		b, e := os.ReadFile("../../../tests/addons/fixtures/contracts/service.json")
+		Expect(e).NotTo(HaveOccurred())
+		manifest, e := contract.ParseManifest(b)
+		Expect(e).NotTo(HaveOccurred())
+		manifest.Executable = "fixture"
+		b, e = json.Marshal(packages.PackageReceipt{Directory: dir, Manifest: manifest})
+		Expect(e).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "receipt.json"), b, 0400)).To(Succeed())
+		var receipt packages.PackageReceipt
+		Expect(json.Unmarshal(b, &receipt)).To(Succeed())
+		m, e := NewManager(ctx, cfg, c, installer, admin)
+		Expect(e).NotTo(HaveOccurred())
+		DeferCleanup(m.Close)
+		m.journal.Addons["sample"] = Status{AddonID: "sample", Installed: true, DesiredEnabled: true, Generation: 1, Generations: []Generation{{Number: 1, Receipt: receipt}}}
+		runtimeConfig := addonruntime.Config{StateRoot: filepath.Join(cfg.Root, "runtime"), Limits: contract.DefaultLimits(), ReadyTimeout: 2 * time.Second, StableHealth: time.Second}
+		s, e := addonruntime.NewSupervisor(runtimeConfig)
+		Expect(e).NotTo(HaveOccurred())
+		Expect(m.AttachRuntime(ctx, s)).To(Succeed())
+
+		manifest.Version = "2.0.0"
+		manifestBytes, e := json.Marshal(manifest)
+		Expect(e).NotTo(HaveOccurred())
+		var archive bytes.Buffer
+		tw := tar.NewWriter(&archive)
+		for name, data := range map[string][]byte{"manifest.json": manifestBytes, "fixture": []byte("#!/bin/sh\nexit 3\n")} {
+			Expect(tw.WriteHeader(&tar.Header{Name: name, Mode: 0755, Size: int64(len(data))})).To(Succeed())
+			_, e = tw.Write(data)
+			Expect(e).NotTo(HaveOccurred())
+		}
+		Expect(tw.Close()).To(Succeed())
+		artifact := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(archive.Bytes()) }))
+		DeferCleanup(artifact.Close)
+		release := catalog.Release{ID: "sample", Name: "Sample", Version: "2.0.0", Artifact: artifact.URL + "/package.tar", Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(archive.Bytes())), OS: manifest.OS, Arch: manifest.Arch}
+		library := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = catalog.WriteIndex(w, []catalog.Release{release})
+		}))
+		DeferCleanup(library.Close)
+		Expect(c.Sources.Save(ctx, actor, catalog.Source{ID: "test", Removed: true})).To(Succeed())
+		Expect(c.Sources.Save(ctx, actor, catalog.Source{ID: "upgrade", Name: "Upgrade", URL: library.URL, Enabled: true, AllowLoopbackHTTP: true})).To(Succeed())
+		_, e = c.Sources.Refresh(ctx, "upgrade")
+		Expect(e).NotTo(HaveOccurred())
+
+		_, e = m.Submit(ctx, actor, LifecycleCommand{OperationID: "upgrade-bad-candidate", AddonID: "sample", Action: "upgrade", SourceID: "upgrade", Version: "2.0.0"})
+		Expect(e).To(MatchError(ErrOperationFailed))
+		candidates := func() []string {
+			entries, e := os.ReadDir(filepath.Join(cfg.Root, "packages"))
+			Expect(e).NotTo(HaveOccurred())
+			var out []string
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), "package-") && entry.Name() != "package-stage-1" {
+					out = append(out, entry.Name())
+				}
+			}
+			return out
+		}
+		Expect(candidates()).To(HaveLen(1))
+		Expect(m.Close()).To(Succeed())
+
+		m, e = NewManager(ctx, cfg, c, installer, admin)
+		Expect(e).NotTo(HaveOccurred())
+		DeferCleanup(m.Close)
+		Expect(m.Reconcile(ctx)).To(Succeed())
+		Expect(candidates()).To(BeEmpty())
+		s, e = addonruntime.NewSupervisor(runtimeConfig)
+		Expect(e).NotTo(HaveOccurred())
+		Expect(m.AttachRuntime(ctx, s)).To(Succeed())
+		now, e := m.Runtime(ctx, "sample")
+		Expect(e).NotTo(HaveOccurred())
+		Expect(now.Generation).To(Equal(uint64(1)))
+		Expect(filepath.Join(dir, "fixture")).To(BeAnExistingFile())
+	})
+})
+
+var _ = Describe("upgrade isolation", func() {
+	DescribeTable("keeps a second service available", func(outcome string) {
+		r := newUpdateRig(false)
+		m := r.m
+		dir := GinkgoT().TempDir()
+		binary := filepath.Join(dir, "fixture")
+		out, err := exec.Command("go", "build", "-o", binary, "../../../tests/addons/fixture/cmd").CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), string(out))
+		launch := fmt.Sprintf("exec %q \"$@\"\n", binary)
+		for _, id := range []string{"sample", "other"} {
+			r.lib.publishAs(id, "1.2.3", "", "#!/bin/sh\n"+launch, catalog.Requirements{})
+		}
+		// The child signals before it reads the startup handshake. It cannot
+		// become ready until the unrelated client has received a real reply.
+		entered, release := filepath.Join(dir, "entered"), filepath.Join(dir, "release")
+		gate := fmt.Sprintf("#!/bin/sh\ntouch %q\nwhile [ ! -f %q ]; do sleep .01; done\n", entered, release)
+		if outcome == "rollback" {
+			launch = "exit 3\n"
+		}
+		r.lib.publish("2.0.0", "", gate+launch, catalog.Requirements{})
+		r.lib.refresh()
+		s, err := addonruntime.NewSupervisor(addonruntime.Config{StateRoot: filepath.Join(r.cfg.Root, "runtime"), Limits: contract.DefaultLimits(), ReadyTimeout: 10 * time.Second, StableHealth: time.Second})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(m.AttachRuntime(ctx, s)).To(Succeed())
+		for _, id := range []string{"sample", "other"} {
+			for _, action := range []string{"install", "enable"} {
+				cmd := command(action+"-"+id, action)
+				cmd.AddonID = id
+				_, err = m.Submit(ctx, actor, cmd)
+				Expect(err).NotTo(HaveOccurred())
+			}
+		}
+		data := filepath.Join(r.cfg.Root, "data", "sample")
+		if outcome != "plain" {
+			Expect(os.MkdirAll(data, 0700)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(data, "retained"), []byte("last good"), 0600)).To(Succeed())
+		}
+		backup, resume := make(chan struct{}), make(chan struct{})
+		defer func() {
+			select {
+			case <-resume:
+			default:
+				close(resume)
+			}
+			_ = os.WriteFile(release, nil, 0600)
+		}()
+		var policy recovery.PolicyPort = &upgradePolicy{exporting: func() { close(backup); <-resume }}
+		if outcome == "failed backup" {
+			policy = &failingExport{}
+		}
+		rec, err := recovery.New(recovery.Config{Root: r.cfg.Root, Host: m.RecoveryHost(), Policy: policy, Admin: admin})
+		Expect(err).NotTo(HaveOccurred())
+		m.SetRecovery(rec)
+		cmd := command("upgrade-a", "upgrade")
+		cmd.Version = "2.0.0"
+		_, err = m.SubmitUpgrade(ctx, actor, cmd)
+		Expect(err).NotTo(HaveOccurred())
+		check := func() {
+			GinkgoHelper()
+			done := make(chan error, 1)
+			go func() {
+				st, e := m.Status(ctx, "other")
+				if e == nil {
+					_, e = m.DeclaredCapabilities(ctx, "other", st.Generation)
+				}
+				if e == nil {
+					var current addonruntime.Instance
+					current, e = m.Runtime(ctx, "other")
+					if e == nil {
+						_, e = current.Client.Read(ctx, contract.Envelope{Request: contract.Request{AddonID: "other", Generation: 1, OperationID: "read", Action: "read", Arguments: json.RawMessage(`{}`)}, Authority: contract.Authority{Actor: actor, Scope: "read", ExpiresAt: time.Now().Add(time.Minute)}})
+					}
+				}
+				done <- e
+			}()
+			Eventually(done, 2*time.Second).Should(Receive(BeNil()))
+			_, err := rec.Backup(ctx, "sample")
+			Expect(err).To(MatchError(recovery.ErrBusy))
+			info, err := m.RecoveryHost().Info(ctx, "other")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(info.Running).To(BeTrue())
+			replay, err := m.SubmitUpgrade(ctx, actor, cmd)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(replay.Phase).To(Equal("running"))
+			other := cmd
+			other.OperationID = "conflicting"
+			_, err = m.SubmitUpgrade(ctx, actor, other)
+			Expect(err).To(MatchError(ErrConflict))
+		}
+		if outcome != "plain" && outcome != "failed backup" {
+			Eventually(backup, 5*time.Second).Should(BeClosed())
+			check()
+			// A second durable queue write must survive A's publication.
+			queued := command("queued-b", "upgrade")
+			queued.AddonID = "other"
+			queued.Approval = &HostApproval{Digest: "unpinned"}
+			_, err = m.AcceptInstall(ctx, actor, queued)
+			Expect(err).NotTo(HaveOccurred())
+			close(resume)
+		}
+		if outcome != "failed backup" {
+			Eventually(entered, 5*time.Second).Should(BeAnExistingFile())
+			check()
+			Expect(os.WriteFile(release, nil, 0600)).To(Succeed())
+		}
+		phase, want := "completed", uint64(2)
+		if outcome == "rollback" || outcome == "failed backup" {
+			phase, want = "failed", 1
+		}
+		Eventually(func() string { op, _ := m.OperationStatus(ctx, actor, cmd.OperationID); return op.Phase }, 5*time.Second).Should(Equal(phase))
+		m.upgradeWG.Wait()
+		current, err := m.Runtime(ctx, "sample")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(current.Generation).To(Equal(want))
+		if outcome != "plain" && outcome != "failed backup" {
+			_, err = m.DropAccepted(ctx, actor, "queued-b")
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(m.Close()).To(Succeed())
+		reopened := open(r.cfg, m.catalog, m.installer)
+		Expect(reopened.Reconcile(ctx)).To(Succeed())
+		for id, generation := range map[string]uint64{"sample": want, "other": 1} {
+			st, err := reopened.Status(ctx, id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(st.Generation).To(Equal(generation))
+			Expect(st.DesiredEnabled).To(BeTrue())
+		}
+		if outcome != "plain" && outcome != "failed backup" {
+			op, err := reopened.OperationStatus(ctx, actor, "queued-b")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(op.FailureCode).To(Equal(FailureCancelled))
+		}
+	}, Entry("during verified backup and candidate startup", "success"), Entry("on startup failure and rollback", "rollback"), Entry("on failed backup", "failed backup"), Entry("during startup without recovery", "plain"))
 })

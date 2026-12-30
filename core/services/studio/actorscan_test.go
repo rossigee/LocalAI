@@ -47,6 +47,8 @@ var actorAllowlist = map[string]string{
 	"contextturn.go:homeReader.ReadFile":                                "the host reads the user's notes at paths the loader builds from the chat record, never from the model; the chat's fence is not widened",
 	"service.go:New":                                                    "the administrator of the change feed and the trigger watcher",
 	"../../application/studio_files.go:Application.initStudioTextIndex": "the administrator of the text index",
+	"../../application/plugins.go:newPluginsService":                    "the administrator writes the plugin packages, which no chat writes",
+	"plugincommands.go:Service.readPackageFile":                         "reads a file of a plugin package that contributes to the chat; the user reads every package and the path comes from the stored model, never from the model",
 	// Folder operations of a paired client: the grant of its key bounds them, not a chat.
 	"../addons/hostops/engine_client_folders.go:ClientFolderHost.fence":        "looks up the one granted folder, then returns the owner's actor fenced to that folder node; the path was checked against the key's grant first",
 	"../addons/hostops/engine_client_folders.go:ClientFolderHost.ensureFolder": "makes the write folder that the key's grant names, as the owner; no chat is involved and the model never chooses the path",
@@ -107,6 +109,10 @@ var viewAllowlist = map[string]string{
 	// own actor still has on each mount of the turn's view, to stop a turn
 	// that lost a folder. Nothing it builds is handed to a turn.
 	"folderaccess.go:Service.narrowed": "re-checks the mounts of a running turn after an owner revoked a folder",
+	// No turn has it. The tools built on it lose their Run in addonRunPreview;
+	// tool.call runs one that only reads. Its fence is that of chatAccess
+	// without the chat folder, which is not made for it.
+	"addonrun.go:Service.previewAccess": "builds the fenced access under which the tools of a run are listed for the person, and one that only reads is called",
 	// Not converted yet: each is the work of a later lane of the agent folder
 	// plan, and must take the chat's access there.
 }
