@@ -238,6 +238,7 @@ trigger and the binding stay, and work again when the feature is given back.
 |---|---|---|
 | `LOCALAI_AUTH` | `false` | Enable user authentication and authorization |
 | `LOCALAI_AUTH_DATABASE_URL` | `{DataPath}/database.db` | Database URL - `postgres://...` for PostgreSQL, or a file path for SQLite |
+| `LOCALAI_AUTH_DATABASE_MAX_CONNS` | `40` | Most connections LocalAI opens to PostgreSQL. Further requests wait for a free one. SQLite ignores it |
 | `GITHUB_CLIENT_ID` | | GitHub OAuth App Client ID (auto-enables auth when set) |
 | `GITHUB_CLIENT_SECRET` | | GitHub OAuth App Client Secret |
 | `LOCALAI_GITHUB_ALLOWED_ORGS` | | Comma-separated GitHub org logins (`--github-allowed-orgs`). When set, GitHub sign-in needs an active membership of at least one of them, checked at every sign-in. Adds the `read:org` scope. See [Limit GitHub sign-in to organizations](#limit-github-sign-in-to-organizations) |
