@@ -32,6 +32,24 @@ field in the manifest says where to check.
   then force-updates `origin/develop` with `--force-with-lease`. On a conflict it
   stops, prints the files, and pushes nothing.
 
+## Workflows
+
+- `.github/workflows/upstream-watch.yml`: runs daily at 06:17 UTC, or by hand.
+  Runs `status.sh` on `develop` and writes the report to the open issue labelled
+  `fork-status`, creating it if needed. It never pushes to a branch.
+- `.github/workflows/rebuild-develop.yml`: started by hand only. Runs
+  `rebuild-develop.sh --push`. It does **not** rebase the PR branches.
+
+## LocalAI agents
+
+The `localai-fork-status`, `localai-fork-triage` and `localai-fork-reviewer`
+agents report on and triage the fork. None of them rebases or rebuilds; that is
+the operator's job, following this file.
+
+The agents learn the procedure from the `localai-fork-branching` skill, kept with
+their definitions in our private GitOps configuration. Change that skill whenever
+the branch model or a procedure here changes.
+
 ## Procedures
 
 ### Rebuild develop
@@ -71,8 +89,8 @@ resolve a conflict by editing `develop`.
 
 - Force-update `develop` only via `rebuild-develop.sh --push` (backup tag +
   `--force-with-lease`). Never push a `develop-next` remote branch.
-- `develop-ci` may be rewritten, but never deleted. Its protection allows force
-  pushes and blocks deletion when that is enabled for resets.
+- Never delete or force-push `develop-ci`. Its branch protection disables both.
+  Change it through a pull request.
 - Keep `backup/*` snapshots until a promoted tag has been verified.
 - No AI attribution in commits or PRs.
 - Every build passes the Go build with the tags `nosqlite,purego_utp`, plus
