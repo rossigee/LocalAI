@@ -61,3 +61,6 @@ branches:
   - name: fix/mcp-distributed-server-selection-clean
     description: "Apply the chosen MCP servers on agent workers, not every server of the model."
     upstream_pr: null
+  - name: fix/auth-db-pool-limit
+    description: "Bound the PostgreSQL connection pool, so that a stall cannot take every slot of a shared server."
+    upstream_pr: null
