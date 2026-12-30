@@ -33,11 +33,36 @@ func isLockTimeout(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.SQLState() == "55P03"
 }
 
+// DefaultPostgresMaxConns bounds the connection pool of the PostgreSQL
+// database. database/sql opens connections without limit by default, so one
+// slow spell could take every slot of a server that other services share. It
+// leaves ample room above the connections that leader locks hold for good.
+const DefaultPostgresMaxConns = 40
+
+// Option configures InitDB.
+type Option func(*options)
+
+type options struct{ maxConns int }
+
+// WithMaxConns limits the open connections to PostgreSQL. A value below one
+// keeps DefaultPostgresMaxConns. SQLite keeps the settings of pkg/sqlitedb.
+func WithMaxConns(n int) Option {
+	return func(o *options) {
+		if n > 0 {
+			o.maxConns = n
+		}
+	}
+}
+
 // InitDB initializes the auth database. If databaseURL starts with "postgres://"
 // or "postgresql://", it connects to PostgreSQL; otherwise it treats the value
 // as a SQLite file path (use ":memory:" for in-memory).
 // SQLite support requires building with the "auth" build tag (CGO).
-func InitDB(databaseURL string) (*gorm.DB, error) {
+func InitDB(databaseURL string, opts ...Option) (*gorm.DB, error) {
+	o := options{maxConns: DefaultPostgresMaxConns}
+	for _, opt := range opts {
+		opt(&o)
+	}
 	var db *gorm.DB
 	var err error
 	cfg := &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)}
@@ -49,6 +74,13 @@ func InitDB(databaseURL string) (*gorm.DB, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to open auth database: %w", err)
+	}
+	if isPostgres {
+		sqlDB, err := db.DB()
+		if err != nil {
+			return nil, fmt.Errorf("failed to access auth database pool: %w", err)
+		}
+		sqlDB.SetMaxOpenConns(o.maxConns)
 	}
 
 	// prepare runs every startup schema step: the table migrations, the
