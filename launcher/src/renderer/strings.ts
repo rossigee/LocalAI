@@ -399,6 +399,7 @@ export const S = {
     'auth-legacy-owner-email': { label: 'Owner of existing data', help: 'Account that keeps what was created before sign-in was on.' },
     'default-api-key-expiry': { label: 'New keys expire after', help: 'For example 90d or 1y. Empty means never.', defaultText: 'never' },
     'auth-database-url': { label: 'Accounts database', help: 'A PostgreSQL address or a file path. Default is a local file.' },
+    'auth-database-max-conns': { label: 'Database connections', help: 'Most connections to a PostgreSQL accounts database.', defaultText: '40' },
     'auth-api-key-hmac-secret': { label: 'Key hashing secret', help: 'Generated for you if empty.' },
     'git-hub-client-id': { label: 'GitHub client ID', help: 'From your GitHub OAuth app. Turns sign-in on.' },
     'git-hub-client-secret': { label: 'GitHub client secret', help: 'From the same app.' },
