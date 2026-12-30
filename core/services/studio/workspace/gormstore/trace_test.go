@@ -3,8 +3,9 @@ package gormstore
 import (
 	"context"
 	"path/filepath"
-	"strings"
-	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 
 	"github.com/mudler/LocalAI/pkg/sqlitedb"
 	"go.opentelemetry.io/otel"
@@ -16,27 +17,6 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-func setupWorkspaceTrace(t *testing.T) (*conn, *tracetest.SpanRecorder) {
-	t.Helper()
-	sr := tracetest.NewSpanRecorder()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
-	prev := otel.GetTracerProvider()
-	otel.SetTracerProvider(tp)
-	t.Cleanup(func() {
-		otel.SetTracerProvider(prev)
-		_ = tp.Shutdown(context.Background())
-	})
-	gdb, err := sqlitedb.Open(filepath.Join(t.TempDir(), "ws.db"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatalf("open database: %v", err)
-	}
-	raw, err := gdb.DB()
-	if err != nil {
-		t.Fatalf("raw handle: %v", err)
-	}
-	return &conn{DB: raw, d: sqliteDialect}, sr
-}
-
 func attrOf(s sdktrace.ReadOnlySpan, key string) (attribute.Value, bool) {
 	for _, a := range s.Attributes() {
 		if string(a.Key) == key {
@@ -46,85 +26,81 @@ func attrOf(s sdktrace.ReadOnlySpan, key string) (attribute.Value, bool) {
 	return attribute.Value{}, false
 }
 
-func TestWorkspaceQueriesAreChildSpansOfTheRequest(t *testing.T) {
-	c, sr := setupWorkspaceTrace(t)
-	ctx, parent := otel.Tracer("test").Start(context.Background(), "GET /api/chats/pages")
+var _ = Describe("workspace query spans", func() {
+	var (
+		c  *conn
+		sr *tracetest.SpanRecorder
+	)
 
-	if _, err := c.ExecContext(ctx, "CREATE TABLE t (id INTEGER, secret TEXT)"); err != nil {
-		t.Fatalf("exec: %v", err)
-	}
-	if _, err := c.ExecContext(ctx, "INSERT INTO t (id, secret) VALUES (?, ?)", 7, "hunter2"); err != nil {
-		t.Fatalf("insert: %v", err)
-	}
-	var got string
-	if err := c.QueryRowContext(ctx, "SELECT secret FROM t WHERE id = ?", 7).Scan(&got); err != nil {
-		t.Fatalf("row: %v", err)
-	}
-	rows, err := c.QueryContext(ctx, "SELECT id FROM t")
-	if err != nil {
-		t.Fatalf("query: %v", err)
-	}
-	rows.Close()
+	BeforeEach(func() {
+		sr = tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+		prev := otel.GetTracerProvider()
+		otel.SetTracerProvider(tp)
+		DeferCleanup(func() {
+			otel.SetTracerProvider(prev)
+			Expect(tp.Shutdown(context.Background())).To(Succeed())
+		})
+		gdb, err := sqlitedb.Open(filepath.Join(GinkgoT().TempDir(), "ws.db"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+		Expect(err).NotTo(HaveOccurred())
+		raw, err := gdb.DB()
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(raw.Close)
+		c = &conn{DB: raw, d: sqliteDialect}
+	})
 
-	parent.End()
-	spans := sr.Ended()
-	byName := map[string]sdktrace.ReadOnlySpan{}
-	for _, s := range spans {
-		byName[s.Name()] = s
-	}
-	for _, name := range []string{"db create workspace", "db insert workspace", "db select workspace"} {
-		s, ok := byName[name]
-		if !ok {
-			t.Fatalf("no span %q; recorded %d spans", name, len(spans))
-		}
-		if s.Parent().SpanID() != parent.SpanContext().SpanID() {
-			t.Errorf("%s is not a child of the request span", name)
-		}
-		if s.SpanKind().String() != "client" {
-			t.Errorf("%s kind = %s, want client", name, s.SpanKind())
-		}
-	}
-	if got != "hunter2" {
-		t.Fatalf("scanned %q", got)
-	}
-}
+	It("are children of the request span", func() {
+		ctx, parent := otel.Tracer("test").Start(context.Background(), "GET /api/chats/pages")
 
-func TestWorkspaceSpansRecordNoSQLOrValues(t *testing.T) {
-	c, sr := setupWorkspaceTrace(t)
-	ctx := context.Background()
-	if _, err := c.ExecContext(ctx, "CREATE TABLE t (secret TEXT)"); err != nil {
-		t.Fatalf("exec: %v", err)
-	}
-	if _, err := c.ExecContext(ctx, "INSERT INTO t (secret) VALUES (?)", "hunter2"); err != nil {
-		t.Fatalf("insert: %v", err)
-	}
-	for _, s := range sr.Ended() {
-		for _, a := range s.Attributes() {
-			if strings.Contains(a.Value.Emit(), "hunter2") || strings.Contains(a.Value.Emit(), "CREATE TABLE") {
-				t.Errorf("span %q carries request content in %s", s.Name(), a.Key)
+		_, err := c.ExecContext(ctx, "CREATE TABLE t (id INTEGER, secret TEXT)")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = c.ExecContext(ctx, "INSERT INTO t (id, secret) VALUES (?, ?)", 7, "hunter2")
+		Expect(err).NotTo(HaveOccurred())
+		var got string
+		Expect(c.QueryRowContext(ctx, "SELECT secret FROM t WHERE id = ?", 7).Scan(&got)).To(Succeed())
+		Expect(got).To(Equal("hunter2"))
+		rows, err := c.QueryContext(ctx, "SELECT id FROM t")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rows.Close()).To(Succeed())
+
+		parent.End()
+		byName := map[string]sdktrace.ReadOnlySpan{}
+		for _, s := range sr.Ended() {
+			byName[s.Name()] = s
+		}
+		for _, name := range []string{"db create workspace", "db insert workspace", "db select workspace"} {
+			Expect(byName).To(HaveKey(name))
+			s := byName[name]
+			Expect(s.Parent().SpanID()).To(Equal(parent.SpanContext().SpanID()), "%s is not a child of the request span", name)
+			Expect(s.SpanKind().String()).To(Equal("client"), "kind of %s", name)
+		}
+	})
+
+	It("record no SQL text or values", func() {
+		ctx := context.Background()
+		_, err := c.ExecContext(ctx, "CREATE TABLE t (secret TEXT)")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = c.ExecContext(ctx, "INSERT INTO t (secret) VALUES (?)", "hunter2")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sr.Ended()).NotTo(BeEmpty())
+		for _, s := range sr.Ended() {
+			for _, a := range s.Attributes() {
+				Expect(a.Value.Emit()).NotTo(Or(ContainSubstring("hunter2"), ContainSubstring("CREATE TABLE")),
+					"span %q carries request content in %s", s.Name(), a.Key)
 			}
 		}
-	}
-}
+	})
 
-func TestWorkspaceFailedQueryRecordsErrorTypeOnly(t *testing.T) {
-	c, sr := setupWorkspaceTrace(t)
-	if _, err := c.ExecContext(context.Background(), "SELECT * FROM missing_table"); err == nil {
-		t.Fatal("expected an error for a missing table")
-	}
-	spans := sr.Ended()
-	if len(spans) != 1 {
-		t.Fatalf("want 1 span, got %d", len(spans))
-	}
-	s := spans[0]
-	if s.Status().Code != codes.Error {
-		t.Errorf("status = %v, want error", s.Status().Code)
-	}
-	v, ok := attrOf(s, "error.type")
-	if !ok || v.AsString() == "" {
-		t.Errorf("error.type missing")
-	}
-	if strings.Contains(s.Status().Description, "missing_table") {
-		t.Errorf("status description carries the error message")
-	}
-}
+	It("record only the error type of a failed query", func() {
+		_, err := c.ExecContext(context.Background(), "SELECT * FROM missing_table")
+		Expect(err).To(HaveOccurred())
+		spans := sr.Ended()
+		Expect(spans).To(HaveLen(1))
+		s := spans[0]
+		Expect(s.Status().Code).To(Equal(codes.Error))
+		v, ok := attrOf(s, "error.type")
+		Expect(ok).To(BeTrue(), "error.type missing")
+		Expect(v.AsString()).NotTo(BeEmpty())
+		Expect(s.Status().Description).NotTo(ContainSubstring("missing_table"))
+	})
+})
