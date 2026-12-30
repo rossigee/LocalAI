@@ -13922,6 +13922,12 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "string",
+                        "description": "an administrator only: act on this user's skills",
+                        "name": "user_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
                         "description": "a chat id, to apply its switches",
                         "name": "chat",
                         "in": "query"
@@ -32186,8 +32192,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "generation": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "hostOperations": {
                     "$ref": "#/definitions/hostops.RequestSummary"
@@ -35112,14 +35117,14 @@ const docTemplate = `{
         "enginesettings.Capability": {
             "type": "string",
             "enum": [
-                "drafting",
                 "command-line",
-                "tensor-placement"
+                "tensor-placement",
+                "drafting"
             ],
             "x-enum-varnames": [
-                "CapabilityDrafting",
                 "CapabilityCommandLine",
-                "CapabilityTensorPlacement"
+                "CapabilityTensorPlacement",
+                "CapabilityDrafting"
             ]
         },
         "enginesettings.Choice": {
@@ -36094,29 +36099,6 @@ const docTemplate = `{
                 "Matches": "an RE2 pattern",
                 "WithinLast": "Value is a span: a Go duration or a number of days (\"3d\")"
             },
-            "x-enum-descriptions": [
-                "",
-                "",
-                "text",
-                "",
-                "",
-                "",
-                "an RE2 pattern",
-                "number",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "yes/no",
-                "",
-                "time",
-                "",
-                "Value is a span: a Go duration or a number of days (\"3d\")",
-                "",
-                "list",
-                "the number of items, compared with Condition.Cmp"
-            ],
             "x-enum-varnames": [
                 "Exists",
                 "NotExists",
@@ -44557,8 +44539,7 @@ const docTemplate = `{
                 "breakdown": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "integer",
-                        "format": "int64"
+                        "type": "integer"
                     }
                 },
                 "total": {
@@ -44603,7 +44584,6 @@ const docTemplate = `{
         },
         "proto.StatusResponse_State": {
             "type": "integer",
-            "format": "int32",
             "enum": [
                 0,
                 1,
@@ -53292,6 +53272,14 @@ const docTemplate = `{
         "schema.ChatsProject": {
             "type": "object",
             "properties": {
+                "access": {
+                    "description": "Access declares OIDC group access grants for the project.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/schema.ChatsProjectAccess"
+                        }
+                    ]
+                },
                 "agent_count": {
                     "description": "AgentCount is the number of saved agents that belong to the project.",
                     "type": "integer"
@@ -53344,6 +53332,29 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "updated": {
+                    "type": "string"
+                }
+            }
+        },
+        "schema.ChatsProjectAccess": {
+            "type": "object",
+            "properties": {
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/schema.ChatsProjectAccessGrant"
+                    }
+                }
+            }
+        },
+        "schema.ChatsProjectAccessGrant": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "description": "read or write",
+                    "type": "string"
+                },
+                "name": {
                     "type": "string"
                 }
             }
@@ -53610,6 +53621,9 @@ const docTemplate = `{
         "schema.ChatsProjectWrite": {
             "type": "object",
             "properties": {
+                "access": {
+                    "$ref": "#/definitions/schema.ChatsProjectAccess"
+                },
                 "attached": {
                     "$ref": "#/definitions/schema.ChatsProjectDefaults"
                 },
@@ -58183,8 +58197,7 @@ const docTemplate = `{
                 "emotion": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float32"
+                        "type": "number"
                     }
                 },
                 "face_confidence": {
@@ -58193,8 +58206,7 @@ const docTemplate = `{
                 "gender": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float32"
+                        "type": "number"
                     }
                 },
                 "is_real": {
@@ -58204,8 +58216,7 @@ const docTemplate = `{
                 "race": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float32"
+                        "type": "number"
                     }
                 },
                 "region": {
@@ -58660,8 +58671,7 @@ const docTemplate = `{
                     "items": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -58671,8 +58681,7 @@ const docTemplate = `{
                     "items": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -58682,8 +58691,7 @@ const docTemplate = `{
                     "items": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -58693,8 +58701,7 @@ const docTemplate = `{
                     "items": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -58704,8 +58711,7 @@ const docTemplate = `{
                     "items": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 }
@@ -58741,8 +58747,7 @@ const docTemplate = `{
                     "items": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float32"
+                            "type": "number"
                         }
                     }
                 }
@@ -59767,8 +59772,7 @@ const docTemplate = `{
                 "category_scores": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float64"
+                        "type": "number"
                     }
                 },
                 "flagged": {
@@ -60342,8 +60346,7 @@ const docTemplate = `{
                     "description": "Map of token IDs to bias values (-100 to 100)",
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float64"
+                        "type": "number"
                     }
                 },
                 "logprobs": {
@@ -60624,8 +60627,7 @@ const docTemplate = `{
                     "description": "OpenAI-compatible extensions (not in Open Responses spec)",
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float64"
+                        "type": "number"
                     }
                 },
                 "max_output_tokens": {
@@ -61956,8 +61958,7 @@ const docTemplate = `{
                 "probabilities": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float64"
+                        "type": "number"
                     }
                 },
                 "score": {
@@ -62017,8 +62018,7 @@ const docTemplate = `{
                 "spread": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float64"
+                        "type": "number"
                     }
                 }
             }
@@ -62041,8 +62041,7 @@ const docTemplate = `{
                 "probabilities": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float64"
+                        "type": "number"
                     }
                 }
             }
@@ -62518,8 +62517,7 @@ const docTemplate = `{
                 "emotion": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float32"
+                        "type": "number"
                     }
                 },
                 "end": {
@@ -62528,8 +62526,7 @@ const docTemplate = `{
                 "gender": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float32"
+                        "type": "number"
                     }
                 },
                 "start": {

@@ -13919,6 +13919,12 @@
                 "parameters": [
                     {
                         "type": "string",
+                        "description": "an administrator only: act on this user's skills",
+                        "name": "user_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
                         "description": "a chat id, to apply its switches",
                         "name": "chat",
                         "in": "query"
@@ -32183,8 +32189,7 @@
                     "type": "string"
                 },
                 "generation": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "hostOperations": {
                     "$ref": "#/definitions/hostops.RequestSummary"
@@ -35109,14 +35114,14 @@
         "enginesettings.Capability": {
             "type": "string",
             "enum": [
-                "drafting",
                 "command-line",
-                "tensor-placement"
+                "tensor-placement",
+                "drafting"
             ],
             "x-enum-varnames": [
-                "CapabilityDrafting",
                 "CapabilityCommandLine",
-                "CapabilityTensorPlacement"
+                "CapabilityTensorPlacement",
+                "CapabilityDrafting"
             ]
         },
         "enginesettings.Choice": {
@@ -36091,29 +36096,6 @@
                 "Matches": "an RE2 pattern",
                 "WithinLast": "Value is a span: a Go duration or a number of days (\"3d\")"
             },
-            "x-enum-descriptions": [
-                "",
-                "",
-                "text",
-                "",
-                "",
-                "",
-                "an RE2 pattern",
-                "number",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "yes/no",
-                "",
-                "time",
-                "",
-                "Value is a span: a Go duration or a number of days (\"3d\")",
-                "",
-                "list",
-                "the number of items, compared with Condition.Cmp"
-            ],
             "x-enum-varnames": [
                 "Exists",
                 "NotExists",
@@ -44554,8 +44536,7 @@
                 "breakdown": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "integer",
-                        "format": "int64"
+                        "type": "integer"
                     }
                 },
                 "total": {
@@ -44600,7 +44581,6 @@
         },
         "proto.StatusResponse_State": {
             "type": "integer",
-            "format": "int32",
             "enum": [
                 0,
                 1,
@@ -53289,6 +53269,14 @@
         "schema.ChatsProject": {
             "type": "object",
             "properties": {
+                "access": {
+                    "description": "Access declares OIDC group access grants for the project.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/schema.ChatsProjectAccess"
+                        }
+                    ]
+                },
                 "agent_count": {
                     "description": "AgentCount is the number of saved agents that belong to the project.",
                     "type": "integer"
@@ -53341,6 +53329,29 @@
                     "type": "string"
                 },
                 "updated": {
+                    "type": "string"
+                }
+            }
+        },
+        "schema.ChatsProjectAccess": {
+            "type": "object",
+            "properties": {
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/schema.ChatsProjectAccessGrant"
+                    }
+                }
+            }
+        },
+        "schema.ChatsProjectAccessGrant": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "description": "read or write",
+                    "type": "string"
+                },
+                "name": {
                     "type": "string"
                 }
             }
@@ -53607,6 +53618,9 @@
         "schema.ChatsProjectWrite": {
             "type": "object",
             "properties": {
+                "access": {
+                    "$ref": "#/definitions/schema.ChatsProjectAccess"
+                },
                 "attached": {
                     "$ref": "#/definitions/schema.ChatsProjectDefaults"
                 },
@@ -58180,8 +58194,7 @@
                 "emotion": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float32"
+                        "type": "number"
                     }
                 },
                 "face_confidence": {
@@ -58190,8 +58203,7 @@
                 "gender": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float32"
+                        "type": "number"
                     }
                 },
                 "is_real": {
@@ -58201,8 +58213,7 @@
                 "race": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float32"
+                        "type": "number"
                     }
                 },
                 "region": {
@@ -58657,8 +58668,7 @@
                     "items": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -58668,8 +58678,7 @@
                     "items": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -58679,8 +58688,7 @@
                     "items": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -58690,8 +58698,7 @@
                     "items": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -58701,8 +58708,7 @@
                     "items": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 }
@@ -58738,8 +58744,7 @@
                     "items": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float32"
+                            "type": "number"
                         }
                     }
                 }
@@ -59764,8 +59769,7 @@
                 "category_scores": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float64"
+                        "type": "number"
                     }
                 },
                 "flagged": {
@@ -60339,8 +60343,7 @@
                     "description": "Map of token IDs to bias values (-100 to 100)",
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float64"
+                        "type": "number"
                     }
                 },
                 "logprobs": {
@@ -60621,8 +60624,7 @@
                     "description": "OpenAI-compatible extensions (not in Open Responses spec)",
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float64"
+                        "type": "number"
                     }
                 },
                 "max_output_tokens": {
@@ -61953,8 +61955,7 @@
                 "probabilities": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float64"
+                        "type": "number"
                     }
                 },
                 "score": {
@@ -62014,8 +62015,7 @@
                 "spread": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float64"
+                        "type": "number"
                     }
                 }
             }
@@ -62038,8 +62038,7 @@
                 "probabilities": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float64"
+                        "type": "number"
                     }
                 }
             }
@@ -62515,8 +62514,7 @@
                 "emotion": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float32"
+                        "type": "number"
                     }
                 },
                 "end": {
@@ -62525,8 +62523,7 @@
                 "gender": {
                     "type": "object",
                     "additionalProperties": {
-                        "type": "number",
-                        "format": "float32"
+                        "type": "number"
                     }
                 },
                 "start": {

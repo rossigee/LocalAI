@@ -1003,7 +1003,6 @@ definitions:
       failureCode:
         type: string
       generation:
-        format: int64
         type: integer
       hostOperations:
         $ref: '#/definitions/hostops.RequestSummary'
@@ -3455,14 +3454,14 @@ definitions:
     type: object
   enginesettings.Capability:
     enum:
-    - drafting
     - command-line
     - tensor-placement
+    - drafting
     type: string
     x-enum-varnames:
-    - CapabilityDrafting
     - CapabilityCommandLine
     - CapabilityTensorPlacement
+    - CapabilityDrafting
   enginesettings.Choice:
     properties:
       doc:
@@ -4287,28 +4286,6 @@ definitions:
       IsYes: yes/no
       Matches: an RE2 pattern
       WithinLast: 'Value is a span: a Go duration or a number of days ("3d")'
-    x-enum-descriptions:
-    - ""
-    - ""
-    - text
-    - ""
-    - ""
-    - ""
-    - an RE2 pattern
-    - number
-    - ""
-    - ""
-    - ""
-    - ""
-    - ""
-    - yes/no
-    - ""
-    - time
-    - ""
-    - 'Value is a span: a Go duration or a number of days ("3d")'
-    - ""
-    - list
-    - the number of items, compared with Condition.Cmp
     x-enum-varnames:
     - Exists
     - NotExists
@@ -10713,7 +10690,6 @@ definitions:
     properties:
       breakdown:
         additionalProperties:
-          format: int64
           type: integer
         type: object
       total:
@@ -10749,7 +10725,6 @@ definitions:
     - 1
     - 2
     - -1
-    format: int32
     type: integer
     x-enum-varnames:
     - StatusResponse_UNINITIALIZED
@@ -17750,6 +17725,10 @@ definitions:
     type: object
   schema.ChatsProject:
     properties:
+      access:
+        allOf:
+        - $ref: '#/definitions/schema.ChatsProjectAccess'
+        description: Access declares OIDC group access grants for the project.
       agent_count:
         description: AgentCount is the number of saved agents that belong to the project.
         type: integer
@@ -17804,6 +17783,21 @@ definitions:
           is broken.
         type: string
       updated:
+        type: string
+    type: object
+  schema.ChatsProjectAccess:
+    properties:
+      groups:
+        items:
+          $ref: '#/definitions/schema.ChatsProjectAccessGrant'
+        type: array
+    type: object
+  schema.ChatsProjectAccessGrant:
+    properties:
+      mode:
+        description: read or write
+        type: string
+      name:
         type: string
     type: object
   schema.ChatsProjectAgent:
@@ -17987,6 +17981,8 @@ definitions:
     type: object
   schema.ChatsProjectWrite:
     properties:
+      access:
+        $ref: '#/definitions/schema.ChatsProjectAccess'
       attached:
         $ref: '#/definitions/schema.ChatsProjectDefaults'
       defaults:
@@ -21519,14 +21515,12 @@ definitions:
         type: string
       emotion:
         additionalProperties:
-          format: float32
           type: number
         type: object
       face_confidence:
         type: number
       gender:
         additionalProperties:
-          format: float32
           type: number
         type: object
       is_real:
@@ -21534,7 +21528,6 @@ definitions:
         type: boolean
       race:
         additionalProperties:
-          format: float32
           type: number
         type: object
       region:
@@ -21844,7 +21837,6 @@ definitions:
           future too.'
         items:
           items:
-            format: float64
             type: number
           type: array
         type: array
@@ -21853,7 +21845,6 @@ definitions:
           future too.'
         items:
           items:
-            format: float64
             type: number
           type: array
         type: array
@@ -21861,7 +21852,6 @@ definitions:
         description: 'PastCategorical is [C][T]: integer category codes for the past.'
         items:
           items:
-            format: float64
             type: number
           type: array
         type: array
@@ -21870,7 +21860,6 @@ definitions:
           the past.'
         items:
           items:
-            format: float64
             type: number
           type: array
         type: array
@@ -21878,7 +21867,6 @@ definitions:
         description: '[V][T] or [T], null = missing'
         items:
           items:
-            format: float64
             type: number
           type: array
         type: array
@@ -21904,7 +21892,6 @@ definitions:
           h.'
         items:
           items:
-            format: float32
             type: number
           type: array
         type: array
@@ -22700,7 +22687,6 @@ definitions:
         type: object
       category_scores:
         additionalProperties:
-          format: float64
           type: number
         type: object
       flagged:
@@ -23089,7 +23075,6 @@ definitions:
         type: string
       logit_bias:
         additionalProperties:
-          format: float64
           type: number
         description: Map of token IDs to bias values (-100 to 100)
         type: object
@@ -23320,7 +23305,6 @@ definitions:
         type: string
       logit_bias:
         additionalProperties:
-          format: float64
           type: number
         description: OpenAI-compatible extensions (not in Open Responses spec)
         type: object
@@ -24353,7 +24337,6 @@ definitions:
         type: number
       probabilities:
         additionalProperties:
-          format: float64
           type: number
         type: object
       score:
@@ -24393,7 +24376,6 @@ definitions:
         type: array
       spread:
         additionalProperties:
-          format: float64
           type: number
         type: object
     type: object
@@ -24409,7 +24391,6 @@ definitions:
         type: array
       probabilities:
         additionalProperties:
-          format: float64
           type: number
         type: object
     type: object
@@ -24768,14 +24749,12 @@ definitions:
         type: string
       emotion:
         additionalProperties:
-          format: float32
           type: number
         type: object
       end:
         type: number
       gender:
         additionalProperties:
-          format: float32
           type: number
         type: object
       start:
@@ -38562,6 +38541,10 @@ paths:
         the active memory provider says provider "memory" and locked: the host grants
         it to a chat that reads the notes, so an agent does not list it.'
       parameters:
+      - description: 'an administrator only: act on this user''s skills'
+        in: query
+        name: user_id
+        type: string
       - description: a chat id, to apply its switches
         in: query
         name: chat
@@ -48843,8 +48826,8 @@ paths:
       - application/json
       - multipart/form-data
       description: JSON body is model and audio (16 kHz mono float32 PCM). multipart/form-data
-        is model and file. The file is removed after the response. The body limit is the
-        server upload limit.
+        is model and file. The file is removed after the response. The body limit
+        is the server upload limit.
       parameters:
       - description: JSON body (model, audio). Omit when sending a file.
         in: body
