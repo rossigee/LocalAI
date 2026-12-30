@@ -2240,7 +2240,9 @@
       "during verified backup and candidate startup",
       "on startup failure and rollback",
       "on failed backup",
-      "during startup without recovery"
+      "during startup without recovery",
+      "waits for a previous holder to release it",
+      "reports a busy lock when the caller stops waiting"
     ],
     "report": ".cache/addons/logs/lifecycle.json"
   },
@@ -5806,7 +5808,9 @@
           "during verified backup and candidate startup",
           "on startup failure and rollback",
           "on failed backup",
-          "during startup without recovery"
+          "during startup without recovery",
+          "waits for a previous holder to release it",
+          "reports a busy lock when the caller stops waiting"
         ]
       },
       {
