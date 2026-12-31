@@ -60,3 +60,6 @@ branches:
   - name: fix/addons-lint-windows-r2
     description: "addons lint reads the execute bit of a zip from its entries, so it works on Windows."
     upstream_pr: null
+  - name: fix/sandbox-kvm-container-marker
+    description: "Recognise a Kubernetes pod as a container, so the KVM sandbox backend skips bubblewrap instead of demanding it."
+    upstream_pr: null
